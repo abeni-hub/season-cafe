@@ -1,14 +1,17 @@
 import { useMemo, useState } from 'react';
-import { PackageCheck, Truck } from 'lucide-react';
+import { PackageCheck, ShoppingBag, Truck } from 'lucide-react';
 import { PageHeader } from '@/components/ui/page';
 import { Button } from '@/components/ui/button';
 import { Field, Input, Select, Textarea } from '@/components/ui/field';
 import { Modal } from '@/components/ui/modal';
+import { PaginationBar } from '@/components/ui/PaginationBar';
 import { TableShell, Tabs } from '@/components/ui/table';
 import { Pill } from '@/components/ui/badge';
 import { Money } from '@/components/shared/Money';
 import { useDb, usePermission } from '@/hooks/useStore';
+import { useTablePagination } from '@/hooks/useTablePagination';
 import { useToast } from '@/components/ui/toast';
+import { useI18n } from '@/i18n/I18nContext';
 import {
   cancelPurchaseOrder,
   createPurchaseOrder,
@@ -21,10 +24,11 @@ import {
   recordSupplierPayment,
   supplierBalances,
 } from '@/services/live/purchasingService';
+import { quickBuyMaterial } from '@/services/handoverService';
 import { listInventoryItems } from '@/services/live/inventoryService';
 import type { LocationId, PaymentMethod, PurchaseOrder } from '@/types/domain';
 import { dayOffset, formatDate, formatDateTime } from '@/utils/date';
-import { formatCents, parseMoneyToCents, quantity } from '@/utils/money';
+import { parseMoneyToCents, quantity } from '@/utils/money';
 
 const poLabels: Record<PurchaseOrder['status'], { label: string; tone: 'neutral' | 'amber' | 'green' | 'red' }> = {
   ordered: { label: 'Ordered', tone: 'amber' },
@@ -44,9 +48,11 @@ interface DraftLine {
 export function PurchasingPage() {
   const db = useDb();
   const toast = useToast();
+  const { t, money, locationName, paymentMethodName } = useI18n();
   const canManage = usePermission('purchasing.manage');
   const [tab, setTab] = useState<TabKey>('orders');
   const [createOpen, setCreateOpen] = useState(false);
+  const [quickBuyOpen, setQuickBuyOpen] = useState(false);
   const [receiving, setReceiving] = useState<PurchaseOrder | null>(null);
   const [supplierOpen, setSupplierOpen] = useState(false);
   const [payingSupplierId, setPayingSupplierId] = useState<string | null>(null);
@@ -56,7 +62,10 @@ export function PurchasingPage() {
   const orders = listPurchaseOrders();
   const receipts = listReceipts();
   const balances = supplierBalances();
-  const currency = db.settings.currency;
+
+  const poPagination = useTablePagination(orders, 'po');
+  const supPagination = useTablePagination(balances, 'sup');
+  const rcpPagination = useTablePagination(receipts, 'rcp');
 
   const poValue = (order: PurchaseOrder) =>
     order.lines.reduce((sum, line) => sum + line.quantity * line.unitCostCents, 0);
@@ -80,6 +89,16 @@ export function PurchasingPage() {
     lines: [{ itemId: items[0]?.id ?? '', quantity: '', cost: '' }],
   });
 
+  const [quickBuy, setQuickBuy] = useState({
+    itemId: items[0]?.id ?? '',
+    quantity: '',
+    unitCost: items[0] ? String(items[0].costPerUnitCents / 100) : '',
+    supplierId: suppliers[0]?.id ?? '',
+    location: 'home_bakery' as LocationId,
+    logExpense: true,
+    note: '',
+  });
+
   const [receiveForm, setReceiveForm] = useState<{ location: LocationId; lines: Record<string, string> }>({
     location: 'home_bakery',
     lines: {},
@@ -96,6 +115,25 @@ export function PurchasingPage() {
     });
   };
 
+  const submitQuickBuy = () => {
+    try {
+      quickBuyMaterial({
+        itemId: quickBuy.itemId,
+        quantity: Number(quickBuy.quantity),
+        unitCostCents: parseMoneyToCents(quickBuy.unitCost),
+        location: quickBuy.location,
+        supplierId: quickBuy.supplierId,
+        logExpense: quickBuy.logExpense,
+        note: quickBuy.note,
+      });
+      toast.success(t('reason.purchase_receipt'));
+      setQuickBuyOpen(false);
+      setQuickBuy((prev) => ({ ...prev, quantity: '', note: '' }));
+    } catch (error) {
+      toast.error(error);
+    }
+  };
+
   const submitCreate = async () => {
     try {
       await createPurchaseOrder({
@@ -108,7 +146,7 @@ export function PurchasingPage() {
           unitCostCents: parseMoneyToCents(line.cost),
         })),
       });
-      toast.success('Purchase order raised. Stock is unchanged until goods are received.');
+      toast.success('Purchase order raised.');
       setCreateOpen(false);
       setDraft({
         supplierId: suppliers[0]?.id ?? '',
@@ -192,14 +230,20 @@ export function PurchasingPage() {
   return (
     <div>
       <PageHeader
-        eyebrow="Operations"
-        title="Purchasing"
-        description="Raise purchase orders, receive goods against them, and track what is owed to suppliers."
+        eyebrow={t('nav.operations')}
+        title={t('nav.purchasing')}
         actions={
           canManage ? (
             <>
-              <Button variant="outline" onClick={() => setSupplierOpen(true)}>New supplier</Button>
-              <Button onClick={() => setCreateOpen(true)}>Raise purchase order</Button>
+              <Button onClick={() => setQuickBuyOpen(true)}>
+                <ShoppingBag className="h-4 w-4" /> {t('inv.quickBuy')}
+              </Button>
+              <Button variant="outline" onClick={() => setSupplierOpen(true)}>
+                + Supplier
+              </Button>
+              <Button variant="subtle" onClick={() => setCreateOpen(true)}>
+                + PO
+              </Button>
             </>
           ) : undefined
         }
@@ -207,16 +251,16 @@ export function PurchasingPage() {
 
       <div className="mb-5 grid gap-4 sm:grid-cols-3">
         <div className="card px-4 py-3">
-          <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted">Open purchase orders</p>
-          <p className="mt-1 font-display text-xl text-forest-deep">{openCount}</p>
+          <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted">Open POs</p>
+          <p className="mt-1 font-display text-xl text-forest-deep tabular-nums">{openCount}</p>
         </div>
         <div className="card px-4 py-3">
-          <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted">Owed to suppliers</p>
-          <p className="mt-1 font-display text-xl text-clay-deep">{formatCents(payables, currency)}</p>
+          <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted">Payables</p>
+          <p className="mt-1 font-display text-xl text-clay-deep tabular-nums">{money(payables)}</p>
         </div>
         <div className="card px-4 py-3">
-          <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted">Goods received (value)</p>
-          <p className="mt-1 font-display text-xl text-forest-deep">{formatCents(receivedValue, currency)}</p>
+          <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted">{t('reason.purchase_receipt')}</p>
+          <p className="mt-1 font-display text-xl text-forest-deep tabular-nums">{money(receivedValue)}</p>
         </div>
       </div>
 
@@ -235,17 +279,17 @@ export function PurchasingPage() {
           <table className="table-base">
             <thead>
               <tr>
-                <th className="th">Order</th>
+                <th className="th">#</th>
                 <th className="th">Supplier</th>
-                <th className="th">Raised</th>
+                <th className="th">{t('common.date')}</th>
                 <th className="th">Expected</th>
-                <th className="th">Status</th>
-                <th className="th text-right">Value</th>
+                <th className="th">{t('common.status')}</th>
+                <th className="th text-right">{t('common.total')}</th>
                 <th className="th" />
               </tr>
             </thead>
             <tbody>
-              {orders.map((order) => {
+              {poPagination.paginatedRows.map((order) => {
                 const supplier = suppliers.find((entry) => entry.id === order.supplierId);
                 const status = poLabels[order.status];
                 return (
@@ -260,7 +304,7 @@ export function PurchasingPage() {
                       {canManage && ['ordered', 'partially_received'].includes(order.status) && (
                         <div className="flex justify-end gap-2">
                           {order.status === 'ordered' && (
-                            <Button size="sm" variant="ghost" onClick={() => cancelPo(order)}>Cancel</Button>
+                            <Button size="sm" variant="ghost" onClick={() => void cancelPo(order)}>{t('common.cancel')}</Button>
                           )}
                           <Button size="sm" variant="outline" onClick={() => openReceive(order)}>
                             <Truck className="h-3.5 w-3.5" /> Receive
@@ -273,6 +317,16 @@ export function PurchasingPage() {
               })}
             </tbody>
           </table>
+          <PaginationBar
+            page={poPagination.page}
+            totalPages={poPagination.totalPages}
+            totalItems={poPagination.totalItems}
+            pageSize={poPagination.pageSize}
+            startIndex={poPagination.startIndex}
+            endIndex={poPagination.endIndex}
+            onPageChange={poPagination.setPage}
+            onPageSizeChange={poPagination.setPageSize}
+          />
         </TableShell>
       )}
 
@@ -283,14 +337,14 @@ export function PurchasingPage() {
               <tr>
                 <th className="th">Supplier</th>
                 <th className="th">Contact</th>
-                <th className="th text-right">Received value</th>
+                <th className="th text-right">Received</th>
                 <th className="th text-right">Paid</th>
                 <th className="th text-right">Balance</th>
                 <th className="th" />
               </tr>
             </thead>
             <tbody>
-              {balances.map((row) => (
+              {supPagination.paginatedRows.map((row) => (
                 <tr key={row.supplier.id}>
                   <td className="td">
                     <p className="font-medium text-ink">{row.supplier.name}</p>
@@ -306,7 +360,7 @@ export function PurchasingPage() {
                   <td className="td text-right">
                     {canManage && row.balanceCents > 0 && (
                       <Button size="sm" variant="outline" onClick={() => setPayingSupplierId(row.supplier.id)}>
-                        <PackageCheck className="h-3.5 w-3.5" /> Pay supplier
+                        <PackageCheck className="h-3.5 w-3.5" /> Pay
                       </Button>
                     )}
                   </td>
@@ -314,6 +368,16 @@ export function PurchasingPage() {
               ))}
             </tbody>
           </table>
+          <PaginationBar
+            page={supPagination.page}
+            totalPages={supPagination.totalPages}
+            totalItems={supPagination.totalItems}
+            pageSize={supPagination.pageSize}
+            startIndex={supPagination.startIndex}
+            endIndex={supPagination.endIndex}
+            onPageChange={supPagination.setPage}
+            onPageSizeChange={supPagination.setPageSize}
+          />
         </TableShell>
       )}
 
@@ -322,17 +386,17 @@ export function PurchasingPage() {
           <table className="table-base">
             <thead>
               <tr>
-                <th className="th">Received</th>
-                <th className="th">Purchase order</th>
+                <th className="th">{t('common.date')}</th>
+                <th className="th">PO</th>
                 <th className="th">Supplier</th>
-                <th className="th">Location</th>
-                <th className="th">Lines</th>
-                <th className="th text-right">Value</th>
-                <th className="th">Received by</th>
+                <th className="th">{t('common.location')}</th>
+                <th className="th">{t('common.items')}</th>
+                <th className="th text-right">{t('common.total')}</th>
+                <th className="th">By</th>
               </tr>
             </thead>
             <tbody>
-              {receipts.map((receipt) => {
+              {rcpPagination.paginatedRows.map((receipt) => {
                 const order = orders.find((entry) => entry.id === receipt.purchaseOrderId);
                 const supplier = suppliers.find((entry) => entry.id === receipt.supplierId);
                 return (
@@ -340,7 +404,7 @@ export function PurchasingPage() {
                     <td className="td whitespace-nowrap text-xs">{formatDateTime(receipt.receivedAt)}</td>
                     <td className="td text-xs font-medium text-ink">{order?.code ?? '—'}</td>
                     <td className="td text-xs">{supplier?.name ?? '—'}</td>
-                    <td className="td text-xs">{receipt.location === 'cafe' ? 'Café' : 'Home Bakery'}</td>
+                    <td className="td text-xs">{locationName(receipt.location)}</td>
                     <td className="td text-xs">
                       {receipt.lines
                         .map((line) => `${db.inventoryItems.find((item) => item.id === line.itemId)?.name ?? 'Item'} × ${quantity(line.quantity)}`)
@@ -355,23 +419,95 @@ export function PurchasingPage() {
               })}
             </tbody>
           </table>
+          <PaginationBar
+            page={rcpPagination.page}
+            totalPages={rcpPagination.totalPages}
+            totalItems={rcpPagination.totalItems}
+            pageSize={rcpPagination.pageSize}
+            startIndex={rcpPagination.startIndex}
+            endIndex={rcpPagination.endIndex}
+            onPageChange={rcpPagination.setPage}
+            onPageSizeChange={rcpPagination.setPageSize}
+          />
         </TableShell>
       )}
 
-      <p className="mt-4 text-[11px] leading-relaxed text-muted">
-        A purchase order is a commitment, not stock. Physical inventory only increases when a receipt is
-        recorded, and supplier balances are based on received value minus payments.
-      </p>
+      {/* Quick Buy Raw Material Modal */}
+      <Modal
+        open={quickBuyOpen}
+        onClose={() => setQuickBuyOpen(false)}
+        title={t('inv.quickBuyTitle')}
+        description={t('inv.quickBuyDesc')}
+        size="md"
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => setQuickBuyOpen(false)}>{t('common.cancel')}</Button>
+            <Button onClick={submitQuickBuy}>{t('inv.quickBuy')}</Button>
+          </div>
+        }
+      >
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label={t('common.items')} htmlFor="po-quick-item" className="sm:col-span-2">
+            <Select
+              id="po-quick-item"
+              value={quickBuy.itemId}
+              onChange={(e) => {
+                const item = items.find((i) => i.id === e.target.value);
+                setQuickBuy((prev) => ({
+                  ...prev,
+                  itemId: e.target.value,
+                  unitCost: item ? String(item.costPerUnitCents / 100) : prev.unitCost,
+                }));
+              }}
+            >
+              {items.map((item) => (
+                <option key={item.id} value={item.id}>{item.name} ({item.unit})</option>
+              ))}
+            </Select>
+          </Field>
+          <Field label={t('common.quantity')} htmlFor="po-quick-qty">
+            <Input id="po-quick-qty" inputMode="decimal" value={quickBuy.quantity} onChange={(e) => setQuickBuy((prev) => ({ ...prev, quantity: e.target.value }))} />
+          </Field>
+          <Field label={t('common.unitCost')} htmlFor="po-quick-cost">
+            <Input id="po-quick-cost" inputMode="decimal" value={quickBuy.unitCost} onChange={(e) => setQuickBuy((prev) => ({ ...prev, unitCost: e.target.value }))} />
+          </Field>
+          <Field label="Supplier" htmlFor="po-quick-sup">
+            <Select id="po-quick-sup" value={quickBuy.supplierId} onChange={(e) => setQuickBuy((prev) => ({ ...prev, supplierId: e.target.value }))}>
+              {suppliers.map((s) => (
+                <option key={s.id} value={s.id}>{s.name}</option>
+              ))}
+            </Select>
+          </Field>
+          <Field label={t('common.location')} htmlFor="po-quick-loc">
+            <Select id="po-quick-loc" value={quickBuy.location} onChange={(e) => setQuickBuy((prev) => ({ ...prev, location: e.target.value as LocationId }))}>
+              {db.settings.locations.map((loc) => (
+                <option key={loc.id} value={loc.id}>{locationName(loc.id)}</option>
+              ))}
+            </Select>
+          </Field>
+          <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-ink sm:col-span-2">
+            <input
+              type="checkbox"
+              checked={quickBuy.logExpense}
+              onChange={(e) => setQuickBuy((prev) => ({ ...prev, logExpense: e.target.checked }))}
+              className="h-4 w-4 rounded border-line text-forest"
+            />
+            <span>Also log total cost in Expenses ledger</span>
+          </label>
+          <Field label={t('common.notes')} htmlFor="po-quick-note" className="sm:col-span-2">
+            <Input id="po-quick-note" value={quickBuy.note} onChange={(e) => setQuickBuy((prev) => ({ ...prev, note: e.target.value }))} />
+          </Field>
+        </div>
+      </Modal>
 
       <Modal
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         title="Raise purchase order"
-        description="Nothing is added to inventory until goods are received."
         footer={
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setCreateOpen(false)}>Cancel</Button>
-            <Button onClick={submitCreate}>Create order</Button>
+            <Button variant="ghost" onClick={() => setCreateOpen(false)}>{t('common.cancel')}</Button>
+            <Button onClick={() => void submitCreate()}>{t('common.save')}</Button>
           </div>
         }
       >
@@ -474,11 +610,11 @@ export function PurchasingPage() {
                 }))
               }
             >
-              Add line
+              + {t('common.add')}
             </Button>
           </div>
 
-          <Field label="Notes" htmlFor="po-notes">
+          <Field label={t('common.notes')} htmlFor="po-notes">
             <Textarea id="po-notes" value={draft.notes} onChange={(e) => setDraft((current) => ({ ...current, notes: e.target.value }))} />
           </Field>
         </div>
@@ -488,20 +624,19 @@ export function PurchasingPage() {
         open={Boolean(receiving)}
         onClose={() => setReceiving(null)}
         title={receiving ? `Receive ${receiving.code}` : 'Receive goods'}
-        description="Enter only the quantities physically delivered. Weighted average cost is recalculated automatically."
         footer={
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setReceiving(null)}>Cancel</Button>
-            <Button onClick={submitReceive}>Record receipt</Button>
+            <Button variant="ghost" onClick={() => setReceiving(null)}>{t('common.cancel')}</Button>
+            <Button onClick={() => void submitReceive()}>{t('common.confirm')}</Button>
           </div>
         }
       >
         {receiving && (
           <div className="space-y-4">
-            <Field label="Receiving location" htmlFor="receive-location">
+            <Field label={t('common.location')} htmlFor="receive-location">
               <Select id="receive-location" value={receiveForm.location} onChange={(e) => setReceiveForm((current) => ({ ...current, location: e.target.value as LocationId }))}>
-                {db.settings.locations.map((location) => (
-                  <option key={location.id} value={location.id}>{location.name}</option>
+                {db.settings.locations.map((loc) => (
+                  <option key={loc.id} value={loc.id}>{locationName(loc.id)}</option>
                 ))}
               </Select>
             </Field>
@@ -511,7 +646,7 @@ export function PurchasingPage() {
                   <div>
                     <p className="text-sm font-medium text-ink">{line.name}</p>
                     <p className="text-[11px] text-muted">
-                      Remaining {quantity(line.remaining)} {line.unit} · {formatCents(line.unitCostCents, currency)}/{line.unit}
+                      Remaining {quantity(line.remaining)} {line.unit} · {money(line.unitCostCents)}/{line.unit}
                     </p>
                   </div>
                   <Input
@@ -541,8 +676,8 @@ export function PurchasingPage() {
         title="New supplier"
         footer={
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setSupplierOpen(false)}>Cancel</Button>
-            <Button onClick={submitSupplier}>Add supplier</Button>
+            <Button variant="ghost" onClick={() => setSupplierOpen(false)}>{t('common.cancel')}</Button>
+            <Button onClick={() => void submitSupplier()}>{t('common.add')}</Button>
           </div>
         }
       >
@@ -559,7 +694,7 @@ export function PurchasingPage() {
           <Field label="Email" htmlFor="supplier-email">
             <Input id="supplier-email" value={newSupplier.email} onChange={(e) => setNewSupplier((current) => ({ ...current, email: e.target.value }))} />
           </Field>
-          <Field label="Notes" htmlFor="supplier-notes">
+          <Field label={t('common.notes')} htmlFor="supplier-notes">
             <Input id="supplier-notes" value={newSupplier.notes} onChange={(e) => setNewSupplier((current) => ({ ...current, notes: e.target.value }))} />
           </Field>
         </div>
@@ -572,24 +707,23 @@ export function PurchasingPage() {
         size="sm"
         footer={
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setPayingSupplierId(null)}>Cancel</Button>
-            <Button onClick={submitSupplierPayment}>Record payment</Button>
+            <Button variant="ghost" onClick={() => setPayingSupplierId(null)}>{t('common.cancel')}</Button>
+            <Button onClick={() => void submitSupplierPayment()}>{t('common.save')}</Button>
           </div>
         }
       >
         <div className="space-y-3">
-          <Field label="Amount" htmlFor="supplier-amount">
+          <Field label={t('common.total')} htmlFor="supplier-amount">
             <Input id="supplier-amount" inputMode="decimal" value={supplierPay.amount} onChange={(e) => setSupplierPay((current) => ({ ...current, amount: e.target.value }))} />
           </Field>
-          <Field label="Method" htmlFor="supplier-method">
+          <Field label={t('pos.paymentMethod')} htmlFor="supplier-method">
             <Select id="supplier-method" value={supplierPay.method} onChange={(e) => setSupplierPay((current) => ({ ...current, method: e.target.value as PaymentMethod }))}>
-              <option value="transfer">Bank transfer</option>
-              <option value="cash">Cash</option>
-              <option value="card">Card</option>
-              <option value="pos">POS terminal</option>
+              {(['transfer', 'cash', 'telebirr', 'cbe_birr', 'card'] as PaymentMethod[]).map((m) => (
+                <option key={m} value={m}>{paymentMethodName(m)}</option>
+              ))}
             </Select>
           </Field>
-          <Field label="Note" htmlFor="supplier-pay-note">
+          <Field label={t('common.notes')} htmlFor="supplier-pay-note">
             <Input id="supplier-pay-note" value={supplierPay.note} onChange={(e) => setSupplierPay((current) => ({ ...current, note: e.target.value }))} />
           </Field>
         </div>

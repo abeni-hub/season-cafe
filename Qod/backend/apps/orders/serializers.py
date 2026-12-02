@@ -1,7 +1,7 @@
 from rest_framework import serializers
 
 from apps.core.constants import LOCATION_CHOICES, PAYMENT_METHOD_CHOICES
-from .models import OrderStatus, OrderType
+from .models import FulfillmentChannel, OrderStatus, OrderType, PrepStation
 
 
 class OrderLineInputSerializer(serializers.Serializer):
@@ -42,8 +42,29 @@ class OrderCreateSerializer(serializers.Serializer):
     )
     deliveryDate = serializers.DateField(required=False, allow_null=True)
     notes = serializers.CharField(required=False, allow_blank=True)
+    prepStation = serializers.ChoiceField(
+        choices=PrepStation.choices, required=False, default=PrepStation.KITCHEN
+    )
+    fulfillmentChannel = serializers.ChoiceField(
+        choices=FulfillmentChannel.choices,
+        required=False,
+        default=FulfillmentChannel.SHOP_COUNTER,
+    )
     status = serializers.ChoiceField(
         choices=[OrderStatus.QUOTED, OrderStatus.CONFIRMED], default=OrderStatus.QUOTED
+    )
+
+
+class OrderWorkflowActionSerializer(serializers.Serializer):
+    action = serializers.ChoiceField(
+        choices=[
+            "start_prep",
+            "mark_ready",
+            "dispatch_to_shop",
+            "confirm_shop_receipt",
+            "out_for_delivery",
+            "mark_delivered",
+        ]
     )
 
 
@@ -67,4 +88,12 @@ class SaleSerializer(serializers.Serializer):
     location = serializers.ChoiceField(choices=LOCATION_CHOICES)
     method = serializers.ChoiceField(choices=PAYMENT_METHOD_CHOICES)
     items = SaleLineSerializer(many=True)
+    sendToKitchen = serializers.BooleanField(required=False, default=False)
+    kitchenRequestMode = serializers.ChoiceField(
+        choices=["rest", "all"], required=False, default="all"
+    )
+    prepStation = serializers.ChoiceField(choices=PrepStation.choices, required=False, default=PrepStation.KITCHEN)
+    deliveryDate = serializers.DateField(required=False, allow_null=True)
+    notes = serializers.CharField(required=False, allow_blank=True)
+    paidOnOrder = serializers.BooleanField(required=False, default=True)
     idempotencyKey = serializers.CharField(required=False, allow_blank=True, max_length=100)

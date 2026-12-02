@@ -21,5 +21,14 @@ class EmployeeUpdateSerializer(serializers.Serializer):
     isActive = serializers.BooleanField(required=False)
 
 
+class EmployeePermissionsSerializer(serializers.Serializer):
+    grantedPermissions = serializers.ListField(
+        child=serializers.CharField(max_length=60), required=False, default=list
+    )
+    revokedPermissions = serializers.ListField(
+        child=serializers.CharField(max_length=60), required=False, default=list
+    )
+
+
 class LogoutSerializer(serializers.Serializer):
     refresh = serializers.CharField()

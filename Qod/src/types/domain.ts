@@ -1,5 +1,7 @@
 export type Role = 'owner' | 'admin' | 'manager' | 'cashier' | 'production' | 'inventory';
 
+export type Language = 'en' | 'am';
+
 export type LocationId = 'home_bakery' | 'cafe';
 
 export interface LocationInfo {
@@ -8,17 +10,36 @@ export interface LocationInfo {
   kind: string;
 }
 
+export type ProductCategory = 'cakes' | 'pastries' | 'beverages' | 'custom' | 'other';
+
 export interface Product {
   id: string;
   name: string;
+  nameAm?: string;
   slug: string;
+  category?: ProductCategory;
+  unit?: string;
   tagline: string;
+  taglineAm?: string;
   description: string;
+  imageUrl?: string;
   priceCents: number;
+  prepMinutes?: number;
+  isActive?: boolean;
   isPublished: boolean;
   isAvailable: boolean;
   artIndex: number;
   sortOrder: number;
+}
+
+export interface ProductPriceHistory {
+  id: string;
+  productId: string;
+  oldPriceCents: number;
+  newPriceCents: number;
+  changedBy: string;
+  reason?: string;
+  changedAt: string;
 }
 
 export type CustomerKind = 'individual' | 'organization';
@@ -49,11 +70,32 @@ export type OrderStatus =
 
 export type OrderSource = 'pos' | 'bms' | 'website';
 
+export type KitchenStatus =
+  | 'queued'
+  | 'preparing'
+  | 'ready'
+  | 'sent_to_shop'
+  | 'shop_received'
+  | 'customer_received'
+  | 'served'
+  | 'pending'
+  | 'in_preparation'
+  | 'ready_for_dispatch'
+  | 'dispatched_to_shop'
+  | 'received_at_shop'
+  | 'out_for_delivery'
+  | 'delivered';
+
+export type PrepStation = 'kitchen' | 'shop' | 'none';
+export type FulfillmentChannel = 'shop_counter' | 'direct_home';
+
 export interface OrderItem {
   id: string;
   productId?: string;
   description: string;
   quantity: number;
+  shopQuantity?: number;
+  kitchenQuantity?: number;
   unitPriceCents: number;
 }
 
@@ -69,11 +111,30 @@ export interface Order {
   deliveryLocation?: LocationId;
   deliveryDate?: string;
   notes?: string;
+  paidOnOrder?: boolean;
+  prepStation?: PrepStation;
+  fulfillmentChannel?: FulfillmentChannel;
+  kitchenStatus?: KitchenStatus;
+  prepMinutes?: number;
+  estimatedPrepMinutes?: number;
+  kitchenQueuedAt?: string;
+  kitchenStartedAt?: string;
+  prepStartedAt?: string;
+  kitchenReadyAt?: string;
+  readyAt?: string;
+  kitchenSentToShopAt?: string;
+  dispatchedAt?: string;
+  dispatchedBy?: string;
+  shopReceivedAt?: string;
+  shopReceivedBy?: string;
+  customerReceivedAt?: string;
+  deliveredAt?: string;
+  deliveredBy?: string;
   createdAt: string;
   updatedAt: string;
 }
 
-export type PaymentMethod = 'cash' | 'transfer' | 'card' | 'pos';
+export type PaymentMethod = 'cash' | 'telebirr' | 'cbe_birr' | 'card' | 'transfer' | 'pos';
 
 export type PaymentKind = 'payment' | 'refund';
 
@@ -94,7 +155,7 @@ export interface Payment {
 
 export type ItemKind = 'raw' | 'packaging' | 'finished';
 
-export type Unit = 'kg' | 'g' | 'l' | 'ml' | 'pcs';
+export type Unit = 'kg' | 'g' | 'l' | 'ml' | 'pcs' | 'box';
 
 export interface InventoryItem {
   id: string;
@@ -105,6 +166,27 @@ export interface InventoryItem {
   costPerUnitCents: number;
   reorderLevel: number;
   productId?: string;
+  isActive?: boolean;
+}
+
+export interface InventoryBatch {
+  id: string;
+  batchNumber: string;
+  itemId: string;
+  itemName?: string;
+  itemSku?: string;
+  itemUnit?: Unit;
+  location: LocationId;
+  quantityReceived: number;
+  remainingQuantity: number;
+  unitCostCents: number;
+  totalCostCents: number;
+  supplierId?: string;
+  supplierName?: string;
+  receivedDate: string;
+  expiryDate?: string;
+  recordedBy: string;
+  notes?: string;
 }
 
 export interface StockLevel {
@@ -118,6 +200,7 @@ export type MovementReason =
   | 'purchase_receipt'
   | 'production_consumption'
   | 'production_output'
+  | 'material_issue'
   | 'sale'
   | 'return'
   | 'transfer_out'
@@ -128,6 +211,9 @@ export type MovementReason =
 export interface StockMovement {
   id: string;
   itemId: string;
+  batchId?: string;
+  batchNumber?: string;
+  unitCostCents?: number;
   location: LocationId;
   quantityDelta: number;
   reason: MovementReason;
@@ -135,6 +221,52 @@ export interface StockMovement {
   note?: string;
   createdAt: string;
   createdBy: string;
+}
+
+export type MaterialRequestStatus = 'pending' | 'issued' | 'rejected';
+
+export interface MaterialRequestLine {
+  id?: string;
+  itemId: string;
+  itemName?: string;
+  unit?: Unit;
+  quantityRequested: number;
+  quantityIssued?: number;
+  fifoCostCents?: number;
+  notes?: string;
+}
+
+export interface MaterialRequest {
+  id: string;
+  code: string;
+  requestedByDept: 'kitchen' | 'shop';
+  requestedBy: string;
+  location: LocationId;
+  status: MaterialRequestStatus;
+  totalCostCents: number;
+  lines: MaterialRequestLine[];
+  notes?: string;
+  decisionNote?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  createdAt: string;
+}
+
+export interface DepartmentNotification {
+  id: string;
+  targetDepartment: 'store' | 'kitchen' | 'shop' | 'admin';
+  senderDepartment: string;
+  kind: string;
+  title: string;
+  message: string;
+  referenceType?: string;
+  referenceId?: string;
+  referenceCode?: string;
+  targetRoute?: string;
+  isRead: boolean;
+  readBy?: string;
+  readAt?: string;
+  createdAt: string;
 }
 
 export interface Supplier {
@@ -224,10 +356,17 @@ export interface ProductionBatch {
   quantity: number;
   location: LocationId;
   status: BatchStatus;
+  handoverStatus?: 'in_kitchen' | 'dispatched_to_shop' | 'received_at_shop';
+  quantityProduced?: number;
+  fifoIngredientCostCents?: number;
   assignedEmployeeId?: string;
   scheduledFor?: string;
   startedAt?: string;
   completedAt?: string;
+  dispatchedAt?: string;
+  dispatchedBy?: string;
+  shopReceivedAt?: string;
+  shopReceivedBy?: string;
   qualityNote?: string;
   notes?: string;
   createdAt: string;
@@ -269,8 +408,53 @@ export interface Employee {
   email: string;
   password: string;
   role: Role;
+  preferredLanguage?: Language;
+  grantedPermissions?: string[];
+  revokedPermissions?: string[];
+  permissions?: string[];
   isActive: boolean;
   createdAt: string;
+}
+
+export type ShopHandoverStatus = 'ready_for_shop' | 'confirmed';
+
+export interface ShopHandover {
+  id: string;
+  code: string;
+  batchId?: string;
+  materialIssueId?: string;
+  productId: string;
+  producedQty: number;
+  confirmedQty?: number;
+  varianceQty?: number;
+  varianceNote?: string;
+  fromLocation: LocationId;
+  toLocation: LocationId;
+  status: ShopHandoverStatus;
+  submittedBy: string;
+  submittedAt: string;
+  confirmedBy?: string;
+  confirmedAt?: string;
+}
+
+export type MaterialIssueStatus = 'sent_to_kitchen' | 'completed';
+
+export interface MaterialIssueLine {
+  itemId: string;
+  quantity: number;
+}
+
+export interface MaterialIssue {
+  id: string;
+  code: string;
+  lines: MaterialIssueLine[];
+  location: LocationId;
+  status: MaterialIssueStatus;
+  note?: string;
+  issuedBy: string;
+  issuedAt: string;
+  completedBy?: string;
+  completedAt?: string;
 }
 
 export interface Message {
@@ -316,18 +500,24 @@ export interface BusinessSettings {
 export interface Database {
   version: number;
   products: Product[];
+  priceHistory?: ProductPriceHistory[];
   customers: Customer[];
   orders: Order[];
   payments: Payment[];
   inventoryItems: InventoryItem[];
+  inventoryBatches?: InventoryBatch[];
+  materialRequests?: MaterialRequest[];
   stock: StockLevel[];
   movements: StockMovement[];
+  notifications?: DepartmentNotification[];
   suppliers: Supplier[];
   purchaseOrders: PurchaseOrder[];
   purchaseReceipts: PurchaseReceipt[];
   supplierPayments: SupplierPayment[];
   recipes: Recipe[];
   batches: ProductionBatch[];
+  shopHandovers?: ShopHandover[];
+  materialIssues?: MaterialIssue[];
   transfers: Transfer[];
   expenses: Expense[];
   employees: Employee[];
@@ -343,4 +533,6 @@ export interface SessionUser {
   name: string;
   email: string;
   role: Role;
+  preferredLanguage?: Language;
+  permissions?: string[];
 }

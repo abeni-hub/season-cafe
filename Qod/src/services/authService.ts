@@ -1,3 +1,4 @@
+import { effectivePermissions } from '@/config/permissions';
 import type { Employee } from '@/types/domain';
 import { getDb, mutateDb } from './demo/store';
 import { AppError } from './errors';
@@ -18,11 +19,18 @@ export function login(email: string, password: string): Employee {
   if (!employee || !employee.isActive || employee.password !== password) {
     throw new AppError('Incorrect email or password.');
   }
+  const permissions = effectivePermissions(
+    employee.role,
+    employee.grantedPermissions,
+    employee.revokedPermissions,
+  );
   setSessionUser({
     employeeId: employee.id,
     name: employee.name,
     email: employee.email,
     role: employee.role,
+    preferredLanguage: employee.preferredLanguage ?? 'en',
+    permissions,
   });
   mutateDb(
     (draft) => {

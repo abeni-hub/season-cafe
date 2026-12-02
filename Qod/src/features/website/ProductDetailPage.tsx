@@ -40,6 +40,7 @@ export function ProductDetailPage() {
             <ProductMedia
               slug={product.slug}
               artIndex={product.artIndex}
+              imageUrl={product.imageUrl}
               name={product.name}
               sizes="(max-width: 1024px) 100vw, 55vw"
               priority
@@ -129,6 +130,7 @@ export function ProductDetailPage() {
                 <ProductMedia
                   slug={entry.slug}
                   artIndex={entry.artIndex}
+                  imageUrl={entry.imageUrl}
                   name={entry.name}
                   sizes="(max-width: 640px) 100vw, 33vw"
                   className="aspect-[4/3] w-full"

@@ -5,7 +5,9 @@ import { synced } from '../api/session';
 import {
   createEmployee as demoCreateEmployee,
   updateEmployee as demoUpdateEmployee,
+  updateEmployeePermissions as demoUpdateEmployeePermissions,
   type EmployeeInput,
+  type EmployeePermissionsInput,
   type EmployeeUpdate,
 } from '../employeeService';
 
@@ -30,5 +32,19 @@ export function updateEmployee(id: string, input: EmployeeUpdate): Employee | Pr
       body: input,
     });
     return synced(`Account for ${employee.name}`, employee);
+  })();
+}
+
+export function updateEmployeePermissions(
+  id: string,
+  input: EmployeePermissionsInput,
+): Employee | Promise<Employee> {
+  if (!HAS_REMOTE_API) return demoUpdateEmployeePermissions(id, input);
+  return (async () => {
+    const employee = await apiRequest<Employee>(`/employees/${id}/permissions/`, {
+      method: 'PATCH',
+      body: input,
+    });
+    return synced(`Permissions for ${employee.name}`, employee);
   })();
 }

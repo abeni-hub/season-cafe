@@ -317,3 +317,99 @@ export function supplierBalances(): SupplierBalanceRow[] {
     })
     .sort((a, b) => b.balanceCents - a.balanceCents);
 }
+
+export interface QuickPurchaseInput {
+  supplierId?: string;
+  itemId: string;
+  quantity: number;
+  unitCostCents: number;
+  location?: LocationId;
+  note?: string;
+}
+
+export function quickPurchaseRawMaterial(input: QuickPurchaseInput): PurchaseReceipt {
+  const actor = requirePermission('purchasing.manage');
+  const qty = roundQty(input.quantity);
+  requirePositive(qty, 'Purchased quantity must be greater than zero.');
+  if (!Number.isInteger(input.unitCostCents) || input.unitCostCents < 0) {
+    throw new AppError('Unit cost must be valid.');
+  }
+  const location = input.location ?? 'home_bakery';
+
+  return mutateDb((draft) => {
+    const item = draft.inventoryItems.find((entry) => entry.id === input.itemId);
+    if (!item) throw new AppError('Material not found.');
+    if (item.kind === 'finished') throw new AppError('Finished goods are produced, not purchased.');
+
+    const supplier =
+      (input.supplierId ? draft.suppliers.find((s) => s.id === input.supplierId) : draft.suppliers[0]) ??
+      draft.suppliers[0];
+    if (!supplier) throw new AppError('Add a supplier first.');
+
+    const now = nowIso();
+    const order: PurchaseOrder = {
+      id: uid('po'),
+      code: nextCode(draft, 'po', 'PO'),
+      supplierId: supplier.id,
+      status: 'received',
+      lines: [{ itemId: item.id, quantity: qty, unitCostCents: input.unitCostCents }],
+      notes: input.note?.trim() || 'Direct ingredient procurement',
+      createdAt: now,
+    };
+    draft.purchaseOrders.push(order);
+
+    const existingQty = draft.stock
+      .filter((level) => level.itemId === item.id)
+      .reduce((sum, level) => sum + level.quantity, 0);
+    const newQty = existingQty + qty;
+    if (newQty > 0) {
+      item.costPerUnitCents = Math.round(
+        (existingQty * item.costPerUnitCents + qty * input.unitCostCents) / newQty,
+      );
+    }
+
+    addMovement(draft, {
+      itemId: item.id,
+      location,
+      quantityDelta: qty,
+      reason: 'purchase_receipt',
+      refId: order.id,
+      note: input.note?.trim() || `${order.code} direct purchase (${qty} ${item.unit})`,
+      at: now,
+      createdBy: actor.name,
+    });
+
+    const receipt: PurchaseReceipt = {
+      id: uid('rcp'),
+      purchaseOrderId: order.id,
+      supplierId: supplier.id,
+      location,
+      lines: [{ itemId: item.id, quantity: qty, unitCostCents: input.unitCostCents }],
+      receivedAt: now,
+      receivedBy: actor.name,
+    };
+    draft.purchaseReceipts.push(receipt);
+
+    const totalCostCents = Math.round(qty * input.unitCostCents);
+    if (totalCostCents > 0) {
+      draft.expenses.push({
+        id: uid('exp'),
+        category: item.kind === 'packaging' ? 'packaging' : 'ingredients',
+        amountCents: totalCostCents,
+        location,
+        note: `${order.code} — ${qty} ${item.unit} ${item.name}`,
+        incurredAt: now.slice(0, 10),
+        recordedBy: actor.name,
+      });
+    }
+
+    draft.activity.unshift({
+      id: uid('act'),
+      message: `Purchased & received ${qty} ${item.unit} ${item.name} (${order.code}).`,
+      actor: actor.name,
+      createdAt: now,
+    });
+
+    return receipt;
+  });
+}

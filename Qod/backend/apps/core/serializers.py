@@ -28,18 +28,37 @@ def _add(target: dict, key: str, value):
 
 
 def product_dict(product) -> dict:
-    return {
+    payload = {
         "id": str(product.id),
         "name": product.name,
         "slug": product.slug,
+        "category": product.category,
+        "unit": product.unit,
         "tagline": product.tagline,
         "description": product.description,
         "priceCents": product.price_cents,
+        "prepMinutes": product.prep_minutes,
+        "isActive": product.is_active,
         "isPublished": product.is_published,
         "isAvailable": product.is_available,
         "artIndex": product.art_index,
         "sortOrder": product.sort_order,
     }
+    _add(payload, "imageUrl", getattr(product, "image_url", ""))
+    return payload
+
+
+def price_history_dict(entry) -> dict:
+    payload = {
+        "id": str(entry.id),
+        "productId": str(entry.product_id),
+        "oldPriceCents": entry.old_price_cents,
+        "newPriceCents": entry.new_price_cents,
+        "changedBy": entry.changed_by_label,
+        "changedAt": _iso(entry.changed_at),
+    }
+    _add(payload, "reason", entry.reason)
+    return payload
 
 
 def customer_dict(customer) -> dict:
@@ -60,12 +79,19 @@ def customer_dict(customer) -> dict:
 
 
 def order_item_dict(item) -> dict:
+    kitchen_qty = (
+        item.kitchen_quantity if item.kitchen_quantity is not None else item.quantity
+    )
     payload = {
         "id": str(item.id),
         "description": item.description,
         "quantity": _num(item.quantity),
         "unitPriceCents": item.unit_price_cents,
     }
+    if item.shop_quantity and item.shop_quantity > 0:
+        payload["shopQuantity"] = _num(item.shop_quantity)
+    if item.kitchen_quantity is not None:
+        payload["kitchenQuantity"] = _num(kitchen_qty)
     if item.product_id:
         payload["productId"] = str(item.product_id)
     return payload
@@ -81,12 +107,24 @@ def order_dict(order) -> dict:
         "customerId": str(order.customer_id),
         "items": [order_item_dict(item) for item in order.items.all()],
         "location": order.location,
+        "prepStation": order.prep_station,
+        "fulfillmentChannel": order.fulfillment_channel,
+        "kitchenStatus": order.kitchen_status,
+        "estimatedPrepMinutes": order.estimated_prep_minutes,
         "createdAt": _iso(order.created_at),
         "updatedAt": _iso(order.updated_at),
     }
     _add(payload, "deliveryLocation", order.delivery_location)
     _add(payload, "deliveryDate", _date(order.delivery_date))
     _add(payload, "notes", order.notes)
+    _add(payload, "prepStartedAt", _iso(order.prep_started_at))
+    _add(payload, "readyAt", _iso(order.ready_at))
+    _add(payload, "dispatchedAt", _iso(order.dispatched_at))
+    _add(payload, "dispatchedBy", order.dispatched_by_label)
+    _add(payload, "shopReceivedAt", _iso(order.shop_received_at))
+    _add(payload, "shopReceivedBy", order.shop_received_by_label)
+    _add(payload, "deliveredAt", _iso(order.delivered_at))
+    _add(payload, "deliveredBy", order.delivered_by_label)
     return payload
 
 
@@ -115,9 +153,34 @@ def inventory_item_dict(item) -> dict:
         "unit": item.unit,
         "costPerUnitCents": item.cost_per_unit_cents,
         "reorderLevel": _num(item.reorder_level),
+        "isActive": item.is_active,
     }
     if item.product_id:
         payload["productId"] = str(item.product_id)
+    return payload
+
+
+def inventory_batch_dict(batch) -> dict:
+    payload = {
+        "id": str(batch.id),
+        "batchNumber": batch.batch_number,
+        "itemId": str(batch.item_id),
+        "itemName": batch.item.name,
+        "itemSku": batch.item.sku,
+        "itemUnit": batch.item.unit,
+        "location": batch.location,
+        "quantityReceived": _num(batch.quantity_received),
+        "remainingQuantity": _num(batch.remaining_quantity),
+        "unitCostCents": batch.unit_cost_cents,
+        "totalCostCents": batch.total_cost_cents,
+        "receivedDate": _iso(batch.received_date),
+        "recordedBy": batch.recorded_by_label,
+    }
+    if batch.supplier_id:
+        payload["supplierId"] = str(batch.supplier_id)
+        payload["supplierName"] = batch.supplier.name
+    _add(payload, "expiryDate", _date(batch.expiry_date))
+    _add(payload, "notes", batch.notes)
     return payload
 
 
@@ -139,9 +202,45 @@ def movement_dict(movement) -> dict:
         "createdAt": _iso(movement.created_at),
         "createdBy": movement.created_by_label,
     }
+    if movement.batch_id:
+        payload["batchId"] = str(movement.batch_id)
+        payload["batchNumber"] = movement.batch.batch_number
+    if movement.unit_cost_cents is not None:
+        payload["unitCostCents"] = movement.unit_cost_cents
     if movement.ref_id:
         payload["refId"] = str(movement.ref_id)
     _add(payload, "note", movement.note)
+    return payload
+
+
+def material_request_dict(req) -> dict:
+    payload = {
+        "id": str(req.id),
+        "code": req.code,
+        "requestedByDept": req.requested_by_dept,
+        "requestedBy": req.requested_by_label,
+        "location": req.location,
+        "status": req.status,
+        "totalCostCents": req.total_cost_cents,
+        "lines": [
+            {
+                "id": str(line.id),
+                "itemId": str(line.item_id),
+                "itemName": line.item.name,
+                "unit": line.item.unit,
+                "quantityRequested": _num(line.quantity_requested),
+                "quantityIssued": _num(line.quantity_issued),
+                "fifoCostCents": line.fifo_cost_cents,
+                "notes": line.notes,
+            }
+            for line in req.lines.all()
+        ],
+        "createdAt": _iso(req.created_at),
+    }
+    _add(payload, "notes", req.notes)
+    _add(payload, "decisionNote", req.decision_note)
+    _add(payload, "reviewedBy", req.reviewed_by_label)
+    _add(payload, "reviewedAt", _iso(req.reviewed_at))
     return payload
 
 
@@ -233,8 +332,12 @@ def batch_dict(batch) -> dict:
         "quantity": _num(batch.quantity),
         "location": batch.location,
         "status": batch.status,
+        "handoverStatus": batch.handover_status,
+        "fifoIngredientCostCents": batch.fifo_ingredient_cost_cents,
         "createdAt": _iso(batch.created_at),
     }
+    if batch.quantity_produced is not None:
+        payload["quantityProduced"] = _num(batch.quantity_produced)
     _add(payload, "productId", str(batch.product_id) if batch.product_id else None)
     _add(payload, "recipeId", str(batch.recipe_id) if batch.recipe_id else None)
     _add(payload, "orderId", str(batch.order_id) if batch.order_id else None)
@@ -246,6 +349,10 @@ def batch_dict(batch) -> dict:
     _add(payload, "scheduledFor", _iso(batch.scheduled_for))
     _add(payload, "startedAt", _iso(batch.started_at))
     _add(payload, "completedAt", _iso(batch.completed_at))
+    _add(payload, "dispatchedAt", _iso(batch.dispatched_at))
+    _add(payload, "dispatchedBy", batch.dispatched_by_label)
+    _add(payload, "shopReceivedAt", _iso(batch.shop_received_at))
+    _add(payload, "shopReceivedBy", batch.shop_received_by_label)
     _add(payload, "qualityNote", batch.quality_note)
     _add(payload, "notes", batch.notes)
     return payload
@@ -290,6 +397,9 @@ def employee_dict(user) -> dict:
         "password": "",
         "role": user.role,
         "isActive": user.is_active,
+        "grantedPermissions": list(getattr(user, "granted_permissions", None) or []),
+        "revokedPermissions": list(getattr(user, "revoked_permissions", None) or []),
+        "permissions": sorted(permissions_for(user)),
         "createdAt": _iso(user.date_joined),
     }
 
@@ -344,6 +454,27 @@ def settings_dict(settings) -> dict:
             {"id": "cafe", "name": "Café", "kind": "Retail counter"},
         ],
     }
+
+
+def notification_dict(notif) -> dict:
+    payload = {
+        "id": str(notif.id),
+        "targetDepartment": notif.target_department,
+        "senderDepartment": notif.sender_department,
+        "kind": notif.kind,
+        "title": notif.title,
+        "message": notif.message,
+        "isRead": notif.is_read,
+        "createdAt": _iso(notif.created_at),
+    }
+    _add(payload, "referenceType", notif.reference_type)
+    if notif.reference_id:
+        payload["referenceId"] = str(notif.reference_id)
+    _add(payload, "referenceCode", notif.reference_code)
+    _add(payload, "targetRoute", notif.target_route)
+    _add(payload, "readBy", notif.read_by_label)
+    _add(payload, "readAt", _iso(notif.read_at))
+    return payload
 
 
 def user_dict(user) -> dict:

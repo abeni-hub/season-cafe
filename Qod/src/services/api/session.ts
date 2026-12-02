@@ -12,6 +12,7 @@ interface RemoteUser {
   email: string;
   role: Role;
   isActive?: boolean;
+  permissions?: string[];
   createdAt?: string;
 }
 
@@ -25,6 +26,7 @@ function toSessionUser(user: RemoteUser): SessionUser {
     name: user.name,
     email: user.email,
     role: user.role,
+    permissions: user.permissions ?? [],
   };
 }
 

@@ -102,6 +102,7 @@ export function ProductsPage() {
                     <ProductMedia
                       slug={product.slug}
                       artIndex={product.artIndex}
+                      imageUrl={product.imageUrl}
                       name={product.name}
                       sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
                       className="aspect-[4/3] w-full"

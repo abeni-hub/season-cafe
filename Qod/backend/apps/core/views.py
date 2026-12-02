@@ -7,7 +7,56 @@ from rest_framework.views import APIView
 
 from django.conf import settings
 
+from apps.accounts.permissions import permissions_for
+from .api import RoleAPIView
+from .models import DepartmentNotification
+from .serializers import notification_dict
+from .services import mark_all_notifications_read, mark_notification_read
 from .snapshot import build_snapshot
+
+
+def _departments_for_user(user) -> list[str]:
+    role = getattr(user, "role", "")
+    if role in {"owner", "admin", "manager"}:
+        return ["store", "kitchen", "shop", "admin"]
+    depts = []
+    perms = permissions_for(user)
+    if "inventory.view" in perms or "batches.view" in perms or "material_requests.issue" in perms:
+        depts.append("store")
+    if "kitchen.view" in perms or "production.view" in perms:
+        depts.append("kitchen")
+    if "pos.use" in perms or "orders.receive_dispatch" in perms:
+        depts.append("shop")
+    return depts
+
+
+class NotificationListView(RoleAPIView):
+    authorization = "notifications.view"
+
+    def get(self, request):
+        depts = _departments_for_user(request.user)
+        qs = DepartmentNotification.objects.filter(target_department__in=depts)
+        unread_only = request.query_params.get("unread") in {"1", "true", "yes"}
+        if unread_only:
+            qs = qs.filter(is_read=False)
+        return self.paginate(request, qs.order_by("-created_at"), notification_dict)
+
+
+class NotificationReadView(RoleAPIView):
+    authorization = "notifications.view"
+
+    def post(self, request, notification_id):
+        notif = mark_notification_read(notification_id=notification_id, actor=request.user)
+        return Response(notification_dict(notif))
+
+
+class NotificationReadAllView(RoleAPIView):
+    authorization = "notifications.view"
+
+    def post(self, request):
+        depts = _departments_for_user(request.user)
+        updated = mark_all_notifications_read(departments=depts, actor=request.user)
+        return Response({"updated": updated})
 
 
 class BootstrapView(APIView):

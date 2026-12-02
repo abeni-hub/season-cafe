@@ -13,6 +13,10 @@ import { daysAgo, dayOffset, nowIso } from '@/utils/date';
 const OPENED = daysAgo(30, 8, 0);
 const OPENED_BY = 'Demo Owner';
 
+function minsAgo(minutes: number): string {
+  return new Date(Date.now() - minutes * 60_000).toISOString();
+}
+
 function item(
   id: string,
   sku: string,
@@ -46,11 +50,14 @@ export function seedDatabase(): Database {
     {
       id: 'p_vanilla',
       name: 'Vanilla Custard',
+      nameAm: 'ቫኒላ ካስታርድ ኬክ',
       slug: 'vanilla-custard',
       tagline: 'Silky vanilla custard in a crisp shell',
+      taglineAm: 'ለስላሳ የቫኒላ ካስታርድ እና ክሪስፕ ቅርፊት',
       description:
         'A slow-set vanilla custard finished with fresh cream. Bright, gentle and made for slow afternoons.',
       priceCents: 450000,
+      prepMinutes: 10,
       isPublished: true,
       isAvailable: true,
       artIndex: 0,
@@ -59,11 +66,14 @@ export function seedDatabase(): Database {
     {
       id: 'p_chocolate',
       name: 'Chocolate Custard',
+      nameAm: 'ቸኮሌት ካስታርድ ኬክ',
       slug: 'chocolate-custard',
       tagline: 'Dark chocolate, soft cream, a clean finish',
+      taglineAm: 'ጥቁር ቸኮሌት እና ለስላሳ ክሬም',
       description:
         'Deep dark-chocolate custard with a whisper of cocoa and a cloud of whipped cream. Rich without heaviness.',
       priceCents: 480000,
+      prepMinutes: 12,
       isPublished: true,
       isAvailable: true,
       artIndex: 1,
@@ -72,11 +82,14 @@ export function seedDatabase(): Database {
     {
       id: 'p_mocha',
       name: 'Mocha',
+      nameAm: 'ሞካ ኬክ',
       slug: 'mocha',
       tagline: 'Espresso custard with cocoa dust',
+      taglineAm: 'ኤስፕሬሶ ካስታርድ እና ኮኮዋ',
       description:
         'A mellow espresso custard, layered with cream and dusted with cocoa. Our most-requested morning bake.',
       priceCents: 500000,
+      prepMinutes: 10,
       isPublished: true,
       isAvailable: true,
       artIndex: 2,
@@ -85,11 +98,14 @@ export function seedDatabase(): Database {
     {
       id: 'p_mille',
       name: 'Mille-feuille',
+      nameAm: 'ሚል ፈይ',
       slug: 'mille-feuille',
       tagline: 'A thousand layers of pastry and cream',
+      taglineAm: 'ባለብዙ ንብርብር ፔስትሪ እና ክሬም',
       description:
         'Hand-laminated puff pastry, vanilla crème and a fine sugar glaze. Best eaten the day it is baked.',
       priceCents: 550000,
+      prepMinutes: 15,
       isPublished: true,
       isAvailable: true,
       artIndex: 3,
@@ -98,11 +114,14 @@ export function seedDatabase(): Database {
     {
       id: 'p_creampuff',
       name: 'Cream Puffs',
+      nameAm: 'ክሬም ፓፍ (6 ፍሬ)',
       slug: 'cream-puffs',
       tagline: 'Box of six, filled to order',
+      taglineAm: 'ስድስት ፍሬ በትዕዛዝ የሚሞላ',
       description:
         'Choux puffs filled with vanilla cream at the counter, so the pastry stays crisp. Sold as a box of six.',
       priceCents: 380000,
+      prepMinutes: 8,
       isPublished: true,
       isAvailable: true,
       artIndex: 4,
@@ -111,11 +130,14 @@ export function seedDatabase(): Database {
     {
       id: 'p_strawberry',
       name: 'Strawberry Tart',
+      nameAm: 'ስትሮውቤሪ ታርት',
       slug: 'strawberry-tart',
       tagline: 'Seasonal strawberries on vanilla cream',
+      taglineAm: 'ትኩስ እንጆሪ እና ቫኒላ ክሬም ታርት',
       description:
         'A tart shell baked until golden, filled with vanilla cream and crowned with fresh strawberries.',
       priceCents: 420000,
+      prepMinutes: 10,
       isPublished: true,
       isAvailable: true,
       artIndex: 5,
@@ -124,11 +146,14 @@ export function seedDatabase(): Database {
     {
       id: 'p_choc_tart',
       name: 'Chocolate Tart',
+      nameAm: 'ቸኮሌት ታርት',
       slug: 'chocolate-tart',
       tagline: 'Dark ganache in a buttery shell',
+      taglineAm: 'ጥቁር ቸኮሌት ጋናሽ ታርት',
       description:
         'A short, buttery tart shell filled with dark chocolate ganache and finished with a little sea salt.',
       priceCents: 420000,
+      prepMinutes: 10,
       isPublished: true,
       isAvailable: true,
       artIndex: 6,
@@ -187,7 +212,7 @@ export function seedDatabase(): Database {
   };
 
   const openings: Array<[string, 'home_bakery' | 'cafe', number]> = [
-    ['ing_flour', 'home_bakery', 80],
+    ['ing_flour', 'home_bakery', 180],
     ['ing_sugar', 'home_bakery', 60],
     ['ing_butter', 'home_bakery', 40],
     ['ing_eggs', 'home_bakery', 600],
@@ -195,9 +220,9 @@ export function seedDatabase(): Database {
     ['ing_cream', 'home_bakery', 45],
     ['ing_chocolate', 'home_bakery', 30],
     ['ing_cocoa', 'home_bakery', 10],
-    ['ing_coffee', 'home_bakery', 5],
+    ['ing_coffee', 'home_bakery', 2],
     ['ing_vanilla', 'home_bakery', 6],
-    ['ing_strawberry', 'home_bakery', 18],
+    ['ing_strawberry', 'home_bakery', 5],
     ['ing_puff', 'home_bakery', 25],
     ['pkg_cakebox', 'home_bakery', 300],
     ['pkg_tartbox', 'home_bakery', 240],
@@ -369,9 +394,186 @@ export function seedDatabase(): Database {
     'POS-1007',
     daysAgo(0, 9, 20),
     [orderItem('Mocha', 2, 500000, 'p_mocha'), orderItem('Cream Puffs', 1, 380000, 'p_creampuff')],
-    'pos',
+    'telebirr',
     'c_walkin',
   );
+
+  // Live Kitchen Queue POS orders (paid upfront on ordering, awaiting kitchen prep)
+  const queueOrder = (
+    id: string,
+    code: string,
+    at: string,
+    items: OrderItem[],
+    method: Payment['method'],
+    kitchenStatus: Order['kitchenStatus'],
+    prepMinutes: number,
+    customerId = 'c_walkin',
+  ) => {
+    const total = items.reduce((sum, line) => sum + line.quantity * line.unitPriceCents, 0);
+    makeOrder({
+      id,
+      code,
+      type: 'regular',
+      status: kitchenStatus === 'ready' ? 'ready' : 'in_production',
+      source: 'pos',
+      customerId,
+      items,
+      location: 'cafe',
+      paidOnOrder: true,
+      kitchenStatus,
+      prepMinutes,
+      kitchenQueuedAt: at,
+      kitchenStartedAt: kitchenStatus === 'preparing' || kitchenStatus === 'ready' ? at : undefined,
+      kitchenReadyAt: kitchenStatus === 'ready' ? minsAgo(1) : undefined,
+      notes: 'Counter kitchen prep order (paid upfront).',
+      at,
+    });
+    makePayment({
+      orderId: id,
+      customerId,
+      kind: 'payment',
+      role: 'final',
+      method,
+      amountCents: total,
+      location: 'cafe',
+      note: 'Paid on order',
+      createdAt: at,
+    });
+    items.forEach((line) => {
+      const finishedItem = inventoryItems.find((inv) => inv.productId === line.productId);
+      if (finishedItem) {
+        move(finishedItem.id, 'cafe', -line.quantity, 'sale', at, id, `POS kitchen order ${code}`);
+      }
+    });
+  };
+
+  queueOrder(
+    'ord_pos_1008',
+    'POS-1008',
+    minsAgo(28),
+    [orderItem('Mille-feuille', 1, 550000, 'p_mille'), orderItem('Mocha', 1, 500000, 'p_mocha')],
+    'telebirr',
+    'preparing',
+    25,
+    'c_demo_ind',
+  );
+
+  queueOrder(
+    'ord_pos_1009',
+    'POS-1009',
+    minsAgo(13),
+    [orderItem('Cream Puffs', 2, 380000, 'p_creampuff')],
+    'cbe_birr',
+    'preparing',
+    16,
+    'c_walkin',
+  );
+
+  queueOrder(
+    'ord_pos_1010',
+    'POS-1010',
+    minsAgo(2),
+    [orderItem('Strawberry Tart', 1, 420000, 'p_strawberry'), orderItem('Vanilla Custard', 1, 450000, 'p_vanilla')],
+    'cash',
+    'queued',
+    20,
+    'c_walkin',
+  );
+
+  makeOrder({
+    id: 'ord_pos_1011',
+    code: 'POS-1011',
+    type: 'custom',
+    status: 'in_production',
+    source: 'pos',
+    customerId: 'c_demo_ind',
+    items: [orderItem('Chocolate Custard', 3, 480000, 'p_chocolate')],
+    location: 'cafe',
+    deliveryDate: dayOffset(2),
+    paidOnOrder: true,
+    prepStation: 'kitchen',
+    kitchenStatus: 'queued',
+    prepMinutes: 36,
+    kitchenQueuedAt: minsAgo(5),
+    notes: 'Birthday celebration order (paid upfront).',
+    at: minsAgo(5),
+  });
+  makePayment({
+    orderId: 'ord_pos_1011',
+    customerId: 'c_demo_ind',
+    kind: 'payment',
+    role: 'final',
+    method: 'telebirr',
+    amountCents: 3 * 480000,
+    location: 'cafe',
+    note: 'Paid on order',
+    createdAt: minsAgo(5),
+  });
+
+  // Order finished in Kitchen -> waiting for Store Person pop-up to Send Back to Shop
+  makeOrder({
+    id: 'ord_pos_1012',
+    code: 'POS-1012',
+    type: 'regular',
+    status: 'ready',
+    source: 'pos',
+    customerId: 'c_walkin',
+    items: [orderItem('Vanilla Custard', 2, 450000, 'p_vanilla')],
+    location: 'cafe',
+    paidOnOrder: true,
+    prepStation: 'kitchen',
+    kitchenStatus: 'ready',
+    prepMinutes: 20,
+    kitchenQueuedAt: minsAgo(22),
+    kitchenStartedAt: minsAgo(18),
+    kitchenReadyAt: minsAgo(2),
+    notes: 'Finished in Kitchen — ready for Store Person to send to shop.',
+    at: minsAgo(22),
+  });
+  makePayment({
+    orderId: 'ord_pos_1012',
+    customerId: 'c_walkin',
+    kind: 'payment',
+    role: 'final',
+    method: 'cash',
+    amountCents: 2 * 450000,
+    location: 'cafe',
+    note: 'Paid on order',
+    createdAt: minsAgo(22),
+  });
+
+  // Order sent to Shop -> waiting for Shop Cashier to mark Received
+  makeOrder({
+    id: 'ord_pos_1013',
+    code: 'POS-1013',
+    type: 'regular',
+    status: 'ready',
+    source: 'pos',
+    customerId: 'c_demo_ind',
+    items: [orderItem('Mocha', 1, 500000, 'p_mocha')],
+    location: 'cafe',
+    paidOnOrder: true,
+    prepStation: 'kitchen',
+    kitchenStatus: 'sent_to_shop',
+    prepMinutes: 10,
+    kitchenQueuedAt: minsAgo(35),
+    kitchenStartedAt: minsAgo(32),
+    kitchenReadyAt: minsAgo(24),
+    kitchenSentToShopAt: minsAgo(4),
+    notes: 'Sent to Shop — awaiting Cashier receipt confirmation.',
+    at: minsAgo(35),
+  });
+  makePayment({
+    orderId: 'ord_pos_1013',
+    customerId: 'c_demo_ind',
+    kind: 'payment',
+    role: 'final',
+    method: 'cbe_birr',
+    amountCents: 500000,
+    location: 'cafe',
+    note: 'Paid on order',
+    createdAt: minsAgo(35),
+  });
 
   makeOrder({
     id: 'ord_custom_2001',
@@ -452,6 +654,11 @@ export function seedDatabase(): Database {
   // Received demo purchase order.
   move('ing_butter', 'home_bakery', 20, 'purchase_receipt', daysAgo(3, 9, 30), 'po_5002', 'PO-5002 receipt');
   move('ing_cream', 'home_bakery', 15, 'purchase_receipt', daysAgo(3, 9, 30), 'po_5002', 'PO-5002 receipt');
+
+  // Daily kitchen raw material usage examples (e.g. 100 kg flour, 20 L milk)
+  move('ing_flour', 'home_bakery', -100, 'production_consumption', daysAgo(0, 6, 30), 'usage_daily_1', 'Daily bakery withdrawal — 100 kg flour', 'Demo Baker');
+  move('ing_milk', 'home_bakery', -20, 'production_consumption', daysAgo(0, 6, 30), 'usage_daily_1', 'Daily bakery withdrawal — 20 L milk', 'Demo Baker');
+  move('ing_coffee', 'home_bakery', -0.5, 'production_consumption', daysAgo(0, 7, 15), 'usage_daily_2', 'Morning mocha espresso batch', 'Demo Baker');
 
   const stockMap = new Map<string, number>();
   movements.forEach((mv) => {
@@ -818,13 +1025,68 @@ export function seedDatabase(): Database {
     },
     settings: {
       businessName: 'Seasons Cake',
-      currency: 'NGN',
+      currency: 'ETB',
       tagline: 'Delicious & Fresh',
       locations: [
         { id: 'home_bakery', name: 'Home Bakery', kind: 'Production & collection' },
         { id: 'cafe', name: 'Café', kind: 'Retail counter' },
       ],
     },
+    shopHandovers: [
+      {
+        id: 'sh_8000',
+        code: 'SH-8000',
+        productId: 'p_mocha',
+        producedQty: 12,
+        confirmedQty: 12,
+        varianceQty: 0,
+        fromLocation: 'home_bakery',
+        toLocation: 'cafe',
+        status: 'confirmed',
+        submittedBy: 'Demo Baker',
+        submittedAt: daysAgo(1, 14, 0),
+        confirmedBy: 'Demo Cashier',
+        confirmedAt: daysAgo(1, 14, 25),
+      },
+      {
+        id: 'sh_8001',
+        code: 'SH-8001',
+        productId: 'p_vanilla',
+        producedQty: 12,
+        fromLocation: 'home_bakery',
+        toLocation: 'cafe',
+        status: 'ready_for_shop',
+        submittedBy: 'Demo Baker',
+        submittedAt: minsAgo(25),
+      },
+      {
+        id: 'sh_8002',
+        code: 'SH-8002',
+        productId: 'p_creampuff',
+        producedQty: 18,
+        fromLocation: 'home_bakery',
+        toLocation: 'cafe',
+        status: 'ready_for_shop',
+        submittedBy: 'Demo Baker',
+        submittedAt: minsAgo(12),
+      },
+    ],
+    materialIssues: [
+      {
+        id: 'mi_9001',
+        code: 'MI-9001',
+        lines: [
+          { itemId: 'ing_flour', quantity: 25 },
+          { itemId: 'ing_sugar', quantity: 10 },
+          { itemId: 'ing_milk', quantity: 12 },
+        ],
+        location: 'home_bakery',
+        status: 'sent_to_kitchen',
+        note: 'Daily cake baking stock (no customer order yet)',
+        issuedBy: 'Demo Storekeeper',
+        issuedAt: minsAgo(40),
+      },
+    ],
     activity: [
       {
         id: 'act_1',
@@ -834,24 +1096,32 @@ export function seedDatabase(): Database {
       },
       {
         id: 'act_2',
-        message: 'Deposit of ₦90,000 recorded for ORD-2001 (financial event only — no stock movement).',
+        message: 'Deposit of ETB 90,000 recorded for ORD-2001 (financial event only — no stock movement).',
         actor: 'Demo Manager',
         createdAt: daysAgo(8, 10, 0),
       },
       {
         id: 'act_3',
-        message: 'Production batch BATCH-7002 started for Brightline Demo Ltd.',
+        message: 'Daily usage logged: 100 kg Plain flour & 20 L Whole milk withdrawn by Kitchen.',
         actor: 'Demo Baker',
-        createdAt: daysAgo(0, 8, 0),
+        createdAt: daysAgo(0, 6, 30),
+      },
+      {
+        id: 'act_4',
+        message: 'SH-8001 (12 × Vanilla Custard) marked Ready for Shop — awaiting Cashier confirmation.',
+        actor: 'Demo Baker',
+        createdAt: minsAgo(25),
       },
     ],
     counters: {
-      pos: 1007,
+      pos: 1013,
       order: 2003,
       inquiry: 3001,
       po: 5002,
       batch: 7003,
       transfer: 6002,
+      handover: 8002,
+      issue: 9001,
     },
   };
 }

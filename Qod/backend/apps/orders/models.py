@@ -33,6 +33,27 @@ class OrderSource(models.TextChoices):
     WEBSITE = "website", "Website"
 
 
+class PrepStation(models.TextChoices):
+    KITCHEN = "kitchen", "Kitchen"
+    SHOP = "shop", "Shop Counter"
+    NONE = "none", "Ready Stock"
+
+
+class FulfillmentChannel(models.TextChoices):
+    SHOP_COUNTER = "shop_counter", "Shop Counter"
+    DIRECT_HOME = "direct_home", "Direct Home Delivery"
+
+
+class KitchenWorkflowStatus(models.TextChoices):
+    PENDING = "pending", "Pending"
+    IN_PREPARATION = "in_preparation", "In Preparation"
+    READY_FOR_DISPATCH = "ready_for_dispatch", "Ready for Dispatch"
+    DISPATCHED_TO_SHOP = "dispatched_to_shop", "Dispatched to Shop"
+    RECEIVED_AT_SHOP = "received_at_shop", "Received at Shop"
+    OUT_FOR_DELIVERY = "out_for_delivery", "Out for Delivery"
+    DELIVERED = "delivered", "Delivered to Customer"
+
+
 class Order(TimeStampedModel):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     code = models.CharField(max_length=20, unique=True)
@@ -44,6 +65,27 @@ class Order(TimeStampedModel):
     delivery_location = models.CharField(max_length=20, choices=LOCATION_CHOICES, blank=True, default="")
     delivery_date = models.DateField(null=True, blank=True)
     notes = models.TextField(blank=True, default="")
+    prep_station = models.CharField(
+        max_length=20, choices=PrepStation.choices, default=PrepStation.KITCHEN
+    )
+    fulfillment_channel = models.CharField(
+        max_length=20, choices=FulfillmentChannel.choices, default=FulfillmentChannel.SHOP_COUNTER
+    )
+    kitchen_status = models.CharField(
+        max_length=32,
+        choices=KitchenWorkflowStatus.choices,
+        default=KitchenWorkflowStatus.PENDING,
+        db_index=True,
+    )
+    estimated_prep_minutes = models.PositiveIntegerField(default=30)
+    prep_started_at = models.DateTimeField(null=True, blank=True)
+    ready_at = models.DateTimeField(null=True, blank=True)
+    dispatched_at = models.DateTimeField(null=True, blank=True)
+    dispatched_by_label = models.CharField(max_length=120, blank=True, default="")
+    shop_received_at = models.DateTimeField(null=True, blank=True)
+    shop_received_by_label = models.CharField(max_length=120, blank=True, default="")
+    delivered_at = models.DateTimeField(null=True, blank=True)
+    delivered_by_label = models.CharField(max_length=120, blank=True, default="")
     idempotency_key = models.CharField(max_length=100, null=True, blank=True, unique=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -78,6 +120,10 @@ class OrderItem(models.Model):
     )
     description = models.CharField(max_length=300)
     quantity = models.DecimalField(max_digits=12, decimal_places=3)
+    shop_quantity = models.DecimalField(max_digits=12, decimal_places=3, default=0)
+    kitchen_quantity = models.DecimalField(
+        max_digits=12, decimal_places=3, null=True, blank=True
+    )
     unit_price_cents = models.BigIntegerField(default=0)
 
     class Meta:

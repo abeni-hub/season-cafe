@@ -1,3 +1,4 @@
+import uuid
 from django.db import models
 
 
@@ -43,3 +44,28 @@ class CodeSequence(models.Model):
 
     def __str__(self) -> str:
         return f"{self.key}={self.value}"
+
+
+class DepartmentNotification(models.Model):
+    """Cross-department operational notification linking Store, Kitchen, and Shop."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    target_department = models.CharField(max_length=20, db_index=True)
+    sender_department = models.CharField(max_length=20, default="system")
+    kind = models.CharField(max_length=40, default="info")
+    title = models.CharField(max_length=160)
+    message = models.CharField(max_length=400)
+    reference_type = models.CharField(max_length=40, blank=True, default="")
+    reference_id = models.UUIDField(null=True, blank=True)
+    reference_code = models.CharField(max_length=40, blank=True, default="")
+    target_route = models.CharField(max_length=160, blank=True, default="")
+    is_read = models.BooleanField(default=False, db_index=True)
+    read_by_label = models.CharField(max_length=120, blank=True, default="")
+    read_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        return f"[{self.target_department}] {self.title}"

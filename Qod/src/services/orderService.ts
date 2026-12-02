@@ -1,6 +1,7 @@
 import type {
   Customer,
   Database,
+  KitchenStatus,
   LocationId,
   Order,
   OrderItem,
@@ -12,7 +13,7 @@ import type {
 } from '@/types/domain';
 import { getDb, mutateDb } from './demo/store';
 import { AppError } from './errors';
-import { requirePermission } from './guard';
+import { requireAnyPermission, requirePermission } from './guard';
 import { nextCode, requireNonEmpty, requirePositive, roundQty } from './helpers';
 import { addMovement, finishedItemIdForProduct, requireStock, stockQty } from './inventoryLedger';
 import { findOrCreateCustomer } from './customerService';
@@ -86,6 +87,13 @@ export interface SaleInput {
   location: LocationId;
   method: PaymentMethod;
   items: SaleLineInput[];
+  paidOnOrder?: boolean;
+  sendToKitchen?: boolean;
+  kitchenRequestMode?: 'rest' | 'all';
+  prepStation?: 'kitchen' | 'shop';
+  scheduledForEvent?: boolean;
+  deliveryDate?: string;
+  notes?: string;
 }
 
 export interface SaleResult {
@@ -98,6 +106,14 @@ export function createSale(input: SaleInput): SaleResult {
   if (!input.items.length) throw new AppError('Add at least one product to the sale.');
   const location = input.location;
   const customerId = input.customerId?.trim() || 'c_walkin';
+  const paidOnOrder = input.paidOnOrder ?? true;
+  const scheduledForEvent = Boolean(input.scheduledForEvent);
+  const sendToKitchen = scheduledForEvent ? true : (input.sendToKitchen ?? false);
+  const prepStation = input.prepStation ?? 'kitchen';
+  const deliveryDate = input.deliveryDate?.trim() || undefined;
+  if (scheduledForEvent && !deliveryDate) {
+    throw new AppError('Select a date for an event or future-day order.');
+  }
 
   return mutateDb(
     (draft) => {
@@ -105,6 +121,9 @@ export function createSale(input: SaleInput): SaleResult {
       if (!customer) throw new AppError('Select a valid customer or use the walk-in record.');
 
       const seen = new Set<string>();
+      const mode: 'rest' | 'all' = input.kitchenRequestMode === 'rest' ? 'rest' : 'all';
+      let totalPrepMinutes = 0;
+      let totalKitchenQty = 0;
       const lines: OrderItem[] = input.items.map((line) => {
         if (seen.has(line.productId)) throw new AppError('A product can only appear once in the cart.');
         seen.add(line.productId);
@@ -114,10 +133,46 @@ export function createSale(input: SaleInput): SaleResult {
         requirePositive(line.quantity, `Quantity for ${product.name} must be greater than zero.`);
         const itemId = finishedItemIdForProduct(draft, product.id);
         if (!itemId) throw new AppError(`${product.name} has no finished-goods record.`);
-        requireStock(draft, itemId, location, line.quantity, product.name);
-        return makeOrderItem(product.name, line.quantity, product.priceCents, product.id);
+
+        const qty = roundQty(line.quantity);
+        let shopQty = qty;
+        let kitchenQty = 0;
+
+        if (!sendToKitchen && prepStation !== 'shop') {
+          requireStock(draft, itemId, location, qty, product.name);
+        } else if (sendToKitchen) {
+          if (mode === 'rest') {
+            const avail = Math.max(0, stockQty(draft, itemId, location));
+            shopQty = roundQty(Math.min(qty, avail));
+            kitchenQty = roundQty(qty - shopQty);
+          } else {
+            shopQty = 0;
+            kitchenQty = qty;
+          }
+          totalKitchenQty += kitchenQty;
+        } else {
+          shopQty = 0;
+          kitchenQty = 0;
+        }
+
+        if (kitchenQty > 0) {
+          totalPrepMinutes += (product.prepMinutes ?? 10) * kitchenQty;
+        }
+        const item = makeOrderItem(product.name, qty, product.priceCents, product.id);
+        if (sendToKitchen) {
+          if (shopQty > 0) item.shopQuantity = shopQty;
+          item.kitchenQuantity = kitchenQty;
+        }
+        return item;
       });
 
+      if (sendToKitchen && totalKitchenQty <= 0) {
+        throw new AppError(
+          'All selected items are already in shop stock. Complete as a Shelf Sale or choose Request All from Kitchen.',
+        );
+      }
+
+      const prepMinutes = sendToKitchen ? Math.max(1, Math.round(totalPrepMinutes)) : 0;
       const totalCents = lines.reduce(
         (sum, line) => sum + Math.round(line.quantity * line.unitPriceCents),
         0,
@@ -128,31 +183,57 @@ export function createSale(input: SaleInput): SaleResult {
       const order: Order = {
         id: uid('ord'),
         code: nextCode(draft, 'pos', 'POS'),
-        type: 'regular',
-        status: 'fulfilled',
+        type: scheduledForEvent ? 'custom' : 'regular',
+        status: sendToKitchen ? 'in_production' : 'fulfilled',
         source: 'pos',
         customerId: customer.id,
         items: lines,
         location,
+        deliveryDate,
+        notes: input.notes?.trim() || undefined,
+        paidOnOrder,
+        prepStation: sendToKitchen ? prepStation : undefined,
+        kitchenStatus: sendToKitchen ? 'queued' : undefined,
+        prepMinutes: sendToKitchen ? prepMinutes : undefined,
+        kitchenQueuedAt: sendToKitchen ? createdAt : undefined,
         createdAt,
         updatedAt: createdAt,
       };
       draft.orders.push(order);
 
-      lines.forEach((line) => {
-        const itemId = finishedItemIdForProduct(draft, line.productId as string);
-        if (itemId) {
-          addMovement(draft, {
-            itemId,
-            location,
-            quantityDelta: -line.quantity,
-            reason: 'sale',
-            refId: order.id,
-            note: `POS sale ${order.code}`,
-            createdBy: actor.name,
-          });
-        }
-      });
+      if (!sendToKitchen && prepStation !== 'shop') {
+        lines.forEach((line) => {
+          const itemId = finishedItemIdForProduct(draft, line.productId as string);
+          if (itemId) {
+            addMovement(draft, {
+              itemId,
+              location,
+              quantityDelta: -line.quantity,
+              reason: 'sale',
+              refId: order.id,
+              note: `POS sale ${order.code}`,
+              createdBy: actor.name,
+            });
+          }
+        });
+      } else if (sendToKitchen) {
+        lines.forEach((line) => {
+          if (line.shopQuantity && line.shopQuantity > 0 && line.productId) {
+            const itemId = finishedItemIdForProduct(draft, line.productId);
+            if (itemId) {
+              addMovement(draft, {
+                itemId,
+                location,
+                quantityDelta: -line.shopQuantity,
+                reason: 'sale',
+                refId: order.id,
+                note: `POS shop portion of ${order.code}`,
+                createdBy: actor.name,
+              });
+            }
+          }
+        });
+      }
 
       const payment: Payment = {
         id: uid('pay'),
@@ -161,15 +242,20 @@ export function createSale(input: SaleInput): SaleResult {
         kind: 'payment',
         role: 'final',
         method: input.method,
-        amountCents: totalCents,
+        amountCents: paidOnOrder ? totalCents : 0,
         location,
+        note: paidOnOrder ? 'Paid on ordering' : 'Pay at pickup',
         createdAt,
       };
-      draft.payments.push(payment);
+      if (paidOnOrder) {
+        draft.payments.push(payment);
+      }
 
       draft.activity.unshift({
         id: uid('act'),
-        message: `${order.code} recorded at ${location === 'cafe' ? 'the Café' : 'the Home Bakery'} — stock deducted once at sale.`,
+        message: sendToKitchen
+          ? `${order.code} paid upfront & queued for kitchen (${prepMinutes} min prep${deliveryDate ? ` · for ${deliveryDate}` : ''}).`
+          : `${order.code} recorded at ${location === 'cafe' ? 'the Café' : 'the Home Bakery'} — stock deducted once at sale.`,
         actor: actor.name,
         createdAt,
       });
@@ -368,24 +454,30 @@ export function saveQuotation(orderId: string, input: QuotationInput): Order {
 }
 
 function deductFulfilmentStock(draft: Database, order: Order, actor: string): void {
-  const productLines = order.items.filter((line) => line.productId && line.quantity > 0);
+  const hasExplicitSplit = order.items.some((line) => line.kitchenQuantity !== undefined);
+  const productLines = order.items
+    .map((line) => ({
+      line,
+      qtyToDeduct: hasExplicitSplit ? (line.shopQuantity ?? 0) : line.quantity,
+    }))
+    .filter(({ line, qtyToDeduct }) => line.productId && qtyToDeduct > 0);
   if (!productLines.length) return;
   const alreadyDeducted = draft.movements.some(
     (movement) => movement.refId === order.id && movement.reason === 'sale',
   );
   if (alreadyDeducted) return;
-  productLines.forEach((line) => {
+  productLines.forEach(({ line, qtyToDeduct }) => {
     const itemId = finishedItemIdForProduct(draft, line.productId as string);
     if (!itemId) throw new AppError(`${line.description} has no finished-goods record.`);
-    requireStock(draft, itemId, order.location, line.quantity, line.description);
+    requireStock(draft, itemId, order.location, qtyToDeduct, line.description);
   });
-  productLines.forEach((line) => {
+  productLines.forEach(({ line, qtyToDeduct }) => {
     const itemId = finishedItemIdForProduct(draft, line.productId as string);
     if (!itemId) return;
     addMovement(draft, {
       itemId,
       location: order.location,
-      quantityDelta: -line.quantity,
+      quantityDelta: -qtyToDeduct,
       reason: 'sale',
       refId: order.id,
       note: `Fulfilment of ${order.code}`,
@@ -416,7 +508,13 @@ function reverseStockForOrder(draft: Database, order: Order, actor: string): voi
 }
 
 export function transitionOrder(orderId: string, next: OrderStatus): Order {
-  const actor = requirePermission('orders.manage');
+  const actor = requireAnyPermission(['orders.manage', 'kitchen.manage', 'production.manage']);
+  const canFullManage =
+    actor.permissions?.includes('orders.manage') ||
+    ['owner', 'admin', 'manager'].includes(actor.role);
+  if (!canFullManage && next !== 'in_production' && next !== 'ready') {
+    throw new AppError('Kitchen staff can move orders to In Production or Ready.');
+  }
   return mutateDb(
     (draft) => {
       const order = draft.orders.find((entry) => entry.id === orderId);
@@ -430,8 +528,19 @@ export function transitionOrder(orderId: string, next: OrderStatus): Order {
         const total = order.items.reduce((sum, line) => sum + line.quantity * line.unitPriceCents, 0);
         if (total <= 0) throw new AppError('Prepare a quotation with a value before marking it quoted.');
       }
+      if (next === 'in_production') {
+        order.kitchenStatus = 'in_preparation';
+        if (!order.prepStartedAt) order.prepStartedAt = nowIso();
+        if (!order.kitchenStartedAt) order.kitchenStartedAt = nowIso();
+      }
+      if (next === 'ready') {
+        order.kitchenStatus = 'ready_for_dispatch';
+        if (!order.readyAt) order.readyAt = nowIso();
+        if (!order.kitchenReadyAt) order.kitchenReadyAt = nowIso();
+      }
       if (next === 'fulfilled') {
         deductFulfilmentStock(draft, order, actor.name);
+        order.kitchenStatus = 'delivered';
       }
       if (next === 'cancelled') {
         reverseStockForOrder(draft, order, actor.name);
@@ -472,4 +581,91 @@ export function availableProductStock(productId: string, location: LocationId): 
 
 export function walkInCustomer(): Customer | undefined {
   return getDb().customers.find((customer) => customer.isWalkIn);
+}
+
+export type KitchenUrgency = 'urgent' | 'due_soon' | 'on_time';
+
+export interface KitchenSlaInfo {
+  elapsedMinutes: number;
+  targetMinutes: number;
+  remainingMinutes: number;
+  urgency: KitchenUrgency;
+  progressPct: number;
+  priorityRank: number;
+}
+
+export function computeKitchenSla(order: Order, nowMs = Date.now()): KitchenSlaInfo {
+  const startIso = order.kitchenQueuedAt ?? order.createdAt;
+  const startMs = new Date(startIso).getTime();
+  const targetMinutes = Math.max(1, order.prepMinutes ?? 10);
+  const elapsedMinutes = Math.max(0, (nowMs - startMs) / 60_000);
+  const remainingMinutes = targetMinutes - elapsedMinutes;
+  const progressPct = Math.min(150, Math.round((elapsedMinutes / targetMinutes) * 100));
+
+  let urgency: KitchenUrgency = 'on_time';
+  let priorityRank = 2;
+  if (remainingMinutes <= 1) {
+    urgency = 'urgent';
+    priorityRank = 0;
+  } else if (remainingMinutes <= Math.max(3, targetMinutes * 0.35)) {
+    urgency = 'due_soon';
+    priorityRank = 1;
+  }
+
+  return {
+    elapsedMinutes,
+    targetMinutes,
+    remainingMinutes,
+    urgency,
+    progressPct,
+    priorityRank,
+  };
+}
+
+export function listKitchenQueueOrders(nowMs = Date.now()): Order[] {
+  return getDb()
+    .orders.filter(
+      (order) =>
+        order.status !== 'cancelled' &&
+        (order.kitchenStatus !== undefined ||
+          (order.source === 'pos' && ['in_production', 'ready'].includes(order.status))),
+    )
+    .sort((a, b) => {
+      const aDone = a.kitchenStatus === 'ready' || a.kitchenStatus === 'served' ? 1 : 0;
+      const bDone = b.kitchenStatus === 'ready' || b.kitchenStatus === 'served' ? 1 : 0;
+      if (aDone !== bDone) return aDone - bDone;
+      const slaA = computeKitchenSla(a, nowMs);
+      const slaB = computeKitchenSla(b, nowMs);
+      if (slaA.priorityRank !== slaB.priorityRank) return slaA.priorityRank - slaB.priorityRank;
+      return slaA.remainingMinutes - slaB.remainingMinutes;
+    });
+}
+
+export function advanceKitchenOrder(orderId: string, next: KitchenStatus): Order {
+  const actor = requirePermission('kitchen.manage');
+  return mutateDb((draft) => {
+    const order = draft.orders.find((entry) => entry.id === orderId);
+    if (!order) throw new AppError('Kitchen order not found.');
+    const now = nowIso();
+    order.kitchenStatus = next;
+    if (next === 'preparing' && !order.kitchenStartedAt) order.kitchenStartedAt = now;
+    if (next === 'ready') {
+      order.kitchenReadyAt = now;
+      if (order.status === 'in_production' || order.status === 'confirmed') {
+        order.status = 'ready';
+      }
+    }
+    if (next === 'served') {
+      if (!order.kitchenReadyAt) order.kitchenReadyAt = now;
+      order.status = 'fulfilled';
+    }
+    order.updatedAt = now;
+    draft.activity.unshift({
+      id: uid('act'),
+      message: `Kitchen queue ${order.code} → ${next}.`,
+      actor: actor.name,
+      createdAt: now,
+    });
+    return order;
+  });
 }

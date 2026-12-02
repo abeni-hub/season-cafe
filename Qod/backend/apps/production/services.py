@@ -4,19 +4,20 @@ from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.utils import timezone
 
-from apps.audit.services import log_activity
+from apps.audit.services import actor_label, log_activity
 from apps.core.constants import round_qty
 from apps.core.errors import DomainError
-from apps.core.services import next_code
+from apps.core.services import emit_notification, next_code
 from apps.inventory.models import MovementReason, StockMovement
 from apps.inventory.services import (
     add_movement,
+    consume_fifo_batches,
     finished_item_for,
     lock_items,
     require_stock,
     stock_qty,
 )
-from apps.orders.models import Order, OrderStatus
+from apps.orders.models import KitchenWorkflowStatus, Order, OrderStatus
 from apps.products.models import Product
 from apps.recipes.models import Recipe
 from .models import BatchStatus, ProductionBatch
@@ -137,18 +138,27 @@ def _complete_batch(batch: ProductionBatch, actor) -> None:
     locked = lock_items(needed_items)
     for item, quantity in consumption:
         require_stock(locked[str(item.id)], batch.location, quantity, item.name)
+    total_fifo_cost = 0
     for item, quantity in consumption:
-        add_movement(
-            locked[str(item.id)],
-            batch.location,
-            -quantity,
-            MovementReason.PRODUCTION_CONSUMPTION,
+        fifo = consume_fifo_batches(
+            item=locked[str(item.id)],
+            location=batch.location,
+            quantity=quantity,
+            reason=MovementReason.PRODUCTION_CONSUMPTION,
             ref_id=batch.id,
             note=f"Consumption for {batch.code}",
             actor=actor,
         )
+        total_fifo_cost += fifo["totalCostCents"]
+    batch.fifo_ingredient_cost_cents = total_fifo_cost
+    batch.quantity_produced = batch.quantity
     if output_item is not None:
         suffix = "" if recipe else " (no recipe attached)"
+        unit_cost = (
+            int(round(total_fifo_cost / float(batch.quantity)))
+            if total_fifo_cost > 0 and batch.quantity > 0
+            else output_item.cost_per_unit_cents
+        )
         add_movement(
             locked[str(output_item.id)],
             batch.location,
@@ -156,6 +166,7 @@ def _complete_batch(batch: ProductionBatch, actor) -> None:
             MovementReason.PRODUCTION_OUTPUT,
             ref_id=batch.id,
             note=f"Output of {batch.code}{suffix}",
+            unit_cost_cents=unit_cost,
             actor=actor,
         )
 
@@ -163,7 +174,9 @@ def _complete_batch(batch: ProductionBatch, actor) -> None:
         order = Order.objects.select_for_update().get(pk=batch.order_id)
         if order.status == OrderStatus.IN_PRODUCTION:
             order.status = OrderStatus.READY
-            order.save(update_fields=["status", "updated_at"])
+            order.kitchen_status = KitchenWorkflowStatus.READY_FOR_DISPATCH
+            order.ready_at = timezone.now()
+            order.save(update_fields=["status", "kitchen_status", "ready_at", "updated_at"])
 
 
 def advance_batch(*, batch_id, next_status: str, actor) -> ProductionBatch:
@@ -190,10 +203,79 @@ def advance_batch(*, batch_id, next_status: str, actor) -> ProductionBatch:
             _complete_batch(batch, actor)
             batch.completed_at = now
         batch.status = next_status
-        batch.save(update_fields=["status", "started_at", "completed_at", "updated_at"])
+        batch.save(
+            update_fields=[
+                "status",
+                "started_at",
+                "completed_at",
+                "fifo_ingredient_cost_cents",
+                "quantity_produced",
+                "updated_at",
+            ]
+        )
         log_activity(
             f"{batch.code} moved to {BATCH_STATUS_LABELS[next_status]}.", actor=actor
         )
+    return batch
+
+
+def dispatch_batch_to_shop(*, batch_id, actor) -> ProductionBatch:
+    with transaction.atomic():
+        batch = ProductionBatch.objects.select_for_update().filter(pk=batch_id).first()
+        if batch is None:
+            raise DomainError("Production batch not found.")
+        if batch.status not in {BatchStatus.COMPLETED, BatchStatus.READY}:
+            raise DomainError("Complete the production batch before dispatching to Shop.")
+        if batch.handover_status != "in_kitchen":
+            raise DomainError(f"{batch.code} has already been dispatched.")
+        now = timezone.now()
+        batch.handover_status = "dispatched_to_shop"
+        batch.status = BatchStatus.READY
+        batch.dispatched_at = now
+        batch.dispatched_by_label = actor_label(actor)
+        batch.save(
+            update_fields=[
+                "handover_status",
+                "status",
+                "dispatched_at",
+                "dispatched_by_label",
+                "updated_at",
+            ]
+        )
+        emit_notification(
+            target_department="shop",
+            sender_department="kitchen",
+            kind="batch_dispatched",
+            title=f"Kitchen Dispatched Stock Cakes: {batch.code}",
+            message=f"{float(batch.quantity_produced or batch.quantity):g} × {batch.title} ready for Shop confirmation.",
+            reference_type="production_batch",
+            reference_id=batch.id,
+            reference_code=batch.code,
+            target_route="/admin/pos",
+        )
+        log_activity(f"{batch.code} dispatched to Shop by {batch.dispatched_by_label}.", actor=actor)
+    return batch
+
+
+def confirm_batch_shop_receipt(*, batch_id, actor) -> ProductionBatch:
+    with transaction.atomic():
+        batch = ProductionBatch.objects.select_for_update().filter(pk=batch_id).first()
+        if batch is None:
+            raise DomainError("Production batch not found.")
+        if batch.handover_status != "dispatched_to_shop":
+            raise DomainError("Batch must be dispatched by Kitchen before Shop can confirm receipt.")
+        batch.handover_status = "received_at_shop"
+        batch.shop_received_at = timezone.now()
+        batch.shop_received_by_label = actor_label(actor)
+        batch.save(
+            update_fields=[
+                "handover_status",
+                "shop_received_at",
+                "shop_received_by_label",
+                "updated_at",
+            ]
+        )
+        log_activity(f"{batch.code} received at Shop by {batch.shop_received_by_label}.", actor=actor)
     return batch
 
 

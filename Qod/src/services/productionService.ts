@@ -4,6 +4,7 @@ import type {
   ProductionBatch,
   Recipe,
   RecipeLine,
+  ShopHandover,
 } from '@/types/domain';
 import { getDb, mutateDb } from './demo/store';
 import { AppError } from './errors';
@@ -322,5 +323,174 @@ export function ingredientAvailability(batch: ProductionBatch): Array<{ name: st
       unit: item?.unit ?? '',
       short: available + 1e-9 < required,
     };
+  });
+}
+
+export interface DailyUsageLine {
+  itemId: string;
+  quantity: number;
+}
+
+export interface DailyUsageInput {
+  location?: LocationId;
+  lines: DailyUsageLine[];
+  note?: string;
+}
+
+export function withdrawDailyIngredients(input: DailyUsageInput): void {
+  const actor = requirePermission('production.manage');
+  const location = input.location ?? 'home_bakery';
+  const validLines = input.lines.filter((l) => l.itemId && l.quantity > 0);
+  if (!validLines.length) throw new AppError('Enter at least one ingredient quantity to withdraw.');
+
+  mutateDb((draft) => {
+    const refId = uid('usage');
+    const summaryParts: string[] = [];
+
+    validLines.forEach((line) => {
+      const item = draft.inventoryItems.find((entry) => entry.id === line.itemId);
+      if (!item) throw new AppError('Selected ingredient no longer exists.');
+      if (item.kind === 'finished') throw new AppError('Select raw materials or packaging for daily usage.');
+      const qty = roundQty(line.quantity);
+      requirePositive(qty, `Quantity for ${item.name} must be positive.`);
+      requireStock(draft, item.id, location, qty, item.name);
+      summaryParts.push(`${qty} ${item.unit} ${item.name}`);
+    });
+
+    validLines.forEach((line) => {
+      const item = draft.inventoryItems.find((entry) => entry.id === line.itemId)!;
+      const qty = roundQty(line.quantity);
+      addMovement(draft, {
+        itemId: item.id,
+        location,
+        quantityDelta: -qty,
+        reason: 'production_consumption',
+        refId,
+        note: input.note?.trim() || `Daily usage — ${qty} ${item.unit} ${item.name}`,
+        createdBy: actor.name,
+      });
+    });
+
+    draft.activity.unshift({
+      id: uid('act'),
+      message: `Daily usage deducted: ${summaryParts.join(', ')}.`,
+      actor: actor.name,
+      createdAt: nowIso(),
+    });
+  });
+}
+
+export function listShopHandovers(): ShopHandover[] {
+  return [...(getDb().shopHandovers ?? [])].sort(
+    (a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime(),
+  );
+}
+
+export interface ReadyForShopInput {
+  productId: string;
+  producedQty: number;
+  fromLocation?: LocationId;
+  toLocation?: LocationId;
+  notes?: string;
+}
+
+export function submitReadyForShop(input: ReadyForShopInput): ShopHandover {
+  const actor = requirePermission('production.manage');
+  const qty = roundQty(input.producedQty);
+  requirePositive(qty, 'Produced quantity must be greater than zero.');
+  const fromLocation = input.fromLocation ?? 'home_bakery';
+  const toLocation = input.toLocation ?? 'cafe';
+
+  return mutateDb((draft) => {
+    const product = draft.products.find((p) => p.id === input.productId);
+    if (!product) throw new AppError('Product not found.');
+    if (!draft.shopHandovers) draft.shopHandovers = [];
+
+    const handover: ShopHandover = {
+      id: uid('sh'),
+      code: nextCode(draft, 'handover', 'SH'),
+      productId: product.id,
+      producedQty: qty,
+      fromLocation,
+      toLocation,
+      status: 'ready_for_shop',
+      submittedBy: actor.name,
+      submittedAt: nowIso(),
+      varianceNote: input.notes?.trim() || undefined,
+    };
+    draft.shopHandovers.push(handover);
+    draft.activity.unshift({
+      id: uid('act'),
+      message: `${handover.code} (${qty} × ${product.name}) marked Ready for Shop — awaiting Cashier confirmation.`,
+      actor: actor.name,
+      createdAt: handover.submittedAt,
+    });
+    return handover;
+  });
+}
+
+export interface ConfirmHandoverInput {
+  confirmedQty: number;
+  varianceNote?: string;
+}
+
+export function confirmShopHandover(handoverId: string, input: ConfirmHandoverInput): ShopHandover {
+  const actor = requirePermission('handover.confirm');
+  const confirmedQty = roundQty(input.confirmedQty);
+  if (!Number.isFinite(confirmedQty) || confirmedQty < 0) {
+    throw new AppError('Confirmed quantity cannot be negative.');
+  }
+
+  return mutateDb((draft) => {
+    const list = draft.shopHandovers ?? [];
+    const handover = list.find((entry) => entry.id === handoverId);
+    if (!handover) throw new AppError('Handover batch not found.');
+    if (handover.status === 'confirmed') {
+      throw new AppError(`${handover.code} has already been confirmed.`);
+    }
+    if (confirmedQty > handover.producedQty + 1e-9) {
+      throw new AppError(
+        `Confirmed count (${confirmedQty}) cannot exceed produced count (${handover.producedQty}).`,
+      );
+    }
+
+    const product = draft.products.find((p) => p.id === handover.productId);
+    const finishedId = finishedItemIdForProduct(draft, handover.productId);
+    if (!finishedId) throw new AppError('Finished-goods record missing for this product.');
+
+    const varianceQty = roundQty(handover.producedQty - confirmedQty);
+    const confirmedAt = nowIso();
+
+    handover.confirmedQty = confirmedQty;
+    handover.varianceQty = varianceQty;
+    if (input.varianceNote?.trim()) handover.varianceNote = input.varianceNote.trim();
+    handover.status = 'confirmed';
+    handover.confirmedBy = actor.name;
+    handover.confirmedAt = confirmedAt;
+
+    if (confirmedQty > 0) {
+      addMovement(draft, {
+        itemId: finishedId,
+        location: handover.toLocation,
+        quantityDelta: confirmedQty,
+        reason: 'production_output',
+        refId: handover.id,
+        note: `Shop refill confirmed (${handover.code})`,
+        at: confirmedAt,
+        createdBy: actor.name,
+      });
+    }
+
+    draft.activity.unshift({
+      id: uid('act'),
+      message:
+        varianceQty > 0
+          ? `${handover.code} confirmed: ${confirmedQty} × ${product?.name ?? 'item'} refilled shop stock (${varianceQty} variance/wastage noted).`
+          : `${handover.code} confirmed: ${confirmedQty} × ${product?.name ?? 'item'} refilled shop stock.`,
+      actor: actor.name,
+      createdAt: confirmedAt,
+    });
+
+    return handover;
   });
 }

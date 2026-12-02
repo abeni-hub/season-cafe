@@ -1,9 +1,17 @@
 from django.urls import include, path
 
-from apps.core.views import BootstrapView
+from apps.core.views import (
+    BootstrapView,
+    NotificationListView,
+    NotificationReadAllView,
+    NotificationReadView,
+)
 
 urlpatterns = [
     path("bootstrap/", BootstrapView.as_view(), name="bootstrap"),
+    path("notifications/", NotificationListView.as_view(), name="notification-list"),
+    path("notifications/read-all/", NotificationReadAllView.as_view(), name="notification-read-all"),
+    path("notifications/<uuid:notification_id>/read/", NotificationReadView.as_view(), name="notification-read"),
     path("", include("apps.accounts.urls")),
     path("", include("apps.products.urls")),
     path("", include("apps.customers.urls")),

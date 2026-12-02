@@ -61,10 +61,14 @@ def test_dashboard_and_reports(seeded, api, login):
 
 def test_cashier_cannot_view_financial_reports(seeded, api, login):
     login("cashier@seasonscake.demo")
-    assert api.get("/api/v1/reports/dashboard/").status_code == 200
+    assert api.get("/api/v1/reports/dashboard/").status_code == 403
     assert api.get("/api/v1/reports/sales/").status_code == 403
     assert api.get("/api/v1/reports/supplier-balances/").status_code == 403
     assert api.get("/api/v1/expenses/").status_code == 403
+    assert api.get("/api/v1/inventory/stock/").status_code == 403
+    assert api.get("/api/v1/inventory/batches/").status_code == 403
+    assert api.get("/api/v1/purchase-orders/").status_code == 403
+    assert api.get("/api/v1/batches/").status_code == 403
 
 
 def test_expense_recording(seeded, api, login):

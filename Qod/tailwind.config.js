@@ -31,9 +31,9 @@ export default {
         line: '#e3dbc9',
       },
       fontFamily: {
-        display: ['Fraunces', 'Cormorant Garamond', 'Georgia', 'serif'],
-        sans: ['Manrope', 'Inter', 'system-ui', 'sans-serif'],
-        script: ['"Cormorant Garamond"', 'Georgia', 'serif'],
+        display: ['Fraunces', 'Cormorant Garamond', '"Noto Sans Ethiopic"', 'Georgia', 'serif'],
+        sans: ['Manrope', 'Inter', '"Noto Sans Ethiopic"', 'system-ui', 'sans-serif'],
+        script: ['"Cormorant Garamond"', '"Noto Sans Ethiopic"', 'Georgia', 'serif'],
       },
       boxShadow: {
         soft: '0 18px 40px -24px rgba(41, 61, 34, 0.35)',

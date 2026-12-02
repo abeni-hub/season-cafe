@@ -3,6 +3,7 @@ import type { Order, OrderStatus, Payment } from '@/types/domain';
 import { apiRequest } from '../api/client';
 import { newIdempotencyKey, synced } from '../api/session';
 import {
+  advanceKitchenOrder as demoAdvanceKitchenOrder,
   cancelOrder as demoCancelOrder,
   createCustomInquiry as demoCreateCustomInquiry,
   createOrder as demoCreateOrder,
@@ -15,8 +16,45 @@ import {
   type SaleInput,
   type SaleResult,
 } from '../orderService';
+import type { KitchenStatus } from '@/types/domain';
 
 export * from '../orderService';
+
+function toWorkflowAction(next: KitchenStatus): string {
+  switch (next) {
+    case 'preparing':
+    case 'in_preparation':
+      return 'start_prep';
+    case 'ready':
+    case 'ready_for_dispatch':
+      return 'mark_ready';
+    case 'sent_to_shop':
+    case 'dispatched_to_shop':
+      return 'dispatch_to_shop';
+    case 'shop_received':
+    case 'received_at_shop':
+      return 'confirm_shop_receipt';
+    case 'out_for_delivery':
+      return 'out_for_delivery';
+    case 'customer_received':
+    case 'delivered':
+    case 'served':
+      return 'mark_delivered';
+    default:
+      return 'start_prep';
+  }
+}
+
+export function advanceKitchenOrder(orderId: string, next: KitchenStatus): Order | Promise<Order> {
+  if (!HAS_REMOTE_API) return demoAdvanceKitchenOrder(orderId, next);
+  return (async () => {
+    const order = await apiRequest<Order>(`/orders/${orderId}/workflow/`, {
+      method: 'POST',
+      body: { action: toWorkflowAction(next) },
+    });
+    return synced(`${order.code} workflow`, order);
+  })();
+}
 
 export function createSale(input: SaleInput): SaleResult | Promise<SaleResult> {
   if (!HAS_REMOTE_API) return demoCreateSale(input);
@@ -31,6 +69,12 @@ export function createSale(input: SaleInput): SaleResult | Promise<SaleResult> {
         customerId,
         location: input.location,
         method: input.method,
+        sendToKitchen: Boolean(input.sendToKitchen || input.scheduledForEvent),
+        kitchenRequestMode: input.kitchenRequestMode ?? 'all',
+        prepStation: input.prepStation ?? 'kitchen',
+        deliveryDate: input.scheduledForEvent ? input.deliveryDate : undefined,
+        notes: input.notes,
+        paidOnOrder: input.paidOnOrder ?? true,
         items: input.items.map((line) => ({
           productId: line.productId,
           quantity: line.quantity,
@@ -38,10 +82,20 @@ export function createSale(input: SaleInput): SaleResult | Promise<SaleResult> {
         idempotencyKey,
       },
     });
-    if (!result.payment) {
-      throw new Error('The API recorded the sale without returning its payment.');
-    }
-    return synced(`Sale ${result.order.code}`, { order: result.order, payment: result.payment });
+    return synced(`Sale ${result.order.code}`, {
+      order: result.order,
+      payment: result.payment ?? {
+        id: result.order.id,
+        orderId: result.order.id,
+        customerId: result.order.customerId,
+        kind: 'payment',
+        role: 'final',
+        method: input.method,
+        amountCents: 0,
+        location: input.location,
+        createdAt: result.order.createdAt,
+      },
+    });
   })();
 }
 

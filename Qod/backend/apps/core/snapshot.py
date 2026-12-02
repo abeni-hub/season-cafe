@@ -3,15 +3,15 @@
 from apps.accounts.models import User
 from apps.accounts.permissions import permissions_for
 from apps.audit.models import Activity
-from apps.core.models import BusinessSettings, CodeSequence
+from apps.core.models import BusinessSettings, CodeSequence, DepartmentNotification
 from apps.customers.models import Customer
 from apps.expenses.models import Expense
-from apps.inventory.models import InventoryItem, StockMovement
+from apps.inventory.models import InventoryBatch, InventoryItem, MaterialRequest, StockMovement
 from apps.inventory.services import stock_positions
 from apps.orders.models import Order
 from apps.payments.models import Payment
 from apps.production.models import ProductionBatch
-from apps.products.models import Product
+from apps.products.models import Product, ProductPriceHistory
 from apps.purchasing.models import (
     PurchaseOrder,
     PurchaseReceipt,
@@ -27,11 +27,15 @@ from .serializers import (
     customer_dict,
     employee_dict,
     expense_dict,
+    inventory_batch_dict,
     inventory_item_dict,
+    material_request_dict,
     message_dict,
     movement_dict,
+    notification_dict,
     order_dict,
     payment_dict,
+    price_history_dict,
     product_dict,
     purchase_order_dict,
     purchase_receipt_dict,
@@ -61,12 +65,16 @@ def build_snapshot(user) -> dict:
     snapshot = {
         "version": 1,
         "products": [product_dict(product) for product in products.order_by("sort_order")],
+        "priceHistory": [],
         "customers": [],
         "orders": [],
         "payments": [],
         "inventoryItems": [],
+        "inventoryBatches": [],
+        "materialRequests": [],
         "stock": [],
         "movements": [],
+        "notifications": [],
         "suppliers": [],
         "purchaseOrders": [],
         "purchaseReceipts": [],
@@ -103,7 +111,10 @@ def build_snapshot(user) -> dict:
         snapshot["payments"] = [payment_dict(payment) for payment in payments]
 
     if allow("inventory.view") or allow("pos.use") or allow("production.view"):
-        items = list(InventoryItem.objects.order_by("sku"))
+        items_qs = InventoryItem.objects.order_by("sku")
+        if not (allow("inventory.view") or allow("production.view")):
+            items_qs = items_qs.filter(kind="finished")
+        items = list(items_qs)
         snapshot["inventoryItems"] = [inventory_item_dict(item) for item in items]
         positions = stock_positions()
         stock = []
@@ -114,11 +125,42 @@ def build_snapshot(user) -> dict:
                     stock.append(stock_level_dict(item.id, location, quantity))
         snapshot["stock"] = stock
 
+    if allow("inventory.view") or allow("batches.view"):
+        batches_qs = (
+            InventoryBatch.objects.select_related("item", "supplier")
+            .order_by("-received_date", "-created_at")[:500]
+        )
+        snapshot["inventoryBatches"] = [inventory_batch_dict(b) for b in batches_qs]
+
+    if allow("material_requests.view") or allow("material_requests.create") or allow("material_requests.issue") or allow("inventory.view") or allow("kitchen.view"):
+        req_qs = MaterialRequest.objects.prefetch_related("lines__item").order_by("-created_at")[:200]
+        snapshot["materialRequests"] = [material_request_dict(req) for req in req_qs]
+
+    if allow("products.manage"):
+        snapshot["priceHistory"] = [
+            price_history_dict(entry)
+            for entry in ProductPriceHistory.objects.order_by("-changed_at")[:200]
+        ]
+
     if allow("inventory.view"):
         movements = (
-            StockMovement.objects.select_related("item").order_by("-created_at")[:500]
+            StockMovement.objects.select_related("item", "batch").order_by("-created_at")[:500]
         )
         snapshot["movements"] = [movement_dict(movement) for movement in movements]
+
+    if allow("notifications.view"):
+        dept_map = []
+        role = getattr(user, "role", "")
+        if role in {"owner", "admin", "manager"}:
+            dept_map = ["store", "kitchen", "shop", "admin"]
+        elif role == "inventory":
+            dept_map = ["store"]
+        elif role == "production":
+            dept_map = ["kitchen"]
+        elif role == "cashier":
+            dept_map = ["shop"]
+        notif_qs = DepartmentNotification.objects.filter(target_department__in=dept_map) if dept_map else DepartmentNotification.objects.none()
+        snapshot["notifications"] = [notification_dict(n) for n in notif_qs.order_by("-created_at")[:100]]
 
     if allow("purchasing.manage"):
         snapshot["suppliers"] = [

@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { getDb, subscribeDb } from '@/services/demo/store';
 import { getSessionUser, subscribeSession } from '@/services/session';
 import { useMemo } from 'react';
-import { roleHasPermission, type Permission } from '@/config/permissions';
+import { userHasPermission, type Permission } from '@/config/permissions';
 import { getSettings } from '@/services/siteService';
 import { formatCents } from '@/utils/money';
 
@@ -16,7 +16,7 @@ export function useSession() {
 
 export function usePermission(permission: Permission): boolean {
   const session = useSession();
-  return session ? roleHasPermission(session.role, permission) : false;
+  return userHasPermission(session, permission);
 }
 
 export function useCurrency(): string {

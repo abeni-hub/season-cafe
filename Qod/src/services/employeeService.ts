@@ -1,9 +1,10 @@
-import type { Employee, Role } from '@/types/domain';
+import { effectivePermissions } from '@/config/permissions';
+import type { Employee, Language, Role } from '@/types/domain';
 import { getDb, mutateDb } from './demo/store';
 import { AppError } from './errors';
-import { requirePermission } from './guard';
+import { requireAnyPermission, requirePermission } from './guard';
 import { requireNonEmpty } from './helpers';
-import { getSessionUser } from './session';
+import { getSessionUser, setSessionUser } from './session';
 import { nowIso } from '@/utils/date';
 import { uid } from '@/utils/id';
 
@@ -16,6 +17,7 @@ export interface EmployeeInput {
   email: string;
   password: string;
   role: Role;
+  preferredLanguage?: Language;
 }
 
 export function createEmployee(input: EmployeeInput): Employee {
@@ -34,6 +36,7 @@ export function createEmployee(input: EmployeeInput): Employee {
         email,
         password: input.password,
         role: input.role,
+        preferredLanguage: input.preferredLanguage ?? 'en',
         isActive: true,
         createdAt: nowIso(),
       };
@@ -54,6 +57,7 @@ export interface EmployeeUpdate {
   name?: string;
   role?: Role;
   isActive?: boolean;
+  preferredLanguage?: Language;
 }
 
 export function updateEmployee(id: string, input: EmployeeUpdate): Employee {
@@ -67,8 +71,23 @@ export function updateEmployee(id: string, input: EmployeeUpdate): Employee {
         throw new AppError('You cannot deactivate your own account.');
       }
       if (input.name !== undefined) employee.name = requireNonEmpty(input.name, 'Name is required.');
-      if (input.role !== undefined) employee.role = input.role;
+      if (input.role !== undefined) {
+        employee.role = input.role;
+        employee.permissions = effectivePermissions(
+          employee.role,
+          employee.grantedPermissions,
+          employee.revokedPermissions,
+        );
+      }
       if (input.isActive !== undefined) employee.isActive = input.isActive;
+      if (input.preferredLanguage !== undefined) employee.preferredLanguage = input.preferredLanguage;
+      if (actor?.employeeId === id && (input.preferredLanguage || input.role)) {
+        setSessionUser({
+          ...actor,
+          ...(input.preferredLanguage ? { preferredLanguage: input.preferredLanguage } : {}),
+          ...(input.role ? { role: employee.role, permissions: employee.permissions } : {}),
+        });
+      }
       draft.activity.unshift({
         id: uid('act'),
         message: `${employee.name}'s account updated.`,
@@ -79,4 +98,56 @@ export function updateEmployee(id: string, input: EmployeeUpdate): Employee {
     },
     undefined,
   );
+}
+
+export interface EmployeePermissionsInput {
+  grantedPermissions: string[];
+  revokedPermissions: string[];
+}
+
+export function updateEmployeePermissions(
+  id: string,
+  input: EmployeePermissionsInput,
+): Employee {
+  const actor = requireAnyPermission(['employees.manage', 'permissions.manage']);
+  return mutateDb((draft) => {
+    const employee = draft.employees.find((entry) => entry.id === id);
+    if (!employee) throw new AppError('Employee not found.');
+    if (employee.role === 'owner') {
+      throw new AppError('Owner permissions cannot be restricted.');
+    }
+    employee.grantedPermissions = [...new Set(input.grantedPermissions)];
+    employee.revokedPermissions = [...new Set(input.revokedPermissions)].filter(
+      (p) => !employee.grantedPermissions?.includes(p),
+    );
+    employee.permissions = effectivePermissions(
+      employee.role,
+      employee.grantedPermissions,
+      employee.revokedPermissions,
+    );
+    if (actor.employeeId === id) {
+      setSessionUser({ ...actor, permissions: employee.permissions });
+    }
+    draft.activity.unshift({
+      id: uid('act'),
+      message: `Custom permissions updated for ${employee.name}.`,
+      actor: actor.name,
+      createdAt: nowIso(),
+    });
+    return employee;
+  });
+}
+
+export function setMyLanguagePreference(lang: Language): void {
+  const actor = getSessionUser();
+  if (!actor) return;
+  setSessionUser({ ...actor, preferredLanguage: lang });
+  try {
+    mutateDb((draft) => {
+      const emp = draft.employees.find((e) => e.id === actor.employeeId);
+      if (emp) emp.preferredLanguage = lang;
+    });
+  } catch {
+    // Ignore if remote API mode disables local mutation
+  }
 }

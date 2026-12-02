@@ -1,7 +1,6 @@
-import { useCurrency } from '@/hooks/useStore';
-import { formatCents } from '@/utils/money';
+import { useI18n } from '@/i18n/I18nContext';
 
 export function Money({ cents, compact }: { cents: number; compact?: boolean }) {
-  const currency = useCurrency();
-  return <>{formatCents(cents, currency, { compact })}</>;
+  const { money } = useI18n();
+  return <>{money(cents, { compact })}</>;
 }

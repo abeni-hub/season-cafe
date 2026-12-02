@@ -47,6 +47,13 @@ class ProductionBatch(TimeStampedModel):
     scheduled_for = models.DateTimeField(null=True, blank=True)
     started_at = models.DateTimeField(null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)
+    quantity_produced = models.DecimalField(max_digits=12, decimal_places=3, null=True, blank=True)
+    fifo_ingredient_cost_cents = models.BigIntegerField(default=0)
+    handover_status = models.CharField(max_length=32, default="in_kitchen", db_index=True)
+    dispatched_at = models.DateTimeField(null=True, blank=True)
+    dispatched_by_label = models.CharField(max_length=120, blank=True, default="")
+    shop_received_at = models.DateTimeField(null=True, blank=True)
+    shop_received_by_label = models.CharField(max_length=120, blank=True, default="")
     quality_note = models.TextField(blank=True, default="")
     notes = models.TextField(blank=True, default="")
     created_by = models.ForeignKey(

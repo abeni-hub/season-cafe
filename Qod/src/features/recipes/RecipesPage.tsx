@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { Calculator, PencilLine } from 'lucide-react';
+import { PencilLine } from 'lucide-react';
 import { PageHeader } from '@/components/ui/page';
 import { Button } from '@/components/ui/button';
-import { Field, Input, Select, Textarea } from '@/components/ui/field';
+import { Field, Input, Select } from '@/components/ui/field';
 import { Modal } from '@/components/ui/modal';
 import { TableShell } from '@/components/ui/table';
 import { Pill } from '@/components/ui/badge';
@@ -10,6 +10,7 @@ import { ProductMedia } from '@/components/shared/ProductMedia';
 import { Money } from '@/components/shared/Money';
 import { useDb, usePermission } from '@/hooks/useStore';
 import { useToast } from '@/components/ui/toast';
+import { useI18n } from '@/i18n/I18nContext';
 import {
   calculateRecipeCost,
   listRecipes,
@@ -17,8 +18,6 @@ import {
   upsertRecipe,
 } from '@/services/live/productionService';
 import type { Product, RecipeLine } from '@/types/domain';
-import { formatCents } from '@/utils/money';
-import { cn } from '@/utils/cn';
 
 interface LineDraft {
   itemId: string;
@@ -28,6 +27,7 @@ interface LineDraft {
 export function RecipesPage() {
   const db = useDb();
   const toast = useToast();
+  const { t, money, productName } = useI18n();
   const canManage = usePermission('recipes.manage');
   const [editing, setEditing] = useState<Product | null>(null);
   const [yieldQuantity, setYieldQuantity] = useState('');
@@ -37,7 +37,6 @@ export function RecipesPage() {
   const products = db.products.slice().sort((a, b) => a.sortOrder - b.sortOrder);
   const recipes = listRecipes();
   const ingredients = db.inventoryItems.filter((item) => item.kind !== 'finished');
-  const currency = db.settings.currency;
 
   const openEditor = (product: Product) => {
     const recipe = recipeForProduct(product.id);
@@ -62,7 +61,7 @@ export function RecipesPage() {
           .filter((line) => line.itemId && Number(line.quantity) > 0)
           .map<RecipeLine>((line) => ({ itemId: line.itemId, quantity: Number(line.quantity) })),
       });
-      toast.success(`Recipe for ${editing.name} saved.`);
+      toast.success(`Recipe for ${productName(editing)} saved.`);
       setEditing(null);
     } catch (error) {
       toast.error(error);
@@ -76,24 +75,20 @@ export function RecipesPage() {
 
   return (
     <div>
-      <PageHeader
-        eyebrow="Operations"
-        title="Recipes & costing"
-        description="Ingredient and packaging quantities per batch, converted into unit costs and margins using current inventory costs."
-      />
+      <PageHeader eyebrow={t('nav.operations')} title={t('nav.recipes')} />
 
       <div className="mb-5 grid gap-4 sm:grid-cols-3">
         <div className="card px-4 py-3">
-          <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted">Recipes defined</p>
-          <p className="mt-1 font-display text-xl text-forest-deep">{recipes.length} / {products.length}</p>
+          <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted">{t('nav.recipes')}</p>
+          <p className="mt-1 font-display text-xl text-forest-deep tabular-nums">{recipes.length} / {products.length}</p>
         </div>
         <div className="card px-4 py-3">
-          <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted">Combined batch cost</p>
-          <p className="mt-1 font-display text-xl text-forest-deep">{formatCents(totalValue, currency)}</p>
+          <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted">{t('rep.sales.cogs')}</p>
+          <p className="mt-1 font-display text-xl text-forest-deep tabular-nums">{money(totalValue)}</p>
         </div>
         <div className="card px-4 py-3">
-          <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted">Average margin</p>
-          <p className="mt-1 font-display text-xl text-forest-deep">
+          <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted">Margin</p>
+          <p className="mt-1 font-display text-xl text-forest-deep tabular-nums">
             {recipes.length
               ? `${Math.round(
                   recipes.reduce((sum, recipe) => sum + (calculateRecipeCost(recipe)?.marginPct ?? 0), 0) / recipes.length,
@@ -107,12 +102,12 @@ export function RecipesPage() {
         <table className="table-base">
           <thead>
             <tr>
-              <th className="th">Product</th>
+              <th className="th">{t('nav.catalogue')}</th>
               <th className="th text-right">Yield</th>
-              <th className="th text-right">Ingredients</th>
-              <th className="th text-right">Packaging</th>
+              <th className="th text-right">{t('exp.ingredients')}</th>
+              <th className="th text-right">{t('exp.packaging')}</th>
               <th className="th text-right">Cost / unit</th>
-              <th className="th text-right">Price</th>
+              <th className="th text-right">{t('common.total')}</th>
               <th className="th text-right">Margin</th>
               <th className="th" />
             </tr>
@@ -128,14 +123,15 @@ export function RecipesPage() {
                       <ProductMedia
                         slug={product.slug}
                         artIndex={product.artIndex}
-                        name={product.name}
+                        imageUrl={product.imageUrl}
+                        name={productName(product)}
                         sizes="48px"
                         className="h-9 w-12 shrink-0 rounded-lg border border-line"
                       />
                       <div>
-                        <p className="font-medium text-ink">{product.name}</p>
+                        <p className="font-medium text-ink">{productName(product)}</p>
                         <p className="text-[11px] text-muted">
-                          {recipe ? `${recipe.lines.length} line(s)` : 'No recipe yet'}
+                          {recipe ? `${recipe.lines.length} ${t('common.items')}` : '—'}
                         </p>
                       </div>
                     </div>
@@ -157,7 +153,7 @@ export function RecipesPage() {
                   <td className="td text-right">
                     {canManage && (
                       <Button size="sm" variant="outline" onClick={() => openEditor(product)}>
-                        <PencilLine className="h-3.5 w-3.5" /> {recipe ? 'Edit' : 'Add'}
+                        <PencilLine className="h-3.5 w-3.5" /> {recipe ? t('common.edit') : t('common.add')}
                       </Button>
                     )}
                   </td>
@@ -168,24 +164,14 @@ export function RecipesPage() {
         </table>
       </TableShell>
 
-      <div className="mt-4 flex items-start gap-3 rounded-2xl border border-line/60 bg-paper/60 px-4 py-3 text-[11px] leading-relaxed text-muted">
-        <Calculator className="mt-0.5 h-4 w-4 shrink-0 text-forest" />
-        <p>
-          Costs follow the current weighted average cost of each material. Updating a purchase receipt price
-          automatically changes recipe costing and margin analysis here. Production batches snapshot the
-          consumption quantity, not the cost, so historical batches remain traceable.
-        </p>
-      </div>
-
       <Modal
         open={Boolean(editing)}
         onClose={() => setEditing(null)}
-        title={editing ? `${recipeForProduct(editing.id) ? 'Edit' : 'Add'} recipe — ${editing.name}` : 'Recipe'}
-        description="Quantities are for a full batch at the stated yield."
+        title={editing ? `${t('nav.recipes')} — ${productName(editing)}` : ''}
         footer={
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setEditing(null)}>Cancel</Button>
-            <Button onClick={save}>Save recipe</Button>
+            <Button variant="ghost" onClick={() => setEditing(null)}>{t('common.cancel')}</Button>
+            <Button onClick={() => void save()}>{t('common.save')}</Button>
           </div>
         }
       >
@@ -193,13 +179,13 @@ export function RecipesPage() {
           <Field label="Batch yield (units)" htmlFor="recipe-yield">
             <Input id="recipe-yield" inputMode="decimal" value={yieldQuantity} onChange={(e) => setYieldQuantity(e.target.value)} />
           </Field>
-          <Field label="Notes" htmlFor="recipe-notes">
+          <Field label={t('common.notes')} htmlFor="recipe-notes">
             <Input id="recipe-notes" value={notes} onChange={(e) => setNotes(e.target.value)} />
           </Field>
         </div>
 
         <div className="mt-4">
-          <p className="field-label">Ingredients & packaging</p>
+          <p className="field-label">{t('exp.ingredients')} & {t('exp.packaging')}</p>
           <div className="space-y-2">
             {lines.map((line, index) => (
               <div key={index} className="grid grid-cols-12 gap-2">
@@ -248,15 +234,9 @@ export function RecipesPage() {
             className="mt-2"
             onClick={() => setLines((current) => [...current, { itemId: ingredients[0]?.id ?? '', quantity: '' }])}
           >
-            Add ingredient
+            + {t('common.add')}
           </Button>
         </div>
-
-        {editing && (
-          <div className={cn('mt-4 rounded-xl px-3 py-2 text-[11px]', 'bg-forest-wash/60 text-forest-deep')}>
-            Estimated cost: batch total is calculated from current material costs when you save.
-          </div>
-        )}
       </Modal>
     </div>
   );

@@ -7,7 +7,7 @@ import { HAS_REMOTE_API } from '@/config/brand';
 import { AppError } from '@/services/errors';
 import { emptyDatabase } from '@/services/api/snapshot';
 
-const DB_KEY = 'seasons-cake.db.v1';
+const DB_KEY = 'seasons-cake.db.v4';
 const DB_VERSION = 1;
 
 function loadDatabase(): Database {

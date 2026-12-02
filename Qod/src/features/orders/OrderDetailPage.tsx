@@ -18,6 +18,7 @@ import { Money } from '@/components/shared/Money';
 import { useDb, usePermission } from '@/hooks/useStore';
 import { useToast } from '@/components/ui/toast';
 import {
+  advanceKitchenOrder,
   getOrder,
   listOrderPayments,
   ORDER_FLOW,
@@ -25,6 +26,10 @@ import {
   ORDER_TYPE_LABELS,
   transitionOrder,
 } from '@/services/live/orderService';
+import {
+  normalizeKitchenStage,
+  primaryNextKitchenStatus,
+} from '@/services/kitchenService';
 import { orderTotals } from '@/services/orderMath';
 import { getCustomer } from '@/services/live/customerService';
 import { PaymentModal, QuoteModal } from './OrderModals';
@@ -57,6 +62,9 @@ export function OrderDetailPage() {
   const db = useDb();
   const toast = useToast();
   const canManage = usePermission('orders.manage');
+  const canKitchen = usePermission('kitchen.manage') || usePermission('production.manage');
+  const canReceiveDispatch = usePermission('orders.receive_dispatch');
+  const canDeliver = usePermission('orders.deliver');
   const canPay = usePermission('payments.manage');
   const order = orderId ? getOrder(orderId) : undefined;
   const [quoteOpen, setQuoteOpen] = useState(false);
@@ -82,12 +90,51 @@ export function OrderDetailPage() {
   const movements = db.movements.filter((movement) => movement.refId === order.id);
   const netPaid = totals.paidCents - totals.refundedCents;
   const nextStatuses = ORDER_FLOW[order.status].filter((status) => status !== 'cancelled' && status !== 'quoted');
+  const allowedNextStatuses = canManage
+    ? nextStatuses
+    : canKitchen
+      ? nextStatuses.filter((s) => s === 'in_production' || s === 'ready')
+      : [];
+  const nextKitchen = primaryNextKitchenStatus(order);
+  const nextKitchenStage = nextKitchen ? normalizeKitchenStage(nextKitchen) : undefined;
+  const canAdvanceKitchenStep =
+    Boolean(nextKitchen) &&
+    order.status !== 'cancelled' &&
+    ((canKitchen &&
+      (nextKitchenStage === 'in_preparation' ||
+        nextKitchenStage === 'ready_for_dispatch' ||
+        nextKitchenStage === 'dispatched_to_shop' ||
+        nextKitchenStage === 'out_for_delivery')) ||
+      (canReceiveDispatch && nextKitchenStage === 'received_at_shop') ||
+      (canDeliver && nextKitchenStage === 'delivered'));
+  const kitchenActionText =
+    nextKitchenStage === 'in_preparation'
+      ? 'Start Preparing'
+      : nextKitchenStage === 'ready_for_dispatch'
+        ? 'Mark Ready'
+        : nextKitchenStage === 'dispatched_to_shop'
+          ? 'Send to Shop'
+          : nextKitchenStage === 'received_at_shop'
+            ? 'Confirm Shop Receipt'
+            : nextKitchenStage === 'delivered'
+              ? 'Mark Delivered'
+              : 'Advance Status';
   const canQuote = order.status === 'inquiry' || order.status === 'quoted';
 
   const changeStatus = async (next: OrderStatus) => {
     try {
       await transitionOrder(order.id, next);
       toast.success(`${order.code} moved to ${ORDER_STATUS_LABELS[next]}.`);
+    } catch (error) {
+      toast.error(error);
+    }
+  };
+
+  const advanceWorkflow = async () => {
+    if (!nextKitchen) return;
+    try {
+      await advanceKitchenOrder(order.id, nextKitchen);
+      toast.success(`${order.code} → ${kitchenActionText}.`);
     } catch (error) {
       toast.error(error);
     }
@@ -104,14 +151,20 @@ export function OrderDetailPage() {
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <OrderStatusPill status={order.status} />
+            {canAdvanceKitchenStep && (
+              <Button onClick={() => void advanceWorkflow()}>
+                {kitchenActionText}
+                <ArrowRight className="h-4 w-4" />
+              </Button>
+            )}
             {canManage && canQuote && (
               <Button variant="outline" onClick={() => setQuoteOpen(true)}>
                 <PencilLine className="h-4 w-4" />
                 {order.status === 'inquiry' ? 'Prepare quotation' : 'Edit quotation'}
               </Button>
             )}
-            {canManage &&
-              nextStatuses.map((next) => (
+            {!canAdvanceKitchenStep &&
+              allowedNextStatuses.map((next) => (
                 <Button key={next} onClick={() => void changeStatus(next)}>
                   {nextLabels[next] ?? ORDER_STATUS_LABELS[next]}
                   <ArrowRight className="h-4 w-4" />
@@ -146,7 +199,14 @@ export function OrderDetailPage() {
                 <tbody>
                   {order.items.map((line) => (
                     <tr key={line.id}>
-                      <td className="td font-medium text-ink">{line.description}</td>
+                      <td className="td font-medium text-ink">
+                        <p>{line.description}</p>
+                        {line.shopQuantity && line.shopQuantity > 0 ? (
+                          <p className="mt-0.5 text-[11px] font-semibold text-forest">
+                            {line.shopQuantity} from Shop · {line.kitchenQuantity ?? 0} from Kitchen
+                          </p>
+                        ) : null}
+                      </td>
                       <td className="td text-right">{line.quantity}</td>
                       <td className="td text-right"><Money cents={line.unitPriceCents} /></td>
                       <td className="td text-right font-medium"><Money cents={line.quantity * line.unitPriceCents} /></td>

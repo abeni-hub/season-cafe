@@ -19,6 +19,8 @@ class PurchaseOrderCreateSerializer(serializers.Serializer):
 class ReceiveLineSerializer(serializers.Serializer):
     itemId = serializers.UUIDField()
     quantity = serializers.DecimalField(max_digits=12, decimal_places=3)
+    unitCostCents = serializers.IntegerField(required=False, min_value=0)
+    expiryDate = serializers.DateField(required=False, allow_null=True)
 
 
 class ReceiveSerializer(serializers.Serializer):

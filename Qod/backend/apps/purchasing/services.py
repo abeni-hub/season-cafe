@@ -7,7 +7,7 @@ from apps.core.constants import round_qty
 from apps.core.errors import DomainError
 from apps.core.services import next_code, require_non_empty
 from apps.inventory.models import InventoryItem, ItemKind, MovementReason
-from apps.inventory.services import add_movement, lock_items, total_stock
+from apps.inventory.services import lock_items, receive_batch
 from apps.payments.services import valid_method
 from apps.suppliers.models import Supplier
 from .models import (
@@ -122,11 +122,17 @@ def receive_purchase_order(*, po_id, location, lines, note="", actor) -> Purchas
                     f"Cannot receive {quantity} of {po_line.item.name}; only {remaining} remains "
                     f"on {order.code}."
                 )
-            prepared.append((po_line.item, quantity, po_line.unit_cost_cents))
+            unit_cost = line.get("unitCostCents")
+            resolved_cost = (
+                int(unit_cost)
+                if isinstance(unit_cost, int) and unit_cost >= 0
+                else po_line.unit_cost_cents
+            )
+            prepared.append((po_line.item, quantity, resolved_cost, line.get("expiryDate")))
         if not prepared:
             raise DomainError("Enter at least one quantity to receive.")
 
-        locked = lock_items([item.id for item, _, _ in prepared])
+        locked = lock_items([item.id for item, _, _, _ in prepared])
         receipt = PurchaseReceipt.objects.create(
             purchase_order=order,
             supplier=order.supplier,
@@ -135,29 +141,23 @@ def receive_purchase_order(*, po_id, location, lines, note="", actor) -> Purchas
             received_by_label=getattr(actor, "name", "System"),
             note=(note or "").strip(),
         )
-        for item, quantity, unit_cost in prepared:
+        for item, quantity, unit_cost, expiry_date in prepared:
             item = locked[str(item.id)]
-            existing_qty = total_stock(item.id)
-            new_qty = existing_qty + quantity
-            if new_qty > 0:
-                weighted = (
-                    existing_qty * item.cost_per_unit_cents + quantity * unit_cost
-                ) / new_qty
-                item.cost_per_unit_cents = int(
-                    weighted.quantize(Decimal("1"), rounding=ROUND_HALF_UP)
-                )
-                item.save(update_fields=["cost_per_unit_cents", "updated_at"])
             PurchaseReceiptLine.objects.create(
                 receipt=receipt,
                 item=item,
                 quantity=quantity,
                 unit_cost_cents=unit_cost,
             )
-            add_movement(
-                item,
-                location,
-                quantity,
-                MovementReason.PURCHASE_RECEIPT,
+            receive_batch(
+                item=item,
+                location=location,
+                quantity=quantity,
+                unit_cost_cents=unit_cost,
+                reason=MovementReason.PURCHASE_RECEIPT,
+                supplier=order.supplier,
+                purchase_receipt=receipt,
+                expiry_date=expiry_date or None,
                 ref_id=order.id,
                 event_id=receipt.id,
                 note=f"{order.code} receipt",
@@ -165,7 +165,7 @@ def receive_purchase_order(*, po_id, location, lines, note="", actor) -> Purchas
             )
 
         totals = dict(previous)
-        for item, quantity, _ in prepared:
+        for item, quantity, _, _ in prepared:
             key = str(item.id)
             totals[key] = totals.get(key, Decimal("0")) + quantity
         fully_received = all(

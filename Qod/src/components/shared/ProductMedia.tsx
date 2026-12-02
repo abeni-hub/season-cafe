@@ -5,6 +5,7 @@ import { ProductArt } from './ProductArt';
 interface ProductMediaProps {
   slug?: string;
   artIndex: number;
+  imageUrl?: string;
   name?: string;
   alt?: string;
   sizes?: string;
@@ -14,12 +15,13 @@ interface ProductMediaProps {
 }
 
 /**
- * Renders the distinct artisan bakery photograph for each of the seven regular products,
- * falling back cleanly to the botanical ProductArt illustration if an image cannot load.
+ * Renders the custom uploaded/linked product image if supplied, otherwise falls back
+ * to the curated artisan bakery photograph or botanical ProductArt illustration.
  */
 export function ProductMedia({
   slug,
   artIndex,
+  imageUrl,
   name,
   alt,
   sizes,
@@ -27,8 +29,24 @@ export function ProductMedia({
   className,
   imgClassName,
 }: ProductMediaProps) {
+  const customSrc = imageUrl?.trim();
   const media = resolveProductMedia(slug, artIndex);
   const resolvedAlt = alt ?? (name ? `${name} — ${media.alt}` : media.alt);
+
+  if (customSrc) {
+    return (
+      <BakeryImage
+        key={customSrc}
+        src={customSrc}
+        alt={alt ?? (name || media.alt)}
+        sizes={sizes}
+        priority={priority}
+        className={className}
+        imgClassName={imgClassName}
+        fallback={<ProductArt artIndex={artIndex} className="h-full w-full" />}
+      />
+    );
+  }
 
   return (
     <BakeryImage

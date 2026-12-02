@@ -5,9 +5,11 @@ import { EmptyState, PageHeader } from '@/components/ui/page';
 import { Button } from '@/components/ui/button';
 import { Field, Input, Select, Textarea } from '@/components/ui/field';
 import { Modal } from '@/components/ui/modal';
+import { PaginationBar } from '@/components/ui/PaginationBar';
 import { TableShell } from '@/components/ui/table';
 import { OrderStatusPill } from '@/components/shared/StatusPills';
 import { useDb } from '@/hooks/useStore';
+import { useTablePagination } from '@/hooks/useTablePagination';
 import { useToast } from '@/components/ui/toast';
 import { createCustomer, listCustomers, updateCustomer } from '@/services/live/customerService';
 import { customerOutstanding, orderTotals } from '@/services/orderMath';
@@ -54,6 +56,8 @@ export function CustomersPage() {
         .some((value) => value!.toLowerCase().includes(needle)),
     );
   }, [customers, query]);
+
+  const pagination = useTablePagination(filtered, query);
 
   const openCreate = () => {
     setEditing(null);
@@ -145,7 +149,7 @@ export function CustomersPage() {
               </tr>
             </thead>
             <tbody>
-              {filtered.map((customer) => {
+              {pagination.paginatedRows.map((customer) => {
                 const orders = db.orders.filter((order) => order.customerId === customer.id);
                 const balance = customerOutstanding(db, customer.id);
                 return (
@@ -180,6 +184,16 @@ export function CustomersPage() {
               })}
             </tbody>
           </table>
+          <PaginationBar
+            page={pagination.page}
+            totalPages={pagination.totalPages}
+            totalItems={pagination.totalItems}
+            pageSize={pagination.pageSize}
+            startIndex={pagination.startIndex}
+            endIndex={pagination.endIndex}
+            onPageChange={pagination.setPage}
+            onPageSizeChange={pagination.setPageSize}
+          />
         </TableShell>
       )}
 

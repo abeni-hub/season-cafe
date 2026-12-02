@@ -5,7 +5,13 @@ from apps.core.errors import DomainError
 from apps.core.serializers import batch_dict
 from .models import ProductionBatch
 from .serializers import BatchCreateSerializer, BatchTransitionSerializer
-from .services import advance_batch, create_batch, ingredient_availability
+from .services import (
+    advance_batch,
+    confirm_batch_shop_receipt,
+    create_batch,
+    dispatch_batch_to_shop,
+    ingredient_availability,
+)
 
 
 class BatchListCreateView(RoleAPIView):
@@ -69,7 +75,7 @@ class BatchDetailView(RoleAPIView):
 
 
 class BatchTransitionView(RoleAPIView):
-    authorization = "production.manage"
+    authorization = ["production.manage", "kitchen.manage"]
 
     def post(self, request, batch_id):
         serializer = BatchTransitionSerializer(data=request.data)
@@ -79,4 +85,20 @@ class BatchTransitionView(RoleAPIView):
             next_status=serializer.validated_data["status"],
             actor=request.user,
         )
+        return Response(batch_dict(batch))
+
+
+class BatchDispatchShopView(RoleAPIView):
+    authorization = ["production.manage", "kitchen.manage"]
+
+    def post(self, request, batch_id):
+        batch = dispatch_batch_to_shop(batch_id=batch_id, actor=request.user)
+        return Response(batch_dict(batch))
+
+
+class BatchReceiveShopView(RoleAPIView):
+    authorization = ["orders.receive_dispatch", "production.manage", "pos.use"]
+
+    def post(self, request, batch_id):
+        batch = confirm_batch_shop_receipt(batch_id=batch_id, actor=request.user)
         return Response(batch_dict(batch))

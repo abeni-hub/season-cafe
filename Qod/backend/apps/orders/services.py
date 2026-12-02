@@ -3,14 +3,15 @@ from decimal import Decimal, ROUND_HALF_UP
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from apps.audit.services import log_activity
+from apps.audit.services import actor_label, log_activity
 from apps.core.constants import round_qty
 from apps.core.errors import DomainError
-from apps.core.services import next_code, require_non_empty
+from apps.core.services import emit_notification, next_code, require_non_empty
 from apps.customers.services import find_or_create_customer, get_walkin
 from apps.inventory.models import MovementReason
 from apps.inventory.services import (
     add_movement,
+    consume_fifo_batches,
     finished_item_for,
     lock_items,
     require_stock,
@@ -19,7 +20,16 @@ from apps.inventory.services import (
 from apps.payments.models import Payment, PaymentKind, PaymentRole
 from apps.payments.services import valid_method
 from apps.products.models import Product
-from .models import Order, OrderItem, OrderSource, OrderStatus, OrderType
+from .models import (
+    FulfillmentChannel,
+    KitchenWorkflowStatus,
+    Order,
+    OrderItem,
+    OrderSource,
+    OrderStatus,
+    OrderType,
+    PrepStation,
+)
 
 ORDER_STATUS_LABELS = {
     OrderStatus.INQUIRY: "Inquiry",
@@ -66,6 +76,12 @@ def create_sale(
     location: str,
     method: str,
     customer_id=None,
+    send_to_kitchen: bool = False,
+    kitchen_request_mode: str = "all",
+    prep_station: str = PrepStation.KITCHEN,
+    delivery_date=None,
+    notes: str = "",
+    paid_on_order: bool = True,
     actor,
     idempotency_key: str | None = None,
 ):
@@ -127,57 +143,137 @@ def create_sale(
                 resolved.append((product, quantity, item))
 
             locked = lock_items([item.id for _, _, item in resolved])
-            for product, quantity, item in resolved:
-                require_stock(locked[str(item.id)], location, quantity, product.name)
+            split_resolved = []
+            if not send_to_kitchen:
+                for product, quantity, item in resolved:
+                    require_stock(locked[str(item.id)], location, quantity, product.name)
+                    split_resolved.append((product, quantity, item, quantity, Decimal("0")))
+            else:
+                mode = "rest" if kitchen_request_mode == "rest" else "all"
+                total_kitchen_qty = Decimal("0")
+                for product, quantity, item in resolved:
+                    if mode == "rest":
+                        available = max(Decimal("0"), stock_qty(item.id, location))
+                        shop_qty = min(quantity, available)
+                        kitchen_qty = quantity - shop_qty
+                    else:
+                        shop_qty = Decimal("0")
+                        kitchen_qty = quantity
+                    total_kitchen_qty += kitchen_qty
+                    split_resolved.append((product, quantity, item, shop_qty, kitchen_qty))
+                if total_kitchen_qty <= 0:
+                    raise DomainError(
+                        "All selected items are already in shop stock. Complete as a Shelf Sale or choose Request All from Kitchen."
+                    )
 
             total_cents = sum(
                 int((quantity * product.price_cents).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
-                for product, quantity, _ in resolved
+                for product, quantity, _, _, _ in split_resolved
             )
             if total_cents <= 0:
                 raise DomainError("The sale total must be greater than zero.")
 
+            est_minutes = sum(
+                max(5, int(round(float(kitchen_qty) * (product.prep_minutes or 30))))
+                for product, _, _, _, kitchen_qty in split_resolved
+                if kitchen_qty > 0
+            )
+            now = timezone.now()
             order = Order.objects.create(
                 code=next_code("pos"),
-                type=OrderType.REGULAR,
-                status=OrderStatus.FULFILLED,
+                type=OrderType.CUSTOM if delivery_date else OrderType.REGULAR,
+                status=OrderStatus.IN_PRODUCTION if send_to_kitchen else OrderStatus.FULFILLED,
                 source=OrderSource.POS,
                 customer=customer,
                 location=location,
+                delivery_date=delivery_date or None,
+                notes=(notes or "").strip(),
+                prep_station=(prep_station if prep_station in dict(PrepStation.choices) else PrepStation.KITCHEN)
+                if send_to_kitchen
+                else PrepStation.NONE,
+                fulfillment_channel=FulfillmentChannel.SHOP_COUNTER,
+                kitchen_status=(
+                    KitchenWorkflowStatus.PENDING
+                    if send_to_kitchen
+                    else KitchenWorkflowStatus.DELIVERED
+                ),
+                estimated_prep_minutes=est_minutes if send_to_kitchen else 0,
+                delivered_at=None if send_to_kitchen else now,
+                delivered_by_label="" if send_to_kitchen else actor_label(actor),
                 created_by=actor,
                 idempotency_key=idempotency_key or None,
             )
-            for product, quantity, item in resolved:
+            for product, quantity, item, shop_qty, kitchen_qty in split_resolved:
                 OrderItem.objects.create(
                     order=order,
                     product=product,
                     description=product.name,
                     quantity=quantity,
+                    shop_quantity=shop_qty,
+                    kitchen_quantity=kitchen_qty if send_to_kitchen else Decimal("0"),
                     unit_price_cents=product.price_cents,
                 )
-                add_movement(
-                    locked[str(item.id)],
-                    location,
-                    -quantity,
-                    MovementReason.SALE,
-                    ref_id=order.id,
-                    note=f"POS sale {order.code}",
-                    actor=actor,
-                )
+                if not send_to_kitchen:
+                    add_movement(
+                        locked[str(item.id)],
+                        location,
+                        -quantity,
+                        MovementReason.SALE,
+                        ref_id=order.id,
+                        note=f"POS sale {order.code}",
+                        actor=actor,
+                    )
+                elif shop_qty > 0:
+                    add_movement(
+                        locked[str(item.id)],
+                        location,
+                        -shop_qty,
+                        MovementReason.SALE,
+                        ref_id=order.id,
+                        note=f"POS shop portion of {order.code}",
+                        actor=actor,
+                    )
 
-            payment = Payment.objects.create(
-                order=order,
-                customer=customer,
-                kind=PaymentKind.PAYMENT,
-                role=PaymentRole.FINAL,
-                method=method,
-                amount_cents=total_cents,
-                location=location,
-                created_by=actor,
-            )
+            payment = None
+            if paid_on_order:
+                payment = Payment.objects.create(
+                    order=order,
+                    customer=customer,
+                    kind=PaymentKind.PAYMENT,
+                    role=PaymentRole.FINAL,
+                    method=method,
+                    amount_cents=total_cents,
+                    location=location,
+                    note="Paid on ordering" if send_to_kitchen else "",
+                    created_by=actor,
+                )
+            if send_to_kitchen:
+                kitchen_lines = [
+                    (product, kitchen_qty, shop_qty)
+                    for product, _, _, shop_qty, kitchen_qty in split_resolved
+                    if kitchen_qty > 0
+                ]
+                total_shop_units = sum(sq for _, _, _, sq, _ in split_resolved)
+                shop_note = (
+                    f" (+ {int(total_shop_units) if total_shop_units == int(total_shop_units) else total_shop_units} from Shop)"
+                    if total_shop_units > 0
+                    else ""
+                )
+                emit_notification(
+                    target_department="kitchen",
+                    sender_department="shop",
+                    kind="new_order",
+                    title=f"New Kitchen Order: {order.code}",
+                    message=f"{customer.name} · {len(kitchen_lines)} item(s) to prepare{shop_note}. Est. prep {est_minutes} min.",
+                    reference_type="order",
+                    reference_id=order.id,
+                    reference_code=order.code,
+                    target_route="/admin/kitchen",
+                )
             log_activity(
-                f"{order.code} recorded at {'the Café' if location == 'cafe' else 'the Home Bakery'} "
-                "— stock deducted once at sale.",
+                f"{order.code} queued for Kitchen ({est_minutes} min prep)."
+                if send_to_kitchen
+                else f"{order.code} recorded at {'the Café' if location == 'cafe' else 'the Home Bakery'} — stock deducted once at sale.",
                 actor=actor,
             )
             order = Order.objects.prefetch_related("items").get(pk=order.pk)
@@ -266,6 +362,8 @@ def create_order(
     delivery_location: str = "",
     delivery_date=None,
     notes: str = "",
+    prep_station: str = PrepStation.KITCHEN,
+    fulfillment_channel: str = FulfillmentChannel.SHOP_COUNTER,
     source: str = OrderSource.BMS,
     actor,
 ):
@@ -273,6 +371,10 @@ def create_order(
         raise DomainError("Add at least one order line.")
     if status not in {OrderStatus.QUOTED, OrderStatus.CONFIRMED}:
         raise DomainError("Orders must start as quoted or confirmed.")
+    if prep_station not in dict(PrepStation.choices):
+        prep_station = PrepStation.KITCHEN
+    if fulfillment_channel not in dict(FulfillmentChannel.choices):
+        fulfillment_channel = FulfillmentChannel.SHOP_COUNTER
     from apps.customers.models import Customer
 
     customer = Customer.objects.filter(pk=customer_id).first()
@@ -280,6 +382,7 @@ def create_order(
         raise DomainError("Select a valid customer.")
 
     prepared = []
+    est_minutes = 0
     for index, line in enumerate(items, start=1):
         description = require_non_empty(line.get("description"), f"Line {index}: a description is required.")
         quantity = round_qty(line.get("quantity"))
@@ -293,6 +396,8 @@ def create_order(
             product = Product.objects.filter(pk=line["productId"]).first()
             if product is None:
                 raise DomainError(f"Line {index}: the selected product no longer exists.")
+        per_unit_minutes = product.prep_minutes if product else 30
+        est_minutes += max(5, int(round(float(quantity) * per_unit_minutes)))
         prepared.append((description, quantity, price, product))
 
     total = sum(int((qty * price).quantize(Decimal("1"), rounding=ROUND_HALF_UP)) for _, qty, price, _ in prepared)
@@ -310,6 +415,10 @@ def create_order(
             delivery_location=delivery_location or "",
             delivery_date=delivery_date or None,
             notes=(notes or "").strip(),
+            prep_station=prep_station,
+            fulfillment_channel=fulfillment_channel,
+            kitchen_status=KitchenWorkflowStatus.PENDING,
+            estimated_prep_minutes=est_minutes or 30,
             created_by=actor,
         )
         for description, quantity, price, product in prepared:
@@ -319,6 +428,18 @@ def create_order(
                 description=description,
                 quantity=quantity,
                 unit_price_cents=price,
+            )
+        if status == OrderStatus.CONFIRMED and prep_station == PrepStation.KITCHEN:
+            emit_notification(
+                target_department="kitchen",
+                sender_department="shop",
+                kind="new_order",
+                title=f"New Order for Kitchen: {order.code}",
+                message=f"{customer.name} · {len(prepared)} item(s). Est. prep {order.estimated_prep_minutes} min.",
+                reference_type="order",
+                reference_id=order.id,
+                reference_code=order.code,
+                target_route="/admin/kitchen",
             )
         log_activity(
             f"{order.code} created ({ORDER_TYPE_LABELS.get(order.type, order.type)}) for {customer.name}.",
@@ -374,10 +495,14 @@ def save_quotation(*, order_id, items, delivery_date=None, notes: str = "", acto
 
 def _product_quantities(order) -> dict:
     quantities: dict[str, Decimal] = {}
+    has_explicit_split = any(
+        line.kitchen_quantity is not None for line in order.items.all()
+    )
     for line in order.items.all():
-        if line.product_id and line.quantity > 0:
+        qty_to_deduct = Decimal(line.shop_quantity) if has_explicit_split else Decimal(line.quantity)
+        if line.product_id and qty_to_deduct > 0:
             key = str(line.product_id)
-            quantities[key] = quantities.get(key, Decimal("0")) + Decimal(line.quantity)
+            quantities[key] = quantities.get(key, Decimal("0")) + qty_to_deduct
     return quantities
 
 
@@ -462,8 +587,32 @@ def transition_order(*, order_id, next_status: str, actor):
         if next_status == OrderStatus.QUOTED:
             if order_total_cents(order) <= 0:
                 raise DomainError("Prepare a quotation with a value before marking it quoted.")
+        if next_status == OrderStatus.CONFIRMED and order.prep_station == PrepStation.KITCHEN:
+            emit_notification(
+                target_department="kitchen",
+                sender_department="shop",
+                kind="new_order",
+                title=f"Confirmed Order for Kitchen: {order.code}",
+                message=f"{order.customer.name} order ready for preparation.",
+                reference_type="order",
+                reference_id=order.id,
+                reference_code=order.code,
+                target_route="/admin/kitchen",
+            )
+        if next_status == OrderStatus.IN_PRODUCTION:
+            order.kitchen_status = KitchenWorkflowStatus.IN_PREPARATION
+            if not order.prep_started_at:
+                order.prep_started_at = timezone.now()
+        if next_status == OrderStatus.READY:
+            order.kitchen_status = KitchenWorkflowStatus.READY_FOR_DISPATCH
+            if not order.ready_at:
+                order.ready_at = timezone.now()
         if next_status == OrderStatus.FULFILLED:
             deduct_fulfilment_stock(order, actor)
+            order.kitchen_status = KitchenWorkflowStatus.DELIVERED
+            if not order.delivered_at:
+                order.delivered_at = timezone.now()
+                order.delivered_by_label = actor_label(actor)
         if next_status == OrderStatus.CANCELLED:
             reverse_stock_for_order(order, actor)
             ProductionBatch.objects.filter(order=order).exclude(
@@ -474,9 +623,151 @@ def transition_order(*, order_id, next_status: str, actor):
                 ]
             ).update(status=BatchStatus.CANCELLED, updated_at=timezone.now())
         order.status = next_status
-        order.save(update_fields=["status", "updated_at"])
+        order.save(
+            update_fields=[
+                "status",
+                "kitchen_status",
+                "prep_started_at",
+                "ready_at",
+                "delivered_at",
+                "delivered_by_label",
+                "updated_at",
+            ]
+        )
         log_activity(
             f"{order.code} moved to {ORDER_STATUS_LABELS[next_status]}.", actor=actor
+        )
+    return Order.objects.prefetch_related("items").get(pk=order.pk)
+
+
+def advance_kitchen_workflow(*, order_id, action: str, actor):
+    """Unified state machine for Kitchen Prep -> Dispatch -> Shop Receipt -> Customer Delivery."""
+    valid_actions = {
+        "start_prep",
+        "mark_ready",
+        "dispatch_to_shop",
+        "confirm_shop_receipt",
+        "out_for_delivery",
+        "mark_delivered",
+    }
+    if action not in valid_actions:
+        raise DomainError("Unknown workflow action.")
+
+    with transaction.atomic():
+        order = (
+            Order.objects.select_for_update()
+            .select_related("customer")
+            .prefetch_related("items")
+            .filter(pk=order_id)
+            .first()
+        )
+        if order is None:
+            raise DomainError("Order not found.")
+        if order.status in {OrderStatus.INQUIRY, OrderStatus.QUOTED, OrderStatus.CANCELLED}:
+            raise DomainError(f"{order.code} cannot advance workflow while in {order.status} status.")
+
+        now = timezone.now()
+        who = actor_label(actor)
+
+        if action == "start_prep":
+            if order.kitchen_status != KitchenWorkflowStatus.PENDING:
+                raise DomainError(f"{order.code} preparation has already started.")
+            order.kitchen_status = KitchenWorkflowStatus.IN_PREPARATION
+            order.prep_started_at = now
+            if order.status == OrderStatus.CONFIRMED:
+                order.status = OrderStatus.IN_PRODUCTION
+            log_activity(f"{order.code} preparation started by {who}.", actor=actor)
+
+        elif action == "mark_ready":
+            if order.kitchen_status not in {
+                KitchenWorkflowStatus.PENDING,
+                KitchenWorkflowStatus.IN_PREPARATION,
+            }:
+                raise DomainError(f"{order.code} is already ready or dispatched.")
+            if not order.prep_started_at:
+                order.prep_started_at = now
+            order.kitchen_status = KitchenWorkflowStatus.READY_FOR_DISPATCH
+            order.ready_at = now
+            if order.status in {OrderStatus.CONFIRMED, OrderStatus.IN_PRODUCTION}:
+                order.status = OrderStatus.READY
+            log_activity(f"{order.code} marked Ready by {who}.", actor=actor)
+
+        elif action == "dispatch_to_shop":
+            if order.kitchen_status != KitchenWorkflowStatus.READY_FOR_DISPATCH:
+                raise DomainError("Mark the order Ready before dispatching to Shop.")
+            order.kitchen_status = KitchenWorkflowStatus.DISPATCHED_TO_SHOP
+            order.dispatched_at = now
+            order.dispatched_by_label = who
+            if order.status in {OrderStatus.CONFIRMED, OrderStatus.IN_PRODUCTION}:
+                order.status = OrderStatus.READY
+            emit_notification(
+                target_department="shop",
+                sender_department="kitchen",
+                kind="order_dispatched",
+                title=f"Order Dispatched to Shop: {order.code}",
+                message=f"{order.customer.name} order is ready at Shop Counter. Confirm Shop Receipt.",
+                reference_type="order",
+                reference_id=order.id,
+                reference_code=order.code,
+                target_route="/admin/pos",
+            )
+            log_activity(f"{order.code} dispatched to Shop by {who}.", actor=actor)
+
+        elif action == "confirm_shop_receipt":
+            if order.kitchen_status != KitchenWorkflowStatus.DISPATCHED_TO_SHOP:
+                raise DomainError("Order must be dispatched by Kitchen before Shop can confirm receipt.")
+            order.kitchen_status = KitchenWorkflowStatus.RECEIVED_AT_SHOP
+            order.shop_received_at = now
+            order.shop_received_by_label = who
+            log_activity(f"{order.code} received at Shop by {who}.", actor=actor)
+
+        elif action == "out_for_delivery":
+            if order.fulfillment_channel != FulfillmentChannel.DIRECT_HOME:
+                raise DomainError("Only direct home orders move to Out for Delivery.")
+            if order.kitchen_status != KitchenWorkflowStatus.READY_FOR_DISPATCH:
+                raise DomainError("Direct home order must be Ready before leaving for delivery.")
+            order.kitchen_status = KitchenWorkflowStatus.OUT_FOR_DELIVERY
+            order.dispatched_at = now
+            order.dispatched_by_label = who
+            log_activity(f"{order.code} is out for direct delivery ({who}).", actor=actor)
+
+        elif action == "mark_delivered":
+            allowed_prev = {
+                KitchenWorkflowStatus.RECEIVED_AT_SHOP,
+                KitchenWorkflowStatus.OUT_FOR_DELIVERY,
+            }
+            if order.prep_station in {PrepStation.SHOP, PrepStation.NONE}:
+                allowed_prev.update({
+                    KitchenWorkflowStatus.PENDING,
+                    KitchenWorkflowStatus.IN_PREPARATION,
+                    KitchenWorkflowStatus.READY_FOR_DISPATCH,
+                })
+            if order.kitchen_status not in allowed_prev:
+                raise DomainError(
+                    "Confirm Shop Receipt (or Out for Delivery for direct home orders) before marking Delivered."
+                )
+            if order.status != OrderStatus.FULFILLED:
+                deduct_fulfilment_stock(order, actor)
+                order.status = OrderStatus.FULFILLED
+            order.kitchen_status = KitchenWorkflowStatus.DELIVERED
+            order.delivered_at = now
+            order.delivered_by_label = who
+            log_activity(f"{order.code} delivered to customer by {who}.", actor=actor)
+
+        order.save(
+            update_fields=[
+                "status",
+                "kitchen_status",
+                "prep_started_at",
+                "ready_at",
+                "dispatched_at",
+                "dispatched_by_label",
+                "shop_received_at",
+                "shop_received_by_label",
+                "delivered_at",
+                "delivered_by_label",
+                "updated_at",
+            ]
         )
     return Order.objects.prefetch_related("items").get(pk=order.pk)
 

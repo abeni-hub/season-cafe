@@ -1,8 +1,10 @@
 from django.db.models import Q
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.accounts.permissions import has_any_permission
 from apps.core.api import RoleAPIView
 from apps.core.errors import DomainError
 from apps.core.serializers import order_dict, payment_dict
@@ -13,11 +15,13 @@ from .models import Order
 from .serializers import (
     CustomInquirySerializer,
     OrderCreateSerializer,
+    OrderWorkflowActionSerializer,
     QuotationSerializer,
     SaleSerializer,
     TransitionSerializer,
 )
 from .services import (
+    advance_kitchen_workflow,
     cancel_order,
     create_inquiry,
     create_order,
@@ -55,7 +59,7 @@ class OrderListCreateView(RoleAPIView):
 
 
 class OrderCreateView(RoleAPIView):
-    authorization = "orders.manage"
+    authorization = ["orders.manage", "orders.create"]
 
     def post(self, request):
         serializer = OrderCreateSerializer(data=request.data)
@@ -70,6 +74,8 @@ class OrderCreateView(RoleAPIView):
             delivery_location=data.get("deliveryLocation", ""),
             delivery_date=data.get("deliveryDate"),
             notes=data.get("notes", ""),
+            prep_station=data.get("prepStation", "kitchen"),
+            fulfillment_channel=data.get("fulfillmentChannel", "shop_counter"),
             actor=request.user,
         )
         return Response(order_dict(order), status=201)
@@ -107,16 +113,52 @@ class QuotationView(RoleAPIView):
 
 
 class TransitionView(RoleAPIView):
-    authorization = "orders.manage"
+    authorization = ["orders.manage", "kitchen.manage", "production.manage"]
 
     def post(self, request, order_id):
         serializer = TransitionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        next_status = serializer.validated_data["status"]
+        if not has_any_permission(request.user, ["orders.manage"]) and next_status not in {
+            "in_production",
+            "ready",
+        }:
+            raise PermissionDenied("Kitchen staff can move orders to In Production or Ready.")
         order = transition_order(
             order_id=order_id,
-            next_status=serializer.validated_data["status"],
+            next_status=next_status,
             actor=request.user,
         )
+        return Response(order_dict(order))
+
+
+class OrderWorkflowView(RoleAPIView):
+    authorization = [
+        "kitchen.manage",
+        "production.manage",
+        "orders.receive_dispatch",
+        "orders.deliver",
+        "orders.manage",
+        "pos.use",
+    ]
+
+    _ACTION_PERMS = {
+        "start_prep": ["kitchen.manage", "production.manage", "orders.manage"],
+        "mark_ready": ["kitchen.manage", "production.manage", "orders.manage"],
+        "dispatch_to_shop": ["kitchen.manage", "production.manage", "orders.manage"],
+        "out_for_delivery": ["kitchen.manage", "production.manage", "orders.manage"],
+        "confirm_shop_receipt": ["orders.receive_dispatch", "orders.manage", "pos.use"],
+        "mark_delivered": ["orders.deliver", "orders.manage", "pos.use"],
+    }
+
+    def post(self, request, order_id):
+        serializer = OrderWorkflowActionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        action = serializer.validated_data["action"]
+        required = self._ACTION_PERMS.get(action, ["orders.manage"])
+        if not has_any_permission(request.user, required):
+            raise PermissionDenied("Your role does not allow this workflow step.")
+        order = advance_kitchen_workflow(order_id=order_id, action=action, actor=request.user)
         return Response(order_dict(order))
 
 
@@ -166,6 +208,12 @@ class PosSaleView(RoleAPIView):
             location=data["location"],
             method=data["method"],
             customer_id=data.get("customerId"),
+            send_to_kitchen=data.get("sendToKitchen", False),
+            kitchen_request_mode=data.get("kitchenRequestMode", "all"),
+            prep_station=data.get("prepStation", "kitchen"),
+            delivery_date=data.get("deliveryDate"),
+            notes=data.get("notes", ""),
+            paid_on_order=data.get("paidOnOrder", True),
             actor=request.user,
             idempotency_key=idempotency_key,
         )

@@ -1,8 +1,16 @@
-import type { InventoryItem, ItemKind, LocationId, StockLevel, StockMovement, Unit } from '@/types/domain';
+import type {
+  InventoryBatch,
+  InventoryItem,
+  ItemKind,
+  LocationId,
+  StockLevel,
+  StockMovement,
+  Unit,
+} from '@/types/domain';
 import { getDb, mutateDb } from './demo/store';
 import { AppError } from './errors';
-import { requirePermission } from './guard';
-import { requireNonEmpty, requirePositive, roundQty } from './helpers';
+import { requireAnyPermission, requirePermission } from './guard';
+import { nextCode, requireNonEmpty, requirePositive, roundQty } from './helpers';
 import { addMovement, stockQty } from './inventoryLedger';
 import { uid } from '@/utils/id';
 import { nowIso } from '@/utils/date';
@@ -53,6 +61,81 @@ export function listMovements(limit = 200): StockMovement[] {
   return [...getDb().movements]
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
     .slice(0, limit);
+}
+
+export function listInventoryBatches(): InventoryBatch[] {
+  const db = getDb();
+  if (db.inventoryBatches && db.inventoryBatches.length > 0) {
+    return [...db.inventoryBatches].sort(
+      (a, b) => new Date(b.receivedDate).getTime() - new Date(a.receivedDate).getTime(),
+    );
+  }
+  // Synthesize opening view for demo datasets before first batch mutation
+  return db.stock
+    .filter((s) => s.quantity > 0)
+    .map((s, idx) => {
+      const item = db.inventoryItems.find((i) => i.id === s.itemId);
+      const unitCost = item?.costPerUnitCents ?? 0;
+      return {
+        id: `open_${s.itemId}_${s.location}`,
+        batchNumber: `BAT-${String(idx + 1).padStart(4, '0')}`,
+        itemId: s.itemId,
+        itemName: item?.name,
+        itemSku: item?.sku,
+        itemUnit: item?.unit,
+        location: s.location,
+        quantityReceived: s.quantity,
+        remainingQuantity: s.quantity,
+        unitCostCents: unitCost,
+        totalCostCents: Math.round(s.quantity * unitCost),
+        receivedDate: '2026-01-01T08:00:00.000Z',
+        recordedBy: 'System',
+        notes: 'Opening stock batch',
+      };
+    });
+}
+
+export interface ReceiveBatchInput {
+  itemId: string;
+  location: LocationId;
+  quantity: number;
+  unitCostCents: number;
+  supplierId?: string;
+  expiryDate?: string;
+  note?: string;
+}
+
+export function receiveStockBatch(input: ReceiveBatchInput): InventoryBatch {
+  const actor = requireAnyPermission(['inventory.manage', 'batches.create']);
+  const qty = roundQty(input.quantity);
+  requirePositive(qty, 'Quantity must be greater than zero.');
+  if (!Number.isInteger(input.unitCostCents) || input.unitCostCents < 0) {
+    throw new AppError('Unit cost cannot be negative.');
+  }
+  return mutateDb((draft) => {
+    const item = draft.inventoryItems.find((i) => i.id === input.itemId);
+    if (!item) throw new AppError('Selected item not found.');
+    const mv = addMovement(draft, {
+      itemId: item.id,
+      location: input.location,
+      quantityDelta: qty,
+      reason: 'purchase_receipt',
+      unitCostCents: input.unitCostCents,
+      supplierId: input.supplierId,
+      expiryDate: input.expiryDate,
+      note: input.note?.trim() || 'Direct batch receipt',
+      createdBy: actor.name,
+    });
+    const batch = (draft.inventoryBatches ?? []).find((b) => b.id === mv.batchId);
+    if (!batch) throw new AppError('Batch creation failed.');
+    draft.activity.unshift({
+      id: uid('act'),
+      message: `${batch.batchNumber}: received ${qty} ${item.unit} of ${item.name}.`,
+      actor: actor.name,
+      createdAt: nowIso(),
+    });
+    return batch;
+  });
 }
 
 export interface NewInventoryItemInput {

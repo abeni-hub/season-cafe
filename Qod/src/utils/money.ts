@@ -10,19 +10,31 @@ export function centsToInput(cents: number): string {
   return (cents / 100).toFixed(2);
 }
 
-export function formatCents(cents: number, currency = 'NGN', opts: { compact?: boolean } = {}): string {
-  const fractionDigits =
-    cents % 100 === 0 || Math.abs(cents) >= 1_000_000 ? 0 : 2;
+export function formatCents(
+  cents: number,
+  currency = 'ETB',
+  opts: { compact?: boolean; lang?: 'en' | 'am' } = {},
+): string {
+  const amount = cents / 100;
+  const fractionDigits = cents % 100 === 0 || Math.abs(cents) >= 1_000_000 ? 0 : 2;
+  if (currency === 'ETB') {
+    const formatted = new Intl.NumberFormat('en-US', {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: fractionDigits,
+      notation: opts.compact ? 'compact' : 'standard',
+    }).format(amount);
+    return opts.lang === 'am' ? `${formatted} ብር` : `ETB ${formatted}`;
+  }
   try {
-    return new Intl.NumberFormat('en-NG', {
+    return new Intl.NumberFormat('en-US', {
       style: 'currency',
       currency,
       minimumFractionDigits: 0,
       maximumFractionDigits: fractionDigits,
       notation: opts.compact ? 'compact' : 'standard',
-    }).format(cents / 100);
+    }).format(amount);
   } catch {
-    return `${currency} ${(cents / 100).toLocaleString('en-NG')}`;
+    return `${currency} ${amount.toLocaleString('en-US')}`;
   }
 }
 

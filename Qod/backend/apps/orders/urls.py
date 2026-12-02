@@ -5,6 +5,7 @@ from .views import (
     OrderCreateView,
     OrderDetailView,
     OrderListCreateView,
+    OrderWorkflowView,
     PosSaleView,
     PublicInquiryView,
     QuotationView,
@@ -18,6 +19,7 @@ urlpatterns = [
     path("orders/<uuid:order_id>/", OrderDetailView.as_view(), name="order-detail"),
     path("orders/<uuid:order_id>/quotation/", QuotationView.as_view(), name="order-quotation"),
     path("orders/<uuid:order_id>/transition/", TransitionView.as_view(), name="order-transition"),
+    path("orders/<uuid:order_id>/workflow/", OrderWorkflowView.as_view(), name="order-workflow"),
     path("orders/<uuid:order_id>/cancel/", CancelOrderView.as_view(), name="order-cancel"),
     path("pos/sales/", PosSaleView.as_view(), name="pos-sale"),
 ]

@@ -7,6 +7,7 @@ from apps.audit.services import log_activity
 from apps.core.errors import DomainError
 from apps.core.services import require_non_empty
 from apps.accounts.models import Role
+from apps.accounts.permissions import PERMISSIONS
 
 User = get_user_model()
 
@@ -61,4 +62,29 @@ def update_employee(*, employee_id, actor, name=None, role=None, is_active=None)
         employee.is_active = bool(is_active)
     employee.save()
     log_activity(f"{employee.name}'s account updated.", actor=actor)
+    return employee
+
+
+def update_employee_permissions(
+    *,
+    employee_id,
+    granted_permissions: list[str],
+    revoked_permissions: list[str],
+    actor,
+) -> User:
+    employee = User.objects.filter(pk=employee_id).first()
+    if employee is None:
+        raise DomainError("Employee not found.")
+    if employee.role == Role.OWNER:
+        raise DomainError("Owner permissions cannot be restricted.")
+    clean_granted = sorted({p for p in granted_permissions if p in PERMISSIONS})
+    clean_revoked = sorted({p for p in revoked_permissions if p in PERMISSIONS and p not in clean_granted})
+    if str(actor.id) == str(employee.id) and (
+        "employees.manage" in clean_revoked or "permissions.manage" in clean_revoked
+    ):
+        raise DomainError("You cannot revoke your own permission management access.")
+    employee.granted_permissions = clean_granted
+    employee.revoked_permissions = clean_revoked
+    employee.save(update_fields=["granted_permissions", "revoked_permissions"])
+    log_activity(f"Custom permissions updated for {employee.name}.", actor=actor)
     return employee

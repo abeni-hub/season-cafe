@@ -1,15 +1,15 @@
 import { useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { motion } from 'motion/react';
-import { ArrowLeft, ArrowRight, Lock, Sparkles } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Languages, Lock, Sparkles } from 'lucide-react';
 import { Logo } from '@/components/shared/Logo';
 import { BotanicalSprig } from '@/components/shared/ProductArt';
 import { Button } from '@/components/ui/button';
 import { Field, Input } from '@/components/ui/field';
 import { useToast } from '@/components/ui/toast';
 import { useSession } from '@/hooks/useStore';
+import { useI18n } from '@/i18n/I18nContext';
 import { DEMO_PASSWORD, listDemoAccounts, login } from '@/services/live/authService';
-import { ROLE_LABELS } from '@/config/permissions';
 import { BRAND, HAS_REMOTE_API } from '@/config/brand';
 import { EDITORIAL_MEDIA } from '@/config/media';
 import { EDITORIAL_EASE } from '@/lib/motion';
@@ -20,6 +20,8 @@ export function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const toast = useToast();
+  const { lang, setLang, roleName } = useI18n();
+
   const [email, setEmail] = useState(HAS_REMOTE_API ? '' : 'owner@seasonscake.demo');
   const [password, setPassword] = useState(HAS_REMOTE_API ? '' : DEMO_PASSWORD);
   const [submitting, setSubmitting] = useState(false);
@@ -34,7 +36,9 @@ export function LoginPage() {
     setSubmitting(true);
     try {
       const employee = await login(email, password);
-      toast.success(`Welcome back, ${employee.name}.`);
+      toast.success(
+        lang === 'am' ? `እንኳን ደህና መጡ፣ ${employee.name}።` : `Welcome back, ${employee.name}.`,
+      );
       navigate(from, { replace: true });
     } catch (error) {
       toast.error(error);
@@ -67,21 +71,34 @@ export function LoginPage() {
           </div>
 
           <div className="max-w-md">
-            <p className="eyebrow text-clay-soft">Business management</p>
+            <p className="eyebrow text-clay-soft">
+              {lang === 'am' ? 'የዳቦ ቤት እና ካፌ አስተዳደር' : 'Bakery & Café Operations'}
+            </p>
             <h1 className="mt-4 font-display text-4xl leading-tight text-cream">
-              Run the bakery with a ledger you can trust.
+              {lang === 'am'
+                ? 'ሽያጭ፣ ኩሽና እና ክምችት በአንድ ቦታ።'
+                : 'POS, Kitchen Queue & Stock Handover in One Workspace.'}
             </h1>
             <p className="mt-4 text-sm leading-relaxed text-cream/70">
-              Sales, custom orders, production, procurement and finance in one workspace — built around
-              the inventory and payment rules that keep stock and balances honest.
+              {lang === 'am'
+                ? 'ቀጥታ የኩሽና ማንቂያዎች፣ የዕለት ግብዓት አጠቃቀም፣ የሱቅ ርክክብ ማረጋገጫ እና የትርፍ ሪፖርቶች።'
+                : 'Live kitchen SLA alerts, daily ingredient withdrawals, Ready-for-Shop cashier confirmations, and profit reports.'}
             </p>
             <div className="mt-8 grid grid-cols-2 gap-3 text-xs">
-              {[
-                'Deposits never move stock',
-                'Stock moves once per sale',
-                'Transfers preserve stock',
-                'Purchases arrive before stock',
-              ].map((item) => (
+              {(lang === 'am'
+                ? [
+                    'EN / አማርኛ ፈጣን ቋንቋ',
+                    'የኩሽና ወረፋ ማንቂያ',
+                    'የጥሬ ዕቃ ክትትል',
+                    'የሱቅ ርክክብ ማረጋገጫ',
+                  ]
+                : [
+                    'Instant EN / አማርኛ UI',
+                    'Live Kitchen SLA Alerts',
+                    'Daily Usage Deduction',
+                    'Cashier Shop Handover',
+                  ]
+              ).map((item) => (
                 <div
                   key={item}
                   className="flex items-start gap-2 rounded-xl border border-cream/10 bg-cream/5 px-3 py-2.5 text-cream/75"
@@ -108,24 +125,54 @@ export function LoginPage() {
           transition={{ duration: 0.35, ease: EDITORIAL_EASE }}
           className="w-full max-w-md"
         >
-          <Link
-            to="/"
-            className="mb-8 inline-flex items-center gap-1.5 text-xs font-semibold text-muted transition-colors hover:text-forest"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" /> Back to website
-          </Link>
+          <div className="mb-8 flex items-center justify-between gap-3">
+            <Link
+              to="/"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted transition-colors hover:text-forest"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              {lang === 'am' ? 'ወደ ድረ-ገጽ ተመለስ' : 'Back to website'}
+            </Link>
+
+            <div className="inline-flex items-center rounded-full border border-line bg-cream p-0.5">
+              <span className="pl-2 pr-1 text-muted">
+                <Languages className="h-3.5 w-3.5" />
+              </span>
+              <button
+                type="button"
+                onClick={() => setLang('en')}
+                className={cn(
+                  'rounded-full px-2.5 py-1 text-[11px] font-bold transition-colors',
+                  lang === 'en' ? 'bg-forest text-cream' : 'text-muted hover:text-ink',
+                )}
+              >
+                EN
+              </button>
+              <button
+                type="button"
+                onClick={() => setLang('am')}
+                className={cn(
+                  'rounded-full px-2.5 py-1 text-[11px] font-bold transition-colors',
+                  lang === 'am' ? 'bg-forest text-cream' : 'text-muted hover:text-ink',
+                )}
+              >
+                አማርኛ
+              </button>
+            </div>
+          </div>
+
           <p className="eyebrow">Seasons Cake BMS</p>
-          <h1 className="mt-2 font-display text-3xl text-forest-deep">Sign in to the workspace</h1>
+          <h1 className="mt-2 font-display text-3xl text-forest-deep">
+            {lang === 'am' ? 'ወደ ስርዓቱ ይግቡ' : 'Sign in to the workspace'}
+          </h1>
           <p className="mt-2 text-sm text-muted">
-            Role-aware access. Navigation adapts to your permissions;{' '}
-            {HAS_REMOTE_API
-              ? 'the API authorises every request'
-              : 'mutating actions are also checked in the service layer'}
-            .
+            {lang === 'am'
+              ? 'እያንዳንዱ ሰራተኛ በሚናው መሰረት ይገባል።'
+              : 'Role-aware access for cashiers, kitchen staff, storekeepers, and managers.'}
           </p>
 
           <form onSubmit={(event) => void submit(event)} className="mt-7 space-y-4">
-            <Field label="Email" htmlFor="email">
+            <Field label={lang === 'am' ? 'ኢሜይል' : 'Email'} htmlFor="email">
               <Input
                 id="email"
                 type="email"
@@ -135,7 +182,7 @@ export function LoginPage() {
                 required
               />
             </Field>
-            <Field label="Password" htmlFor="password">
+            <Field label={lang === 'am' ? 'የይለፍ ቃል' : 'Password'} htmlFor="password">
               <Input
                 id="password"
                 type="password"
@@ -147,15 +194,23 @@ export function LoginPage() {
             </Field>
             <Button type="submit" className="w-full" size="lg" disabled={submitting}>
               <Lock className="h-4 w-4" />
-              {submitting ? 'Signing in…' : 'Sign in'}
+              {submitting
+                ? lang === 'am'
+                  ? 'በመግባት ላይ…'
+                  : 'Signing in…'
+                : lang === 'am'
+                  ? 'ግባ'
+                  : 'Sign in'}
             </Button>
           </form>
 
           {!HAS_REMOTE_API && (
             <div className="mt-8 rounded-2xl border border-line bg-cream p-4">
-              <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-muted">Demo accounts</p>
+              <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-muted">
+                {lang === 'am' ? 'የሙከራ መለያዎች' : 'Demo accounts'}
+              </p>
               <p className="mt-1 text-xs text-muted">
-                Password for all demo accounts:{' '}
+                {lang === 'am' ? 'የሁሉም መለያዎች የይለፍ ቃል፡' : 'Password for all demo accounts:'}{' '}
                 <span className="font-mono font-semibold text-ink">{DEMO_PASSWORD}</span>
               </p>
               <div className="mt-3 grid gap-1.5">
@@ -175,7 +230,7 @@ export function LoginPage() {
                     )}
                   >
                     <span>
-                      <span className="font-semibold">{ROLE_LABELS[account.role]}</span>
+                      <span className="font-semibold">{roleName(account.role)}</span>
                       <span className="ml-2 text-muted">{account.email}</span>
                     </span>
                     <ArrowRight className="h-3.5 w-3.5 opacity-50" />

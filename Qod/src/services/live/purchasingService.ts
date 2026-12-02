@@ -11,15 +11,30 @@ import {
   cancelPurchaseOrder as demoCancelPurchaseOrder,
   createPurchaseOrder as demoCreatePurchaseOrder,
   createSupplier as demoCreateSupplier,
+  quickPurchaseRawMaterial as demoQuickPurchaseRawMaterial,
   receivePurchaseOrder as demoReceivePurchaseOrder,
   recordSupplierPayment as demoRecordSupplierPayment,
   type PurchaseOrderInput,
+  type QuickPurchaseInput,
   type ReceiveInput,
   type SupplierInput,
   type SupplierPaymentInput,
 } from '../purchasingService';
 
 export * from '../purchasingService';
+
+export function quickPurchaseRawMaterial(
+  input: QuickPurchaseInput,
+): PurchaseReceipt | Promise<PurchaseReceipt> {
+  if (!HAS_REMOTE_API) return demoQuickPurchaseRawMaterial(input);
+  return (async () => {
+    const receipt = await apiRequest<PurchaseReceipt>('/purchase-orders/quick/', {
+      method: 'POST',
+      body: input,
+    });
+    return synced('Direct purchase receipt', receipt);
+  })();
+}
 
 export function createSupplier(input: SupplierInput): Supplier | Promise<Supplier> {
   if (!HAS_REMOTE_API) return demoCreateSupplier(input);
