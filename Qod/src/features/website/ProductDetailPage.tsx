@@ -91,10 +91,10 @@ export function ProductDetailPage() {
           <div className="mt-7 flex flex-wrap gap-3">
             <motion.div {...ctaTapProps}>
               <Link
-                to="/custom-orders"
+                to={`/custom-orders?item=${encodeURIComponent(product.name)}`}
                 className="inline-flex items-center gap-2 rounded-xl bg-forest px-5 py-3 text-sm font-semibold text-cream shadow-sm transition-colors hover:bg-forest-deep"
               >
-                Enquire about a bulk or custom order <ArrowRight className="h-4 w-4" />
+                Order box or custom enquiry <ArrowRight className="h-4 w-4" />
               </Link>
             </motion.div>
             <motion.div {...ctaTapProps}>

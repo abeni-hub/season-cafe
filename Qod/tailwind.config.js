@@ -5,24 +5,25 @@ export default {
     extend: {
       colors: {
         forest: {
-          DEFAULT: '#3f5c35',
-          deep: '#293d22',
-          mid: '#5d7a4c',
+          DEFAULT: '#304c2b',
+          deep: '#243a20',
+          mid: '#4e6f46',
           soft: '#a9b99a',
           wash: '#ecefe4',
         },
         clay: {
           DEFAULT: '#b0552f',
+          warm: '#c66a43',
           deep: '#8a3f20',
           soft: '#e9c4aa',
           wash: '#f6e9dd',
         },
         paper: {
           DEFAULT: '#f6f1e6',
-          deep: '#efe8d7',
+          deep: '#efe7d6',
         },
         cream: '#fcfaf4',
-        beige: '#d3cab5',
+        beige: '#e8ddc9',
         ink: {
           DEFAULT: '#26251f',
           soft: '#49463c',

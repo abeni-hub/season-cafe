@@ -75,6 +75,9 @@ def test_public_inquiry_to_quotation_to_deposit(seeded, api, login):
                 "email": "ada@example.test",
             },
             "type": "custom",
+            "cakeType": "Multi-tier botanical or wedding cake",
+            "flavorPreferences": "Madagascar Vanilla & Berry",
+            "referenceImageName": "botanical-sketch.jpg",
             "description": "Birthday cake for 20 guests",
             "occasion": "Birthday",
             "servings": "20",
@@ -84,6 +87,8 @@ def test_public_inquiry_to_quotation_to_deposit(seeded, api, login):
     )
     assert inquiry.status_code == 201
     assert inquiry.data["status"] == "inquiry"
+    assert "Madagascar Vanilla & Berry" in inquiry.data["notes"]
+    assert "botanical-sketch.jpg" in inquiry.data["notes"]
     order_id = inquiry.data["id"]
 
     login("manager@seasonscake.demo")

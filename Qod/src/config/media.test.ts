@@ -27,6 +27,7 @@ describe('Seasons Cake media assets', () => {
     db.products.forEach((product) => {
       const media = resolveProductMedia(product.slug, product.artIndex);
       expect(media.slug).toBe(product.slug);
+      expect(media.src.startsWith('/assets/bakery/')).toBe(true);
       expect(media.alt.length).toBeGreaterThan(10);
       expect(media.width).toBeGreaterThan(0);
       expect(media.height).toBeGreaterThan(0);
@@ -39,24 +40,29 @@ describe('Seasons Cake media assets', () => {
     });
   });
 
-  it('ensures all editorial and gallery photographs exist on disk with descriptive alt text', () => {
+  it('ensures all editorial and gallery photographs are unique and exist in public/assets/bakery', () => {
     expect(PRODUCT_MEDIA).toHaveLength(7);
 
+    const allSrcs = new Set<string>(PRODUCT_MEDIA.map((item) => item.src));
+
     Object.values(EDITORIAL_MEDIA).forEach((asset) => {
+      expect(asset.src.startsWith('/assets/bakery/')).toBe(true);
       expect(asset.alt.length).toBeGreaterThan(10);
       expect(asset.width).toBeGreaterThan(0);
       expect(asset.height).toBeGreaterThan(0);
       expect(publicAssetExists(asset.src)).toBe(true);
       expect(publicAssetExists(asset.srcSmall)).toBe(true);
+      expect(allSrcs.has(asset.src)).toBe(false);
+      allSrcs.add(asset.src);
     });
 
-    const gallerySrcs = new Set<string>();
     GALLERY_MEDIA.forEach((tile) => {
+      expect(tile.asset.src.startsWith('/assets/bakery/')).toBe(true);
       expect(tile.asset.alt.length).toBeGreaterThan(10);
       expect(publicAssetExists(tile.asset.src)).toBe(true);
       expect(publicAssetExists(tile.asset.srcSmall)).toBe(true);
-      expect(gallerySrcs.has(tile.asset.src)).toBe(false);
-      gallerySrcs.add(tile.asset.src);
+      expect(allSrcs.has(tile.asset.src)).toBe(false);
+      allSrcs.add(tile.asset.src);
     });
   });
 });

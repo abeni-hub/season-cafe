@@ -296,6 +296,9 @@ def create_inquiry(
     order_type: str,
     description: str,
     delivery_date=None,
+    cake_type: str = "",
+    flavor_preferences: str = "",
+    reference_image_name: str = "",
     occasion: str = "",
     servings: str = "",
     budget: str = "",
@@ -313,9 +316,20 @@ def create_inquiry(
     composed_notes = "\n".join(
         part
         for part in [
+            f"Cake type: {cake_type.strip()}" if cake_type and cake_type.strip() else "",
+            (
+                f"Flavor preferences: {flavor_preferences.strip()}"
+                if flavor_preferences and flavor_preferences.strip()
+                else ""
+            ),
             f"Occasion: {occasion.strip()}" if occasion and occasion.strip() else "",
-            f"Servings: {servings.strip()}" if servings and servings.strip() else "",
+            f"Size / servings: {servings.strip()}" if servings and servings.strip() else "",
             f"Budget guide: {budget.strip()}" if budget and budget.strip() else "",
+            (
+                f"Reference image: {reference_image_name.strip()}"
+                if reference_image_name and reference_image_name.strip()
+                else ""
+            ),
             notes.strip() if notes and notes.strip() else "",
         ]
         if part

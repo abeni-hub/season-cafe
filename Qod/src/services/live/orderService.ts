@@ -108,6 +108,9 @@ export function createCustomInquiry(input: InquiryInput): Order | Promise<Order>
       body: {
         contact: input.contact,
         type: input.type,
+        cakeType: input.cakeType,
+        flavorPreferences: input.flavorPreferences,
+        referenceImageName: input.referenceImageName,
         description: input.description,
         deliveryDate: input.deliveryDate || undefined,
         occasion: input.occasion,

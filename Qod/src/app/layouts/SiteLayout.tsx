@@ -26,10 +26,18 @@ const navItems = [
 
 export function SiteLayout() {
   const [open, setOpen] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
   const location = useLocation();
   const db = useDb();
   const { siteContent, settings } = db;
   const isCustomPage = location.pathname === '/custom-orders';
+
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 18);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
 
   useEffect(() => {
     setOpen(false);
@@ -56,8 +64,20 @@ export function SiteLayout() {
         </div>
       </div>
 
-      <header className="sticky top-0 z-40 border-b border-line/75 bg-paper/90 backdrop-blur-md">
-        <div className="container-page flex items-center justify-between gap-6 py-3.5">
+      <header
+        className={cn(
+          'sticky top-0 z-40 border-b transition-all duration-300',
+          scrolled
+            ? 'border-line bg-cream/95 shadow-[0_12px_30px_-22px_rgba(48,76,43,0.34)] backdrop-blur-md'
+            : 'border-line/70 bg-paper/88 backdrop-blur-sm',
+        )}
+      >
+        <div
+          className={cn(
+            'container-page flex items-center justify-between gap-6 transition-[padding] duration-300',
+            scrolled ? 'py-2.5' : 'py-3.5',
+          )}
+        >
           <Logo />
           <nav className="hidden items-center gap-1 lg:flex" aria-label="Main">
             {navItems.map((item) => (
@@ -100,9 +120,9 @@ export function SiteLayout() {
               <motion.div {...ctaTapProps}>
                 <Link
                   to="/custom-orders"
-                  className="inline-flex items-center gap-2 rounded-xl bg-forest px-4 py-2.5 text-xs font-semibold text-cream shadow-sm transition-colors hover:bg-forest-deep"
+                  className="inline-flex items-center gap-2 rounded-xl bg-forest px-4.5 py-2.5 text-xs font-semibold text-cream shadow-sm transition-colors hover:bg-forest-deep"
                 >
-                  Commission an order
+                  Order Custom Cake
                   <ArrowRight className="h-3.5 w-3.5" />
                 </Link>
               </motion.div>
@@ -162,7 +182,7 @@ export function SiteLayout() {
                       onClick={() => setOpen(false)}
                       className="inline-flex items-center gap-1.5 rounded-xl bg-forest px-4 py-2 text-xs font-semibold text-cream"
                     >
-                      Commission an order <ArrowRight className="h-3.5 w-3.5" />
+                      Order Custom Cake <ArrowRight className="h-3.5 w-3.5" />
                     </Link>
                   )}
                 </motion.div>

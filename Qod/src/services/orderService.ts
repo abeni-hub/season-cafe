@@ -275,6 +275,9 @@ export interface InquiryInput {
     email?: string;
   };
   type: 'custom' | 'organizational' | 'bulk';
+  cakeType?: string;
+  flavorPreferences?: string;
+  referenceImageName?: string;
   description: string;
   deliveryDate?: string;
   occasion?: string;
@@ -300,9 +303,12 @@ export function createCustomInquiry(input: InquiryInput): Order {
   });
 
   const notes = [
+    input.cakeType?.trim() ? `Cake type: ${input.cakeType.trim()}` : '',
+    input.flavorPreferences?.trim() ? `Flavor preferences: ${input.flavorPreferences.trim()}` : '',
     input.occasion?.trim() ? `Occasion: ${input.occasion.trim()}` : '',
-    input.servings?.trim() ? `Servings: ${input.servings.trim()}` : '',
+    input.servings?.trim() ? `Size / servings: ${input.servings.trim()}` : '',
     input.budget?.trim() ? `Budget guide: ${input.budget.trim()}` : '',
+    input.referenceImageName?.trim() ? `Reference image: ${input.referenceImageName.trim()}` : '',
     input.notes?.trim() ? input.notes.trim() : '',
   ]
     .filter(Boolean)

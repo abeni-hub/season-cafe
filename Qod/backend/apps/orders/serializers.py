@@ -24,6 +24,9 @@ class CustomInquirySerializer(serializers.Serializer):
     type = serializers.ChoiceField(
         choices=[OrderType.CUSTOM, OrderType.ORGANIZATIONAL, OrderType.BULK], default=OrderType.CUSTOM
     )
+    cakeType = serializers.CharField(required=False, allow_blank=True, max_length=120)
+    flavorPreferences = serializers.CharField(required=False, allow_blank=True, max_length=300)
+    referenceImageName = serializers.CharField(required=False, allow_blank=True, max_length=255)
     description = serializers.CharField()
     deliveryDate = serializers.DateField(required=False, allow_null=True)
     occasion = serializers.CharField(required=False, allow_blank=True)
