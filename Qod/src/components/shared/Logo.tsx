@@ -7,6 +7,7 @@ interface LogoProps {
   invert?: boolean;
   compact?: boolean;
   showMark?: boolean;
+  iconOnly?: boolean;
   className?: string;
 }
 
@@ -15,6 +16,7 @@ export function Logo({
   invert = false,
   compact = false,
   showMark = true,
+  iconOnly = false,
   className,
 }: LogoProps) {
   return (
@@ -40,36 +42,38 @@ export function Logo({
           />
         </span>
       )}
-      <span className="inline-flex flex-col leading-none">
-        <span
-          className={cn(
-            'font-script text-[1.75rem] font-semibold leading-none tracking-tight sm:text-[1.95rem]',
-            invert ? 'text-cream' : 'text-forest-deep',
-            compact && 'text-[1.5rem] sm:text-[1.55rem]',
-          )}
-        >
-          Seasons
+      {!iconOnly && (
+        <span className="inline-flex flex-col leading-none">
           <span
             className={cn(
-              'ml-1 align-baseline text-[0.62em] font-medium italic',
-              invert ? 'text-clay-soft' : 'text-clay-warm',
+              'font-script text-[1.75rem] font-semibold leading-none tracking-tight sm:text-[1.95rem]',
+              invert ? 'text-cream' : 'text-forest-deep',
+              compact && 'text-[1.5rem] sm:text-[1.55rem]',
             )}
           >
-            cake
+            Seasons
+            <span
+              className={cn(
+                'ml-1 align-baseline text-[0.62em] font-medium italic',
+                invert ? 'text-clay-soft' : 'text-clay-warm',
+              )}
+            >
+              cake
+            </span>
+          </span>
+          <span className="mt-1 flex items-center gap-1.5">
+            <span className={cn('h-px w-7', invert ? 'bg-clay-soft/75' : 'bg-clay-warm/75')} />
+            <span
+              className={cn(
+                'text-[8px] font-semibold uppercase tracking-[0.38em]',
+                invert ? 'text-cream/75' : 'text-ink-soft/75',
+              )}
+            >
+              Delicious &amp; Fresh
+            </span>
           </span>
         </span>
-        <span className="mt-1 flex items-center gap-1.5">
-          <span className={cn('h-px w-7', invert ? 'bg-clay-soft/75' : 'bg-clay-warm/75')} />
-          <span
-            className={cn(
-              'text-[8px] font-semibold uppercase tracking-[0.38em]',
-              invert ? 'text-cream/75' : 'text-ink-soft/75',
-            )}
-          >
-            Delicious &amp; Fresh
-          </span>
-        </span>
-      </span>
+      )}
     </Link>
   );
 }

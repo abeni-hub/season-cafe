@@ -15,6 +15,7 @@ function publicAssetExists(webPath: string): boolean {
 describe('Seasons Cake media assets', () => {
   it('preserves the official logo asset untouched in public/brand', () => {
     expect(publicAssetExists(BRAND.logoPath)).toBe(true);
+    expect(fs.readdirSync(path.join(PUBLIC_DIR, 'brand'))).toEqual(['season-cake-logo.png']);
   });
 
   it('assigns a unique local product photograph to each of the seven regular products', () => {
@@ -64,5 +65,16 @@ describe('Seasons Cake media assets', () => {
       expect(allSrcs.has(tile.asset.src)).toBe(false);
       allSrcs.add(tile.asset.src);
     });
+
+    expect(GALLERY_MEDIA.length).toBeGreaterThanOrEqual(5);
+    const bakeryFiles = fs.readdirSync(path.join(PUBLIC_DIR, 'assets', 'bakery'));
+    const referencedFiles = new Set(
+      [
+        ...PRODUCT_MEDIA.flatMap((m) => [path.basename(m.src), path.basename(m.srcSmall)]),
+        ...Object.values(EDITORIAL_MEDIA).flatMap((m) => [path.basename(m.src), path.basename(m.srcSmall)]),
+        ...GALLERY_MEDIA.flatMap((g) => [path.basename(g.asset.src), path.basename(g.asset.srcSmall)]),
+      ],
+    );
+    expect(bakeryFiles.sort()).toEqual([...referencedFiles].sort());
   });
 });

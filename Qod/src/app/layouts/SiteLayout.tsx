@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowRight, Leaf, Lock, Menu, X } from 'lucide-react';
+import { ArrowRight, Menu, X } from 'lucide-react';
 import { Logo } from '@/components/shared/Logo';
 import { BotanicalSprig } from '@/components/shared/ProductArt';
 import { useDb } from '@/hooks/useStore';
@@ -18,10 +18,10 @@ import {
 const navItems = [
   { to: '/', label: 'Home', end: true },
   { to: '/products', label: 'Products' },
-  { to: '/about', label: 'About us' },
+  { to: '/about', label: 'About Us' },
   { to: '/gallery', label: 'Gallery' },
-  { to: '/custom-orders', label: 'Custom orders' },
-  { to: '/contact', label: 'Contact' },
+  { to: '/custom-orders', label: 'Custom Orders' },
+  { to: '/contact', label: 'Contact Us' },
 ];
 
 export function SiteLayout() {
@@ -54,32 +54,22 @@ export function SiteLayout() {
 
   return (
     <div className="flex min-h-screen flex-col bg-paper botanical-paper">
-      <div className="bg-forest-deep text-cream/85">
-        <div className="container-page flex items-center justify-between gap-4 py-2 text-[11px] font-medium tracking-wide">
-          <p className="flex items-center gap-2 truncate">
-            <Leaf className="h-3.5 w-3.5 shrink-0 text-forest-soft" />
-            <span className="truncate">{settings.locations.map((loc) => loc.name).join(' · ')}</span>
-          </p>
-          <p className="hidden text-cream/75 sm:block">{settings.tagline} — small-batch artisan patisserie.</p>
-        </div>
-      </div>
-
       <header
         className={cn(
           'sticky top-0 z-40 border-b transition-all duration-300',
           scrolled
             ? 'border-line bg-cream/95 shadow-[0_12px_30px_-22px_rgba(48,76,43,0.34)] backdrop-blur-md'
-            : 'border-line/70 bg-paper/88 backdrop-blur-sm',
+            : 'border-line/75 bg-cream/95 backdrop-blur-sm',
         )}
       >
         <div
           className={cn(
             'container-page flex items-center justify-between gap-6 transition-[padding] duration-300',
-            scrolled ? 'py-2.5' : 'py-3.5',
+            scrolled ? 'py-2.5' : 'py-3',
           )}
         >
-          <Logo />
-          <nav className="hidden items-center gap-1 lg:flex" aria-label="Main">
+          <Logo iconOnly />
+          <nav className="hidden items-center gap-1.5 lg:flex" aria-label="Main">
             {navItems.map((item) => (
               <NavLink
                 key={item.to}
@@ -87,21 +77,21 @@ export function SiteLayout() {
                 end={item.end}
                 className={({ isActive }) =>
                   cn(
-                    'relative rounded-lg px-3.5 py-2 text-[13px] font-semibold tracking-wide transition-colors',
-                    isActive ? 'text-forest-deep' : 'text-ink-soft/80 hover:text-forest',
+                    'relative rounded-full px-4 py-1.5 text-[13px] font-semibold tracking-wide transition-colors',
+                    isActive ? 'text-cream' : 'text-ink-soft/85 hover:text-forest-deep',
                   )
                 }
               >
                 {({ isActive }) => (
                   <>
-                    <span>{item.label}</span>
                     {isActive && (
                       <motion.span
-                        layoutId="site-nav-indicator"
+                        layoutId="site-nav-pill"
                         transition={SPRING_SNAPPY}
-                        className="absolute inset-x-3.5 bottom-1 h-[1.5px] bg-clay"
+                        className="absolute inset-0 rounded-full bg-forest shadow-xs"
                       />
                     )}
+                    <span className="relative z-10">{item.label}</span>
                   </>
                 )}
               </NavLink>
@@ -109,24 +99,15 @@ export function SiteLayout() {
           </nav>
 
           <div className="hidden items-center gap-3 lg:flex">
-            <Link
-              to="/admin/login"
-              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-semibold text-muted transition-colors hover:text-forest"
-            >
-              <Lock className="h-3.5 w-3.5" />
-              Business login
-            </Link>
-            {!isCustomPage && (
-              <motion.div {...ctaTapProps}>
-                <Link
-                  to="/custom-orders"
-                  className="inline-flex items-center gap-2 rounded-xl bg-forest px-4.5 py-2.5 text-xs font-semibold text-cream shadow-sm transition-colors hover:bg-forest-deep"
-                >
-                  Order Custom Cake
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </Link>
-              </motion.div>
-            )}
+            <motion.div {...ctaTapProps}>
+              <Link
+                to="/admin/login"
+                className="inline-flex items-center gap-2 rounded-full border border-line bg-cream px-4 py-2 text-xs font-semibold text-forest-deep transition-colors hover:border-forest/40 hover:bg-forest-wash"
+              >
+                Staff Portal
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </motion.div>
           </div>
 
           <button
@@ -172,17 +153,17 @@ export function SiteLayout() {
                   <Link
                     to="/admin/login"
                     onClick={() => setOpen(false)}
-                    className="inline-flex items-center gap-2 py-2 text-sm font-semibold text-muted hover:text-forest"
+                    className="inline-flex items-center gap-2 rounded-full border border-line bg-cream px-4 py-2 text-xs font-semibold text-forest-deep hover:border-forest/40 hover:bg-forest-wash"
                   >
-                    <Lock className="h-4 w-4" /> Business login
+                    Staff Portal <ArrowRight className="h-3.5 w-3.5" />
                   </Link>
                   {!isCustomPage && (
                     <Link
                       to="/custom-orders"
                       onClick={() => setOpen(false)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-forest px-4 py-2 text-xs font-semibold text-cream"
+                      className="inline-flex items-center gap-1.5 rounded-full bg-forest px-4 py-2 text-xs font-semibold text-cream"
                     >
-                      Order Custom Cake <ArrowRight className="h-3.5 w-3.5" />
+                      Request a Custom Cake <ArrowRight className="h-3.5 w-3.5" />
                     </Link>
                   )}
                 </motion.div>
@@ -271,7 +252,7 @@ export function SiteLayout() {
               </li>
               <li>
                 <Link to="/admin/login" className="inline-flex items-center gap-1.5 transition-colors hover:text-cream">
-                  <Lock className="h-3 w-3" /> Business login
+                  Staff Portal <ArrowRight className="h-3 w-3" />
                 </Link>
               </li>
             </ul>

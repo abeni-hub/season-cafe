@@ -24,6 +24,8 @@ import { ctaTapProps, hoverLiftProps } from '@/lib/motion';
 
 const DEFAULT_EYEBROW = 'Botanical patisserie';
 const DEFAULT_HERO_TITLE = 'Baked with the seasons';
+const DEFAULT_HERO_LEAD =
+  'Custards, mille-feuille and tarts made fresh at our home bakery — served at the counter and finished by hand.';
 
 const CLIENT_NOTES = [
   {
@@ -115,13 +117,18 @@ export function HomePage() {
 
   const heroEyebrow =
     !siteContent.heroEyebrow || siteContent.heroEyebrow === DEFAULT_EYEBROW
-      ? 'ARTISAN PATISSERIE'
+      ? 'BAKED FRESH, EVERY SEASON'
       : siteContent.heroEyebrow;
 
   const heroTitle =
     !siteContent.heroTitle || siteContent.heroTitle === DEFAULT_HERO_TITLE
-      ? 'A little sweetness, made with the seasons.'
+      ? 'Custard cakes worth gathering around.'
       : siteContent.heroTitle;
+
+  const heroLead =
+    !siteContent.heroLead || siteContent.heroLead === DEFAULT_HERO_LEAD
+      ? 'Seven classics perfected daily — and bespoke celebration cakes, corporate dessert tables and institutional supply, crafted with the same hand.'
+      : siteContent.heroLead;
 
   useGsapScope(
     rootRef,
@@ -132,21 +139,20 @@ export function HomePage() {
         defaults: { ease: 'power3.out', clearProps: 'transform,opacity' },
       });
       heroTl
-        .from('[data-hero-reveal]', {
-          y: 22,
-          opacity: 0,
-          duration: 0.7,
-          stagger: 0.08,
+        .from('[data-hero-media]', {
+          scale: 1.03,
+          opacity: 0.85,
+          duration: 0.9,
         })
         .from(
-          '[data-hero-media]',
+          '[data-hero-reveal]',
           {
-            y: 16,
-            scale: 0.98,
+            y: 22,
             opacity: 0,
-            duration: 0.8,
+            duration: 0.72,
+            stagger: 0.08,
           },
-          '-=0.45',
+          '-=0.65',
         );
 
       gsap.from('[data-pillar]', {
@@ -252,88 +258,73 @@ export function HomePage() {
 
   return (
     <div ref={rootRef}>
-      {/* 2. Hero Section */}
-      <section data-hero-section className="relative overflow-hidden">
-        <BotanicalSprig className="pointer-events-none absolute -left-16 top-20 hidden h-72 w-52 opacity-25 lg:block" />
-        <div className="container-page grid items-center gap-10 py-12 lg:grid-cols-[0.95fr_1.05fr] lg:gap-14 lg:py-20">
-          <div>
-            <p data-hero-reveal className="eyebrow">
+      {/* 2. Full-Bleed Hero Section */}
+      <section
+        data-hero-section
+        className="relative isolate flex min-h-[78vh] items-center overflow-hidden bg-forest-deep text-cream sm:min-h-[84vh] lg:min-h-[88vh]"
+      >
+        <div data-hero-media className="pointer-events-none absolute inset-0 -z-10">
+          <BakeryImage
+            src={EDITORIAL_MEDIA.hero.src}
+            srcSmall={EDITORIAL_MEDIA.hero.srcSmall}
+            width={EDITORIAL_MEDIA.hero.width}
+            height={EDITORIAL_MEDIA.hero.height}
+            alt={EDITORIAL_MEDIA.hero.alt}
+            sizes="100vw"
+            priority
+            className="h-full w-full"
+            imgClassName="h-full w-full object-cover object-center"
+          />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#1f2f26]/92 via-[#2b3f36]/68 to-[#3a5248]/28" />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#19261e]/68 via-transparent to-[#1d2b24]/30" />
+        </div>
+
+        <div className="container-page relative z-10 py-20 sm:py-24 lg:py-32">
+          <div className="max-w-2xl">
+            <p
+              data-hero-reveal
+              className="text-[11px] font-semibold uppercase tracking-[0.22em] text-clay-soft"
+            >
               {heroEyebrow}
             </p>
             <h1
               data-hero-reveal
-              className="mt-4 max-w-xl text-balance font-display text-4xl leading-[1.06] tracking-tight text-forest-deep sm:text-5xl lg:text-[3.55rem]"
+              className="mt-4 max-w-[16ch] text-balance font-display text-4xl font-semibold leading-[1.03] tracking-tight text-cream sm:text-6xl lg:text-[4.15rem]"
             >
               {heroTitle}
             </h1>
-            <p data-hero-reveal className="mt-5 max-w-lg text-base leading-relaxed text-ink-soft/90">
-              {siteContent.heroLead}
+            <p
+              data-hero-reveal
+              className="mt-6 max-w-lg text-base leading-relaxed text-cream/85 sm:text-[17px]"
+            >
+              {heroLead}
             </p>
-            <div data-hero-reveal className="mt-8 flex flex-wrap items-center gap-3.5">
+            <div data-hero-reveal className="mt-9 flex flex-wrap items-center gap-4">
               <motion.div {...ctaTapProps}>
                 <Link
                   to="/products"
-                  className="inline-flex items-center gap-2 rounded-xl bg-forest px-6 py-3.5 text-sm font-semibold text-cream shadow-sm transition-colors hover:bg-forest-deep"
+                  className="inline-flex items-center gap-2 rounded-full bg-clay-warm px-7 py-3.5 text-sm font-semibold text-cream shadow-soft transition-colors hover:bg-clay-deep"
                 >
-                  Explore Our Collection
+                  See Our Products
                   <ArrowRight className="h-4 w-4" />
                 </Link>
               </motion.div>
               <motion.div {...ctaTapProps}>
                 <Link
                   to="/custom-orders"
-                  className="inline-flex items-center gap-2 rounded-xl border border-forest/30 bg-cream/80 px-6 py-3.5 text-sm font-semibold text-forest transition-colors hover:bg-forest-wash"
+                  className="inline-flex items-center gap-2 rounded-full border border-cream/30 bg-white/10 px-7 py-3.5 text-sm font-semibold text-cream backdrop-blur-sm transition-colors hover:bg-white/20"
                 >
-                  Order a Custom Cake
+                  Request a Custom Cake
                 </Link>
               </motion.div>
             </div>
-            <dl
-              data-hero-reveal
-              className="mt-10 grid max-w-lg grid-cols-3 gap-4 border-t border-line pt-6 text-sm sm:gap-6"
-            >
-              <div>
-                <dt className="text-[10px] font-bold uppercase tracking-[0.16em] text-muted">
-                  Daily menu
-                </dt>
-                <dd className="mt-1 font-display text-base text-forest-deep sm:text-lg">
-                  Seven bakes
-                </dd>
-              </div>
-              <div>
-                <dt className="text-[10px] font-bold uppercase tracking-[0.16em] text-muted">
-                  Service
-                </dt>
-                <dd className="mt-1 font-display text-base text-forest-deep sm:text-lg">
-                  Bakery · Café
-                </dd>
-              </div>
-              <div>
-                <dt className="text-[10px] font-bold uppercase tracking-[0.16em] text-muted">
-                  Celebrations
-                </dt>
-                <dd className="mt-1 font-display text-base text-forest-deep sm:text-lg">
-                  Custom quoted
-                </dd>
-              </div>
-            </dl>
-          </div>
-
-          <div data-hero-media className="mx-auto w-full max-w-2xl">
-            <div className="overflow-hidden rounded-[1.75rem] border border-line bg-cream shadow-lift">
-              <BakeryImage
-                src={EDITORIAL_MEDIA.hero.src}
-                srcSmall={EDITORIAL_MEDIA.hero.srcSmall}
-                width={EDITORIAL_MEDIA.hero.width}
-                height={EDITORIAL_MEDIA.hero.height}
-                alt={EDITORIAL_MEDIA.hero.alt}
-                sizes="(max-width: 1024px) 100vw, 52vw"
-                priority
-                className="aspect-[16/11] w-full"
-              />
-            </div>
           </div>
         </div>
+
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute bottom-5 left-1/2 h-9 w-px -translate-x-1/2 bg-gradient-to-b from-cream/55 to-transparent"
+        />
       </section>
 
       {/* 3. Bakery Highlights */}
@@ -562,7 +553,7 @@ export function HomePage() {
                 height={EDITORIAL_MEDIA.customCelebration.height}
                 alt={EDITORIAL_MEDIA.customCelebration.alt}
                 sizes="(max-width: 1024px) 60vw, 28vw"
-                className="aspect-[3/4] w-full"
+                className="aspect-[4/3] w-full"
               />
               <p className="border-t border-cream/10 bg-forest-deep/85 px-4 py-2.5 text-[11px] font-medium text-cream/85">
                 Bespoke celebration tiers
