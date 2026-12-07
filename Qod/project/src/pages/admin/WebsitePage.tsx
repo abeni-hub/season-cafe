@@ -1,0 +1,11 @@
+import { useState } from 'react';
+import { Globe2, Save } from 'lucide-react';
+import { Button, Card, Input, Textarea, useToast } from '@/components/ui';
+import { useI18n } from '@/admin/i18n';
+import { useAdminStore } from '@/admin/store';
+import { AdminHeader } from '@/pages/admin/shared';
+
+export function WebsitePage() {
+  const { t } = useI18n(); const toast = useToast(); const { websiteSettings, inquiries, updateWebsiteSettings, markInquiryHandled } = useAdminStore(); const [businessName, setBusinessName] = useState('SEASON CAKE'); const [tagline, setTagline] = useState(websiteSettings.heroSubtitle); const [currency, setCurrency] = useState('ETB');
+  return <div><AdminHeader titleKey="website.title" subtitleKey="website.subtitle" /><div className="grid lg:grid-cols-2 gap-6"><Card className="p-5"><div className="flex items-center gap-3"><Globe2 className="w-5 h-5 text-green-700" /><h2 className="font-display text-lg font-semibold">Business settings</h2></div><div className="mt-5 space-y-4"><Input label="Business name" value={businessName} onChange={(event) => setBusinessName(event.target.value)} /><Input label="Tagline" value={tagline} onChange={(event) => setTagline(event.target.value)} /><Input label="Currency" value={currency} onChange={(event) => setCurrency(event.target.value)} /><Button onClick={() => { updateWebsiteSettings({ heroSubtitle: tagline }); toast.push(t('action.save'), 'success'); }} icon={<Save className="w-4 h-4" />}>{t('action.save')}</Button></div></Card><Card className="p-5"><h2 className="font-display text-lg font-semibold">Contact enquiries ({inquiries.filter((i) => !i.handled).length})</h2><p className="mt-1 text-sm text-charcoal-muted">Website enquiries are reviewed here without changing the public storefront presentation.</p><div className="mt-4 space-y-2">{inquiries.slice(0, 5).map((inq) => <div key={inq.id} className="rounded-xl bg-beige-100 p-3 flex items-start justify-between gap-2"><div><p className="text-sm font-medium">{inq.name} · {inq.type}</p><p className="text-xs text-charcoal-muted mt-0.5">{inq.message}</p></div><Button size="sm" variant="outline" onClick={() => markInquiryHandled(inq.id, !inq.handled)}>{inq.handled ? 'Reopen' : 'Mark Handled'}</Button></div>)}</div><Textarea className="mt-4" label="Internal note" placeholder="Add a follow-up note" /></Card></div></div>;
+}

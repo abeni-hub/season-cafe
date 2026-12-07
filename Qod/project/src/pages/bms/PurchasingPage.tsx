@@ -1,0 +1,383 @@
+import { useState } from 'react';
+import { CheckCircle2, CreditCard, PackageCheck, Plus, Trash2, Truck } from 'lucide-react';
+import { PageHeader, DemoBanner, dateLabel } from '@/components/bms/shared';
+import { Badge, Button, Card, CardHeader, Input, Modal, Select, Tabs, useToast } from '@/components/ui';
+import { paymentMethods, useAdminStore } from '@/admin/store';
+import { useI18n } from '@/admin/i18n';
+import type { AdminPaymentMethod } from '@/types';
+
+export function PurchasingPage() {
+  const {
+    suppliers,
+    purchaseOrders,
+    inventory,
+    createSupplier,
+    createPurchaseOrder,
+    receivePurchaseOrder,
+    payPurchaseOrder,
+  } = useAdminStore();
+  const { t, formatEtb } = useI18n();
+  const toast = useToast();
+
+  const [tab, setTab] = useState('pos');
+  const [poOpen, setPoOpen] = useState(false);
+  const [supOpen, setSupOpen] = useState(false);
+  const [payOpenId, setPayOpenId] = useState<string | null>(null);
+  const [payMethod, setPayMethod] = useState<AdminPaymentMethod>('transfer');
+
+  const rawItems = inventory.filter((i) => i.category !== 'finished');
+  const [supplierId, setSupplierId] = useState(suppliers[0]?.id ?? '');
+  const [poLines, setPoLines] = useState<{ itemId: string; qty: string; unitCost: string }[]>([
+    {
+      itemId: rawItems[0]?.id ?? 'inv-flour',
+      qty: '25',
+      unitCost: String(Math.round((rawItems[0]?.unitCostCents ?? 180_000) / 100)),
+    },
+  ]);
+
+  const [supName, setSupName] = useState('');
+  const [supContact, setSupContact] = useState('');
+  const [supPhone, setSupPhone] = useState('');
+  const [supItems, setSupItems] = useState('');
+
+  const totalPayable = suppliers.reduce((sum, s) => sum + s.balanceDue, 0);
+
+  const handleCreatePo = () => {
+    const valid = poLines
+      .map((row) => {
+        const item = rawItems.find((i) => i.id === row.itemId);
+        const qty = Number(row.qty);
+        const unitCost = Number(row.unitCost);
+        if (!item || qty <= 0 || unitCost <= 0) return null;
+        return { itemId: item.id, itemName: item.name, quantity: qty, unitCost };
+      })
+      .filter((x): x is { itemId: string; itemName: string; quantity: number; unitCost: number } => Boolean(x));
+
+    if (!valid.length || !supplierId) {
+      toast.push('Select a supplier and at least one valid line item.', 'error');
+      return;
+    }
+
+    const po = createPurchaseOrder({ supplierId, lines: valid });
+    setPoOpen(false);
+    toast.push(`${po?.reference ?? 'PO'} created`, 'success');
+  };
+
+  const handleCreateSupplier = () => {
+    if (!supName.trim()) {
+      toast.push('Supplier name is required.', 'error');
+      return;
+    }
+    createSupplier({
+      name: supName.trim(),
+      contactPerson: supContact.trim() || undefined,
+      phone: supPhone.trim() || undefined,
+      itemsSupplied: supItems.trim() || 'Bakery supplies',
+      balanceDue: 0,
+    });
+    setSupOpen(false);
+    setSupName('');
+    setSupContact('');
+    setSupPhone('');
+    setSupItems('');
+    toast.push('Supplier added', 'success');
+  };
+
+  const handleReceive = (poId: string) => {
+    const res = receivePurchaseOrder(poId);
+    if (!res.ok) {
+      toast.push(res.error, 'error');
+      return;
+    }
+    toast.push('Delivery received into Home Bakery FIFO lots', 'success');
+  };
+
+  const handlePay = () => {
+    if (!payOpenId) return;
+    const res = payPurchaseOrder(payOpenId, payMethod);
+    if (!res.ok) {
+      toast.push(res.error, 'error');
+      return;
+    }
+    setPayOpenId(null);
+    toast.push('Supplier payment recorded and PO marked paid', 'success');
+  };
+
+  return (
+    <div>
+      <PageHeader
+        title={t('purchasing.title')}
+        subtitle={t('purchasing.subtitle')}
+        actions={
+          <div className="flex gap-2">
+            <Button variant="outline" icon={<Plus className="w-4 h-4" />} onClick={() => setSupOpen(true)}>
+              Add Supplier
+            </Button>
+            <Button icon={<Truck className="w-4 h-4" />} onClick={() => setPoOpen(true)}>
+              New Purchase Order
+            </Button>
+          </div>
+        }
+      />
+      <DemoBanner />
+
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+        <Tabs
+          tabs={[
+            { id: 'pos', label: `Purchase Orders (${purchaseOrders.length})` },
+            { id: 'suppliers', label: `Suppliers (${suppliers.length})` },
+          ]}
+          active={tab}
+          onChange={setTab}
+        />
+        <Card className="px-4 py-2.5 flex items-center gap-3">
+          <span className="text-xs uppercase tracking-wider text-charcoal-muted">Accounts Payable</span>
+          <span className="font-display text-lg font-semibold text-terra-600">{formatEtb(totalPayable)}</span>
+        </Card>
+      </div>
+
+      {tab === 'pos' ? (
+        <Card className="overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm min-w-[780px]">
+              <thead>
+                <tr className="border-b border-beige-200 bg-beige-100/60 text-left">
+                  {['REFERENCE', 'SUPPLIER', 'ITEMS', 'DATE', 'TOTAL', 'STATUS', ''].map((h) => (
+                    <th key={h} className="px-5 py-3 text-[11px] font-semibold uppercase tracking-wider text-charcoal-muted">
+                      {h}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-beige-200">
+                {purchaseOrders.map((po) => (
+                  <tr key={po.id} className="hover:bg-cream-100/50">
+                    <td className="px-5 py-3.5 font-mono font-semibold text-green-800">{po.reference}</td>
+                    <td className="px-5 py-3.5 font-medium text-charcoal">{po.supplierName}</td>
+                    <td className="px-5 py-3.5 text-xs text-charcoal-muted">
+                      {po.lines.map((l) => `${l.quantity}× ${l.itemName}`).join(', ')}
+                    </td>
+                    <td className="px-5 py-3.5 text-xs text-charcoal-muted">{dateLabel(po.createdAt)}</td>
+                    <td className="px-5 py-3.5 font-semibold">{formatEtb(po.total)}</td>
+                    <td className="px-5 py-3.5">
+                      <Badge
+                        tone={
+                          po.status === 'paid'
+                            ? 'success'
+                            : po.status === 'received'
+                              ? 'brand'
+                              : po.status === 'sent'
+                                ? 'warning'
+                                : 'neutral'
+                        }
+                        dot
+                      >
+                        {t(`status.${po.status}`)}
+                      </Badge>
+                    </td>
+                    <td className="px-5 py-3.5 text-right">
+                      <div className="flex justify-end gap-2">
+                        {(po.status === 'draft' || po.status === 'sent') && (
+                          <Button
+                            size="sm"
+                            icon={<PackageCheck className="w-3.5 h-3.5" />}
+                            onClick={() => handleReceive(po.id)}
+                          >
+                            {t('action.receive')} (FIFO)
+                          </Button>
+                        )}
+                        {po.status === 'received' && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            icon={<CreditCard className="w-3.5 h-3.5" />}
+                            onClick={() => setPayOpenId(po.id)}
+                          >
+                            Settle Payment
+                          </Button>
+                        )}
+                        {po.status === 'paid' && (
+                          <span className="inline-flex items-center gap-1 text-xs text-green-700 font-medium">
+                            <CheckCircle2 className="w-3.5 h-3.5" /> Settled
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      ) : (
+        <Card className="overflow-hidden">
+          <CardHeader title="Supplier Directory" />
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm min-w-[680px]">
+              <thead>
+                <tr className="border-b border-beige-200 bg-beige-100/60 text-left">
+                  {['SUPPLIER', 'CONTACT', 'SUPPLIES', 'BALANCE DUE'].map((h) => (
+                    <th key={h} className="px-5 py-3 text-[11px] font-semibold uppercase tracking-wider text-charcoal-muted">
+                      {h}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-beige-200">
+                {suppliers.map((s) => (
+                  <tr key={s.id}>
+                    <td className="px-5 py-3.5 font-semibold text-charcoal">{s.name}</td>
+                    <td className="px-5 py-3.5 text-xs text-charcoal-muted">
+                      {[s.contactPerson, s.phone].filter(Boolean).join(' · ') || '—'}
+                    </td>
+                    <td className="px-5 py-3.5 text-charcoal-soft">{s.itemsSupplied}</td>
+                    <td className="px-5 py-3.5 font-semibold">
+                      {s.balanceDue > 0 ? (
+                        <span className="text-terra-600">{formatEtb(s.balanceDue)}</span>
+                      ) : (
+                        <Badge tone="success">Settled</Badge>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+
+      {/* New PO Modal */}
+      <Modal
+        open={poOpen}
+        onClose={() => setPoOpen(false)}
+        title="New Purchase Order"
+        subtitle="Receiving stock creates a FIFO lot (BAT-...) at Home Bakery."
+        size="lg"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setPoOpen(false)}>{t('action.cancel')}</Button>
+            <Button onClick={handleCreatePo}>{t('action.create')}</Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <Select label="Supplier" value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
+            {suppliers.map((s) => (
+              <option key={s.id} value={s.id}>{s.name}</option>
+            ))}
+          </Select>
+
+          <div className="space-y-2.5">
+            {poLines.map((row, idx) => (
+              <div key={idx} className="grid grid-cols-[1fr_90px_110px_36px] gap-2 items-end">
+                <Select
+                  label={idx === 0 ? 'Item' : undefined}
+                  value={row.itemId}
+                  onChange={(e) => {
+                    const chosen = rawItems.find((r) => r.id === e.target.value);
+                    setPoLines((prev) =>
+                      prev.map((l, i) =>
+                        i === idx
+                          ? {
+                              ...l,
+                              itemId: e.target.value,
+                              unitCost: chosen ? String(Math.round(chosen.unitCostCents / 100)) : l.unitCost,
+                            }
+                          : l
+                      )
+                    );
+                  }}
+                >
+                  {rawItems.map((inv) => (
+                    <option key={inv.id} value={inv.id}>{inv.name} ({inv.unit})</option>
+                  ))}
+                </Select>
+                <Input
+                  label={idx === 0 ? 'Qty' : undefined}
+                  type="number"
+                  min="1"
+                  value={row.qty}
+                  onChange={(e) =>
+                    setPoLines((prev) => prev.map((l, i) => (i === idx ? { ...l, qty: e.target.value } : l)))
+                  }
+                />
+                <Input
+                  label={idx === 0 ? `Unit (${t('currency.code')})` : undefined}
+                  type="number"
+                  min="1"
+                  value={row.unitCost}
+                  onChange={(e) =>
+                    setPoLines((prev) => prev.map((l, i) => (i === idx ? { ...l, unitCost: e.target.value } : l)))
+                  }
+                />
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={poLines.length <= 1}
+                  onClick={() => setPoLines((prev) => prev.filter((_, i) => i !== idx))}
+                >
+                  <Trash2 className="w-4 h-4 text-charcoal-muted" />
+                </Button>
+              </div>
+            ))}
+            <Button
+              size="sm"
+              variant="outline"
+              icon={<Plus className="w-4 h-4" />}
+              onClick={() => {
+                const first = rawItems[0];
+                if (first) {
+                  setPoLines((prev) => [
+                    ...prev,
+                    { itemId: first.id, qty: '10', unitCost: String(Math.round(first.unitCostCents / 100)) },
+                  ]);
+                }
+              }}
+            >
+              Add Item
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Add Supplier Modal */}
+      <Modal
+        open={supOpen}
+        onClose={() => setSupOpen(false)}
+        title="Add Supplier"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setSupOpen(false)}>{t('action.cancel')}</Button>
+            <Button onClick={handleCreateSupplier}>{t('action.save')}</Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <Input label="Company Name" value={supName} onChange={(e) => setSupName(e.target.value)} />
+          <Input label="Contact Person" value={supContact} onChange={(e) => setSupContact(e.target.value)} />
+          <Input label="Phone" value={supPhone} onChange={(e) => setSupPhone(e.target.value)} />
+          <Input label="Items Supplied" value={supItems} onChange={(e) => setSupItems(e.target.value)} />
+        </div>
+      </Modal>
+
+      {/* Settle Supplier Payment */}
+      <Modal
+        open={Boolean(payOpenId)}
+        onClose={() => setPayOpenId(null)}
+        title="Settle Supplier Invoice"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setPayOpenId(null)}>{t('action.cancel')}</Button>
+            <Button onClick={handlePay}>{t('action.confirm')}</Button>
+          </>
+        }
+      >
+        <Select label={t('pos.paymentMethod')} value={payMethod} onChange={(e) => setPayMethod(e.target.value as AdminPaymentMethod)}>
+          {paymentMethods.map((m) => (
+            <option key={m} value={m}>{t(`payment.${m}`)}</option>
+          ))}
+        </Select>
+      </Modal>
+    </div>
+  );
+}

@@ -1,0 +1,19 @@
+import { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { ClipboardList, Search } from 'lucide-react';
+import { Badge, Card, Input, Select } from '@/components/ui';
+import { useAdminAuth } from '@/admin/auth';
+import { useAdminStore } from '@/admin/store';
+import { useI18n } from '@/admin/i18n';
+import { AdminHeader, StatusPill } from '@/pages/admin/shared';
+import type { AdminOrderKind, AdminOrderStatus } from '@/types';
+
+const kindKeys: AdminOrderKind[] = ['regular', 'custom', 'bulk', 'organizational'];
+const statusKeys: AdminOrderStatus[] = ['inquiry', 'quoted', 'confirmed', 'in_production', 'ready', 'fulfilled', 'cancelled'];
+const nextStatus: Partial<Record<AdminOrderStatus, AdminOrderStatus>> = { inquiry: 'quoted', quoted: 'confirmed', confirmed: 'in_production', in_production: 'ready', ready: 'fulfilled' };
+
+export function AdminOrdersPage() {
+  const { t, formatMoney } = useI18n(); const { orders, advanceOrder } = useAdminStore(); const { hasPermission } = useAdminAuth(); const [query, setQuery] = useState(''); const [kind, setKind] = useState<'all' | AdminOrderKind>('all'); const [status, setStatus] = useState<'all' | AdminOrderStatus>('all');
+  const filtered = useMemo(() => orders.filter((order) => (kind === 'all' || order.kind === kind) && (status === 'all' || order.status === status) && (!query || `${order.reference} ${order.customerName}`.toLowerCase().includes(query.toLowerCase()))), [kind, orders, query, status]);
+  return <div><AdminHeader titleKey="orders.title" subtitleKey="orders.subtitle" /><div className="flex flex-wrap gap-3 mb-5"><div className="relative flex-1 min-w-[220px]"><Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-charcoal-muted" /><Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t('action.search')} className="pl-9" /></div><Select value={kind} onChange={(event) => setKind(event.target.value as typeof kind)} className="w-48"><option value="all">All types</option>{kindKeys.map((key) => <option key={key} value={key}>{t(`order.${key}`)}</option>)}</Select><Select value={status} onChange={(event) => setStatus(event.target.value as typeof status)} className="w-48"><option value="all">All statuses</option>{statusKeys.map((key) => <option key={key} value={key}>{t(`status.${key}`)}</option>)}</Select></div><Card className="overflow-hidden"><div className="overflow-x-auto"><table className="w-full text-sm min-w-[900px]"><thead><tr className="border-b border-beige-200 bg-beige-100/60 text-left">{['Reference', 'Customer', 'Type', 'Value', 'Kitchen', 'Status', ''].map((head) => <th key={head} className="px-5 py-3 text-xs font-semibold uppercase tracking-wider text-charcoal-muted">{head}</th>)}</tr></thead><tbody className="divide-y divide-beige-200">{filtered.map((order) => <tr key={order.id} className="hover:bg-cream-100/60"><td className="px-5 py-3.5 font-medium"><Link to={`/admin/orders/${order.id}`} className="text-green-700 hover:underline">{order.reference}</Link></td><td className="px-5 py-3.5">{order.customerName}</td><td className="px-5 py-3.5"><Badge tone="neutral">{t(`order.${order.kind}`)}</Badge></td><td className="px-5 py-3.5 font-medium">{formatMoney(order.totalCents)}</td><td className="px-5 py-3.5">{order.kitchenStatus ? <StatusPill status={order.kitchenStatus} kitchen /> : '—'}</td><td className="px-5 py-3.5"><StatusPill status={order.status} /></td><td className="px-5 py-3.5 text-right">{hasPermission('orders.manage') && nextStatus[order.status] && <button type="button" onClick={() => advanceOrder(order.id, nextStatus[order.status]!)} className="text-xs text-green-700 hover:underline">{t('orders.advance')}</button>}</td></tr>)}{!filtered.length && <tr><td colSpan={7} className="px-5 py-12 text-center text-charcoal-muted"><ClipboardList className="w-7 h-7 mx-auto mb-2" />{t('orders.noResults')}</td></tr>}</tbody></table></div></Card></div>;
+}

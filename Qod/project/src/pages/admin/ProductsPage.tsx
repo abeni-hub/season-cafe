@@ -1,0 +1,13 @@
+import { useState } from 'react';
+import { Edit3, Package } from 'lucide-react';
+import { Button, Card, Input, Modal, useToast } from '@/components/ui';
+import { useAdminAuth } from '@/admin/auth';
+import { useAdminStore } from '@/admin/store';
+import { useI18n } from '@/admin/i18n';
+import { AdminHeader } from '@/pages/admin/shared';
+import type { Product } from '@/types';
+
+export function AdminProductsPage() {
+  const { t, formatMoney, productName } = useI18n(); const { products, updateProduct } = useAdminStore(); const { hasPermission } = useAdminAuth(); const toast = useToast(); const [selected, setSelected] = useState<Product | null>(null); const [price, setPrice] = useState('');
+  return <div><AdminHeader titleKey="nav.products" subtitleKey="website.subtitle" /><div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">{products.map((product) => <Card key={product.id} className="overflow-hidden"><div className="h-44 bg-beige-100"><img src={product.imageUrl} alt={productName(product)} className="w-full h-full object-cover" loading="lazy" /></div><div className="p-5"><div className="flex items-start gap-3"><div className="flex-1"><h2 className="font-display text-lg font-semibold">{productName(product)}</h2><p className="text-xs text-charcoal-muted mt-1">{product.nameAm}</p></div><Package className="w-5 h-5 text-charcoal-muted" /></div><p className="mt-4 font-semibold text-green-700">{formatMoney(product.price * 100)}</p>{hasPermission('catalogue.manage') && <Button size="sm" variant="outline" className="mt-4" onClick={() => { setSelected(product); setPrice(String(product.price)); }} icon={<Edit3 className="w-3.5 h-3.5" />}>{t('action.update')}</Button>}</div></Card>)}</div><Modal open={selected !== null} onClose={() => setSelected(null)} title={selected ? productName(selected) : ''} subtitle="Catalogue editing is scoped to owner accounts." size="sm" footer={<><Button variant="ghost" onClick={() => setSelected(null)}>{t('action.cancel')}</Button><Button onClick={() => { if (selected && Number(price) > 0) { updateProduct(selected.id, { price: Number(price) }); } setSelected(null); toast.push(t('action.save'), 'success'); }}>{t('action.save')}</Button></>}><Input label="Price (ETB)" type="number" value={price} onChange={(event) => setPrice(event.target.value)} /></Modal></div>;
+}
