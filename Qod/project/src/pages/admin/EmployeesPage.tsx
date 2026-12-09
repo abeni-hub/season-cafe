@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Edit3, KeyRound, Plus, Trash2, UserCog } from 'lucide-react';
+import { Edit3, KeyRound, Plus, Trash2 } from 'lucide-react';
 import { Badge, Button, Card, Input, Modal, Select, useToast } from '@/components/ui';
 import { allAdminPermissions, useAdminAuth } from '@/admin/auth';
 import { useI18n } from '@/admin/i18n';

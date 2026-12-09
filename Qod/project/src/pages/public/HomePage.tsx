@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { ArrowRight, Star, Quote, Phone, Sparkles, Wheat, HeartHandshake } from 'lucide-react';
+import { ArrowRight, Quote, Phone, Sparkles, Wheat, HeartHandshake } from 'lucide-react';
 import { motion, useReducedMotion } from 'framer-motion';
 import { ProductArt } from '@/components/shared/ProductArt';
 import { Reveal, StaggerGroup, StaggerItem, Parallax } from '@/components/shared/Motion';

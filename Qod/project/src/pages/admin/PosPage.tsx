@@ -12,7 +12,7 @@ const paymentMethods: AdminPaymentMethod[] = ['cash', 'telebirr', 'cbe_birr', 'c
 
 export function AdminPosPage() {
   const { t, formatMoney, productName } = useI18n();
-  const { products, orders, createSale, availableProductStock, confirmShopReceipt, advanceKitchen } = useAdminStore();
+  const { products, orders, createSale, availableProductStock, advanceKitchen } = useAdminStore();
   const toast = useToast();
   const [tab, setTab] = useState('sale'); const [location, setLocation] = useState<InventoryLocation>('cafe'); const [mode, setMode] = useState<'shelf' | 'kitchen'>('shelf'); const [split, setSplit] = useState<'rest' | 'all'>('rest'); const [cart, setCart] = useState<CartLine[]>([]); const [customer, setCustomer] = useState('Walk-in customer'); const [payment, setPayment] = useState<AdminPaymentMethod>('cash'); const [cashTendered, setCashTendered] = useState(''); const [scheduled, setScheduled] = useState(false); const [deliveryDate, setDeliveryDate] = useState(''); const [paidOnOrder, setPaidOnOrder] = useState(true);
   const sendToKitchen = mode === 'kitchen'; const scheduledForEvent = scheduled; const allowPreorderOrSelfCook = scheduledForEvent || sendToKitchen;

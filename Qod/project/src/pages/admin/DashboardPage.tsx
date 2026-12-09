@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, ArrowRight, BellRing, Boxes, ClipboardList, Coins, PackageCheck, Wallet } from 'lucide-react';
+import { AlertTriangle, ArrowRight, BellRing, Boxes, ClipboardList, Coins, PackageCheck } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Button, Card, Badge, useToast } from '@/components/ui';
+import { Button, Badge, useToast } from '@/components/ui';
 import { useAdminAuth } from '@/admin/auth';
 import { useAdminStore, orderRemainingMinutes, orderUrgency } from '@/admin/store';
 import { useI18n } from '@/admin/i18n';
@@ -9,8 +9,8 @@ import { AdminHeader, AdminStat, Panel, StatusPill, UrgencyPill } from '@/pages/
 
 export function AdminDashboardPage() {
   const { t, formatMoney } = useI18n();
-  const { currentUser, hasPermission } = useAdminAuth();
-  const { orders, inventory, requests, handovers, activities } = useAdminStore();
+  const { hasPermission } = useAdminAuth();
+  const { orders, inventory, handovers, activities } = useAdminStore();
   const toast = useToast(); const navigate = useNavigate();
   const [, setTick] = useState(0);
   useEffect(() => { const timer = window.setInterval(() => setTick((value) => value + 1), 1000); return () => window.clearInterval(timer); }, []);

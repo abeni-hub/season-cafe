@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { NavLink, Outlet, Link, useNavigate, useLocation } from 'react-router-dom';
-import { Bell, BellRing, Boxes, ClipboardList, ExternalLink, Globe2, LayoutDashboard, Menu, Package, PanelLeftClose, ShoppingCart, Store, Users, X, ChefHat, BarChart3 } from 'lucide-react';
+import { Bell, BellRing, Boxes, ClipboardList, ExternalLink, Globe2, LayoutDashboard, Menu, Package, ShoppingCart, Store, Users, X, ChefHat, BarChart3 } from 'lucide-react';
 import { BrandLogo } from '@/components/shared/BrandLogo';
-import { Badge, useToast } from '@/components/ui';
+import { useToast } from '@/components/ui';
 import { useAdminAuth } from '@/admin/auth';
 import { useI18n } from '@/admin/i18n';
 import { useAdminStore, orderUrgency } from '@/admin/store';

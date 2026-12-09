@@ -1,4 +1,4 @@
-import { useState, ReactNode } from 'react';
+import { ReactNode } from 'react';
 
 export function Tabs({
   tabs, active, onChange,

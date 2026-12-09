@@ -322,22 +322,29 @@ export function OrdersPage() {
   };
 
   const handleExport = () => {
-    if (tab === 'orders') {
-      downloadCsv('season-cake-orders.csv', [
-        ['Reference', 'Customer', 'Items', 'Type', 'Delivery date', 'Status', 'Total ETB', 'Paid ETB', 'Balance ETB', 'Payment method'],
-        ...sortedOrders.map((order) => [
+    if (tab === 'orders' || isKitchen) {
+      const headers = ['Reference', 'Customer', 'Items', 'Type', 'Delivery date', 'Status'];
+      const rows = sortedOrders.map((order) => {
+        const row: (string | number)[] = [
           order.reference,
           order.customerName,
           order.lines.map((line) => `${line.quantity} x ${line.productName}`).join('; '),
           t(`order.${order.kind}`),
           order.deliveryDate ?? '',
           displayStatus(order.status),
-          Math.round(order.totalCents / 100),
-          Math.round(order.paidCents / 100),
-          Math.max(0, Math.round((order.totalCents - order.paidCents) / 100)),
-          order.paymentMethod ?? '',
-        ]),
-      ]);
+        ];
+        if (!isKitchen) {
+          row.push(
+            Math.round(order.totalCents / 100),
+            Math.round(order.paidCents / 100),
+            Math.max(0, Math.round((order.totalCents - order.paidCents) / 100)),
+            order.paymentMethod ?? ''
+          );
+        }
+        return row;
+      });
+      if (!isKitchen) headers.push('Total ETB', 'Paid ETB', 'Balance ETB', 'Payment method');
+      downloadCsv('season-cake-orders.csv', [headers, ...rows]);
     } else {
       downloadCsv('season-cake-sales.csv', [
         ['Receipt', 'Customer', 'Items', 'Cashier', 'Payment method', 'Date', 'Amount ETB'],

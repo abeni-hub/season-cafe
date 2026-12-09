@@ -5,8 +5,6 @@ import { BrandLogo } from '@/components/shared/BrandLogo';
 import { Button, Input, useToast } from '@/components/ui';
 import { useAdminAuth } from '@/admin/auth';
 import { useI18n } from '@/admin/i18n';
-import { defaultRoute } from '@/layouts/AdminLayout';
-
 export function LoginPage() {
   const { t } = useI18n();
   const { signIn } = useAdminAuth();
