@@ -44,6 +44,8 @@ export function SettingsPage() {
     inventory,
     dailyTargetEtb,
     setDailyTargetEtb,
+    minimumDepositPercent,
+    setMinimumDepositPercent,
     lastBackupAt,
     markBackupCompleted,
     importLedgerBackup,
@@ -55,6 +57,7 @@ export function SettingsPage() {
 
   const isOwner = currentUser?.role === 'owner' || hasPermission('employees.manage');
   const [targetValue, setTargetValue] = useState(String(dailyTargetEtb || 60000));
+  const [depositPercentValue, setDepositPercentValue] = useState(String(minimumDepositPercent ?? 50));
   const [confirmReset, setConfirmReset] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -66,6 +69,16 @@ export function SettingsPage() {
     }
     setDailyTargetEtb(parsed);
     toast.push(`${t('settings.dailyTarget')}: ${formatEtb(parsed)}`, 'success');
+  };
+
+  const handleSaveDepositPercent = () => {
+    const parsed = Number(depositPercentValue);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+      toast.push('Enter a deposit percentage from 0 to 100.', 'error');
+      return;
+    }
+    setMinimumDepositPercent(parsed);
+    toast.push(`Minimum production deposit: ${parsed}%`, 'success');
   };
 
   const handleExportJson = () => {
@@ -266,6 +279,34 @@ export function SettingsPage() {
               {isOwner && (
                 <Button icon={<Save className="w-4 h-4" />} onClick={handleSaveTarget}>
                   {t('settings.saveTarget')}
+                </Button>
+              )}
+            </div>
+          </Card>
+
+          <Card className="p-5">
+            <CardHeader
+              title="Minimum production deposit"
+              action={<ShieldCheck className="w-4 h-4 text-green-800" />}
+            />
+            <div className="flex flex-wrap items-end gap-3 mt-2">
+              <div className="flex-1 min-w-[200px]">
+                <Input
+                  id="settings-minimum-deposit"
+                  name="minimumDepositPercent"
+                  label="Minimum deposit (%)"
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={depositPercentValue}
+                  onChange={(e) => setDepositPercentValue(e.target.value)}
+                  disabled={!isOwner}
+                />
+              </div>
+              {isOwner && (
+                <Button icon={<Save className="w-4 h-4" />} onClick={handleSaveDepositPercent}>
+                  Save deposit rule
                 </Button>
               )}
             </div>

@@ -73,6 +73,7 @@ export interface BmsLedgerState {
   activeBranchId: string;
   branchStocks: Record<string, Record<string, number>>;
   dailyTargetEtb?: number;
+  minimumDepositPercent?: number;
   lastBackupAt?: string;
 }
 
@@ -730,6 +731,7 @@ export function createInitialLedgerState(): BmsLedgerState {
     activeBranchId: 'all',
     branchStocks,
     dailyTargetEtb: 60000,
+    minimumDepositPercent: 50,
     lastBackupAt: undefined,
   };
 }
@@ -809,6 +811,7 @@ function upgradeStoredCatalogAndFeatures(
     activeBranchId,
     branchStocks,
     dailyTargetEtb: state.dailyTargetEtb ?? seed.dailyTargetEtb,
+    minimumDepositPercent: state.minimumDepositPercent ?? seed.minimumDepositPercent,
     lastBackupAt: state.lastBackupAt,
   };
 }

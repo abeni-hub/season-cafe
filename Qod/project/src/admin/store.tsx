@@ -198,6 +198,7 @@ interface StoreValue {
   activeBranchId: string;
   branchStocks: Record<string, Record<string, number>>;
   dailyTargetEtb: number;
+  minimumDepositPercent: number;
   lastBackupAt?: string;
   soundEnabled: boolean;
   setSoundEnabled: (enabled: boolean) => void;
@@ -205,8 +206,8 @@ interface StoreValue {
   availableProductStock: (productId: string, location: InventoryLocation) => number;
   createSale: (input: CreateSaleInput) => SaleResult;
   createCustomOrder: (input: CreateCustomOrderInput) => SaleResult;
-  advanceOrder: (id: string, status: AdminOrder['status']) => void;
-  advanceKitchen: (id: string, next: AdminOrder['kitchenStatus']) => void;
+  advanceOrder: (id: string, status: AdminOrder['status'], overrideReason?: string) => ActionResult;
+  advanceKitchen: (id: string, next: AdminOrder['kitchenStatus'], overrideReason?: string) => ActionResult;
   cancelOrder: (id: string) => ActionResult;
   recordOrderPayment: (
     orderId: string,
@@ -279,6 +280,7 @@ interface StoreValue {
     note?: string;
   }) => ActionResult;
   setDailyTargetEtb: (targetEtb: number) => void;
+  setMinimumDepositPercent: (percent: number) => void;
   markBackupCompleted: () => void;
   importLedgerBackup: (jsonRaw: string) => ActionResult;
   resetDemoData: () => void;
@@ -510,6 +512,7 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
       activeBranchId: state.activeBranchId,
       branchStocks: state.branchStocks,
       dailyTargetEtb: state.dailyTargetEtb ?? 60000,
+      minimumDepositPercent: state.minimumDepositPercent ?? 50,
       lastBackupAt: state.lastBackupAt,
       soundEnabled,
       setSoundEnabled,
@@ -825,11 +828,40 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
         return { ok: true, order: createdOrder };
       },
 
-      advanceOrder: (id, status) => {
+      advanceOrder: (id, status, overrideReason) => {
+        let outcome: ActionResult = { ok: true };
         const now = new Date().toISOString();
         updateLedgerState((prev) => {
           const existing = prev.orders.find((o) => o.id === id);
           if (!existing) return prev;
+          const unpaid = existing.totalCents > existing.paidCents;
+          if ((status === 'ready' || status === 'fulfilled') && unpaid && senderRole !== 'owner') {
+            outcome = { ok: false, error: 'Owner override is required before ready or delivered status for an unpaid balance.' };
+            return prev;
+          }
+          if ((status === 'ready' || status === 'fulfilled') && unpaid) {
+            if (!overrideReason?.trim()) {
+              outcome = { ok: false, error: 'An override reason is required for an unpaid balance.' };
+              return prev;
+            }
+          }
+          if (status === 'in_production') {
+            const minimumPercent = prev.minimumDepositPercent ?? 50;
+            const paidPercent = existing.totalCents > 0 ? (existing.paidCents / existing.totalCents) * 100 : 100;
+            if (paidPercent < minimumPercent && senderRole !== 'owner') {
+              outcome = { ok: false, error: `At least ${minimumPercent}% deposit is required before production.` };
+              return prev;
+            }
+            if (paidPercent < minimumPercent && !overrideReason?.trim()) {
+              outcome = { ok: false, error: 'An owner override reason is required before production.' };
+              return prev;
+            }
+          }
+          if (status === 'ready' && existing.status === 'ready') return prev;
+          if (status === 'fulfilled' && existing.kitchenStatus !== 'delivered') {
+            outcome = { ok: false, error: 'The order must be delivered before it can be marked Delivered.' };
+            return prev;
+          }
           let kitchenStatus = existing.kitchenStatus;
           let kitchenQueuedAt = existing.kitchenQueuedAt;
           if (status === 'confirmed' && !kitchenStatus) {
@@ -854,6 +886,10 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
                     kitchenQueuedAt,
                     prepStartedAt: status === 'in_production' && !o.prepStartedAt ? now : o.prepStartedAt,
                     deliveredAt: status === 'fulfilled' ? now : o.deliveredAt,
+                    statusOverrideReason:
+                      ((status === 'ready' || status === 'fulfilled' || status === 'in_production') && overrideReason?.trim())
+                        ? overrideReason.trim()
+                        : o.statusOverrideReason,
                   }
                 : o
             ),
@@ -881,14 +917,39 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
 
           return pushActivity(next, `moved ${existing.reference} to`, status.replace(/_/g, ' '));
         });
+        return outcome;
       },
 
-      advanceKitchen: (id, nextStatus) => {
-        if (!nextStatus) return;
+      advanceKitchen: (id, nextStatus, overrideReason) => {
+        if (!nextStatus) return { ok: false, error: 'No kitchen status selected.' };
+        let outcome: ActionResult = { ok: true };
         const now = new Date().toISOString();
         updateLedgerState((prev) => {
           const order = prev.orders.find((o) => o.id === id);
-          if (!order) return prev;
+          if (!order) {
+            outcome = { ok: false, error: 'Order not found.' };
+            return prev;
+          }
+          if (nextStatus === 'ready' && order.totalCents > order.paidCents) {
+            if (senderRole !== 'owner') {
+              outcome = { ok: false, error: 'Owner override is required before marking an unpaid order Ready.' };
+              return prev;
+            }
+            if (!overrideReason?.trim()) {
+              outcome = { ok: false, error: 'An owner override reason is required for an unpaid Ready status.' };
+              return prev;
+            }
+          }
+          if (nextStatus === 'delivered' && order.totalCents > order.paidCents) {
+            if (senderRole !== 'owner') {
+              outcome = { ok: false, error: 'Owner override is required before marking an unpaid order Delivered.' };
+              return prev;
+            }
+            if (!overrideReason?.trim()) {
+              outcome = { ok: false, error: 'An owner override reason is required for an unpaid Delivered status.' };
+              return prev;
+            }
+          }
 
           const topStatus: AdminOrder['status'] =
             nextStatus === 'preparing'
@@ -910,6 +971,7 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
                     prepStartedAt: nextStatus === 'preparing' && !o.prepStartedAt ? now : o.prepStartedAt,
                     dispatchedAt: nextStatus === 'dispatched_to_shop' ? now : o.dispatchedAt,
                     deliveredAt: nextStatus === 'delivered' ? now : o.deliveredAt,
+                    statusOverrideReason: overrideReason?.trim() || o.statusOverrideReason,
                   }
                 : o
             ),
@@ -934,8 +996,12 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
             );
           }
 
-          return pushActivity(next, `updated kitchen queue ${order.reference}`, nextStatus.replace(/_/g, ' '));
+          const activityDescription = overrideReason?.trim()
+            ? `${nextStatus.replace(/_/g, ' ')} · Override: ${overrideReason.trim()}`
+            : nextStatus.replace(/_/g, ' ');
+          return pushActivity(next, `updated kitchen queue ${order.reference}`, activityDescription);
         });
+        return outcome;
       },
 
       cancelOrder: (id) => {
@@ -2286,6 +2352,17 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
             { ...prev, dailyTargetEtb: safeTarget },
             'updated daily earnings target',
             `ETB ${safeTarget.toLocaleString()}`
+          )
+        );
+      },
+
+      setMinimumDepositPercent: (percent) => {
+        const safePercent = Math.max(0, Math.min(100, Math.round(percent)));
+        updateLedgerState((prev) =>
+          pushActivity(
+            { ...prev, minimumDepositPercent: safePercent },
+            'updated minimum order deposit',
+            `${safePercent}%`
           )
         );
       },

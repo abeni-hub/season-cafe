@@ -1,8 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { ClipboardList, Layers, Plus, Receipt, Search, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, ClipboardList, Layers, Plus, Printer, Receipt, Search, Trash2, X } from 'lucide-react';
 import { PageHeader, DemoBanner, dateTimeLabel } from '@/components/bms/shared';
-import { Badge, Button, Card, EmptyState, Input, Modal, Select, Tabs, useToast } from '@/components/ui';
+import { Badge, Button, Card, EmptyState, Input, Modal, Select, Tabs, Textarea, useToast } from '@/components/ui';
 import { paymentMethods, selectRoleSafeOrders, useAdminStore } from '@/admin/store';
 import { useAdminAuth } from '@/admin/auth';
 import { useI18n } from '@/admin/i18n';
@@ -14,13 +14,14 @@ import {
   type AdminPaymentMethod,
   type CustomOrderType,
 } from '@/types';
+import { formatEthiopianDate } from '@/utils/ethiopianCalendar';
 
 const nextOrderStatus: Record<AdminOrderStatus, AdminOrderStatus | null> = {
   inquiry: 'quoted',
   quoted: 'confirmed',
   confirmed: 'in_production',
   in_production: 'ready',
-  ready: 'fulfilled',
+  ready: null,
   fulfilled: null,
   cancelled: null,
 };
@@ -46,8 +47,20 @@ const makeLine = (
   unitPriceEtb,
 });
 
+const csvCell = (value: string | number) => `"${String(value).replace(/"/g, '""')}"`;
+
+const downloadCsv = (filename: string, rows: (string | number)[][]) => {
+  const csv = rows.map((row) => row.map(csvCell).join(',')).join('\r\n');
+  const url = URL.createObjectURL(new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' }));
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  URL.revokeObjectURL(url);
+};
+
 export function OrdersPage() {
-  const { orders, products, branches, activeBranchId, createCustomOrder, advanceOrder } =
+  const { orders, products, branches, activeBranchId, createCustomOrder, advanceOrder, advanceKitchen, recordOrderPayment, minimumDepositPercent } =
     useAdminStore();
   const { currentUser, hasPermission } = useAdminAuth();
   const { t, formatMoney, productName } = useI18n();
@@ -61,12 +74,51 @@ export function OrdersPage() {
   // Customer & Kitchen Orders state
   const [query, setQuery] = useState('');
   const [kindFilter, setKindFilter] = useState<'all' | AdminOrderKind>('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | AdminOrderStatus>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'in_production' | 'ready' | 'delivered' | 'cancelled'>('all');
+  const [summaryFilter, setSummaryFilter] = useState<'all' | 'outstanding' | 'unpaidPartial' | 'overdue' | 'dueSoon'>('all');
+  const [paymentStatusFilter, setPaymentStatusFilter] = useState<'all' | 'unpaid' | 'partial' | 'paid'>('all');
+  const [orderDateFrom, setOrderDateFrom] = useState('');
+  const [orderDateTo, setOrderDateTo] = useState('');
+  const [salesDateFrom, setSalesDateFrom] = useState('');
+  const [salesDateTo, setSalesDateTo] = useState('');
+  const [sortKey, setSortKey] = useState<'reference' | 'customer' | 'kind' | 'deliveryDate' | 'status' | 'totalCents' | 'createdAt' | 'soldBy' | 'paymentMethod' | 'salesPaymentStatus' | 'items'>('createdAt');
+  const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('desc');
+  const [page, setPage] = useState(0);
+  const pageSize = 10;
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [paymentOrderId, setPaymentOrderId] = useState<string | null>(null);
+  const [paymentAmount, setPaymentAmount] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<AdminPaymentMethod>('cash');
+  const [paymentBank, setPaymentBank] = useState<string>(ETHIOPIAN_BANKS[0]);
+  const [overrideOrderId, setOverrideOrderId] = useState<string | null>(null);
+  const [overrideStatus, setOverrideStatus] = useState<AdminOrderStatus>('ready');
+  const [overrideReason, setOverrideReason] = useState('');
+  const [overrideViaKitchen, setOverrideViaKitchen] = useState(false);
 
   // Daily Counter Sales (POS) state
   const [salesQuery, setSalesQuery] = useState('');
   const [salesMethodFilter, setSalesMethodFilter] = useState<'all' | AdminPaymentMethod>('all');
+  const [salesStatusFilter, setSalesStatusFilter] = useState<'all' | 'unpaid' | 'partial' | 'paid'>('all');
   const [salesPeriod, setSalesPeriod] = useState<'today' | 'week' | 'month' | 'all'>('all');
+
+  useEffect(() => {
+    setPage(0);
+  }, [
+    tab,
+    query,
+    kindFilter,
+    statusFilter,
+    summaryFilter,
+    paymentStatusFilter,
+    orderDateFrom,
+    orderDateTo,
+    salesQuery,
+    salesMethodFilter,
+    salesStatusFilter,
+    salesPeriod,
+    salesDateFrom,
+    salesDateTo,
+  ]);
 
   const [modalOpen, setModalOpen] = useState(searchParams.get('new') === '1');
   const [draftCustomerName, setDraftCustomerName] = useState('');
@@ -84,6 +136,8 @@ export function OrdersPage() {
 
   const canCreate = hasPermission('orders.create');
   const canManage = hasPermission('orders.manage');
+  const canPay = hasPermission('payments.manage');
+  const canDeliver = hasPermission('orders.deliver');
   const isKitchen = currentUser?.role === 'kitchen';
 
   const branchFilteredOrders = useMemo(
@@ -106,11 +160,29 @@ export function OrdersPage() {
     [branchFilteredOrders]
   );
 
+  const todayStr = new Date().toISOString().slice(0, 10);
+
   const filteredOrders = useMemo(() => {
     const q = query.trim().toLowerCase();
+    const todayMs = new Date(`${todayStr}T00:00:00`).getTime();
     return customerOrders.filter((o) => {
       if (kindFilter !== 'all' && o.kind !== kindFilter) return false;
-      if (statusFilter !== 'all' && o.status !== statusFilter) return false;
+      if (statusFilter === 'pending' && !['inquiry', 'quoted', 'confirmed'].includes(o.status)) return false;
+      if (statusFilter === 'in_production' && o.status !== 'in_production') return false;
+      if (statusFilter === 'ready' && o.status !== 'ready') return false;
+      if (statusFilter === 'delivered' && o.status !== 'fulfilled') return false;
+      if (statusFilter === 'cancelled' && o.status !== 'cancelled') return false;
+      if (paymentStatusFilter !== 'all' && getOrderPaymentStatus(o) !== paymentStatusFilter) return false;
+      const createdDate = o.createdAt.slice(0, 10);
+      if (orderDateFrom && createdDate < orderDateFrom) return false;
+      if (orderDateTo && createdDate > orderDateTo) return false;
+      const balanceCents = Math.max(0, o.totalCents - o.paidCents);
+      const deliveryMs = o.deliveryDate ? new Date(`${o.deliveryDate}T00:00:00`).getTime() : null;
+      const daysUntilDelivery = deliveryMs === null ? null : Math.ceil((deliveryMs - todayMs) / 86_400_000);
+      if (summaryFilter === 'outstanding' && balanceCents <= 0) return false;
+      if (summaryFilter === 'unpaidPartial' && getOrderPaymentStatus(o) === 'paid') return false;
+      if (summaryFilter === 'overdue' && !(daysUntilDelivery !== null && daysUntilDelivery < 0 && o.status !== 'fulfilled' && o.status !== 'cancelled')) return false;
+      if (summaryFilter === 'dueSoon' && !(daysUntilDelivery !== null && daysUntilDelivery >= 0 && daysUntilDelivery <= 3 && o.status !== 'fulfilled' && o.status !== 'cancelled')) return false;
       if (!q) return true;
       return (
         o.reference.toLowerCase().includes(q) ||
@@ -118,9 +190,8 @@ export function OrdersPage() {
         o.lines.some((l) => l.productName.toLowerCase().includes(q))
       );
     });
-  }, [customerOrders, query, kindFilter, statusFilter]);
+  }, [customerOrders, query, kindFilter, statusFilter, summaryFilter, paymentStatusFilter, orderDateFrom, orderDateTo, todayStr]);
 
-  const todayStr = new Date().toISOString().slice(0, 10);
   const weekCutoff = Date.now() - 7 * 86_400_000;
   const monthCutoff = Date.now() - 30 * 86_400_000;
 
@@ -131,6 +202,10 @@ export function OrdersPage() {
       if (salesPeriod === 'week' && new Date(o.createdAt).getTime() < weekCutoff) return false;
       if (salesPeriod === 'month' && new Date(o.createdAt).getTime() < monthCutoff) return false;
       if (salesMethodFilter !== 'all' && o.paymentMethod !== salesMethodFilter) return false;
+      if (salesStatusFilter !== 'all' && getOrderPaymentStatus(o) !== salesStatusFilter) return false;
+      const createdDate = o.createdAt.slice(0, 10);
+      if (salesDateFrom && createdDate < salesDateFrom) return false;
+      if (salesDateTo && createdDate > salesDateTo) return false;
       if (!q) return true;
       return (
         o.reference.toLowerCase().includes(q) ||
@@ -140,19 +215,218 @@ export function OrdersPage() {
         o.lines.some((l) => l.productName.toLowerCase().includes(q))
       );
     });
-  }, [posSales, salesQuery, salesMethodFilter, salesPeriod, todayStr, weekCutoff, monthCutoff]);
+  }, [posSales, salesQuery, salesMethodFilter, salesStatusFilter, salesPeriod, salesDateFrom, salesDateTo, todayStr, weekCutoff, monthCutoff]);
 
   const filteredSalesTotalCents = useMemo(
     () => filteredSales.reduce((sum, s) => sum + s.totalCents, 0),
     [filteredSales]
   );
 
+  const orderSummary = useMemo(() => {
+    const todayMs = new Date(`${todayStr}T00:00:00`).getTime();
+    let outstandingCents = 0;
+    let unpaidPartialCount = 0;
+    let overdueCount = 0;
+    let dueSoonCount = 0;
+    customerOrders.forEach((order) => {
+      const balanceCents = Math.max(0, order.totalCents - order.paidCents);
+      if (balanceCents > 0) {
+        outstandingCents += balanceCents;
+        unpaidPartialCount += 1;
+      }
+      if (order.deliveryDate && order.status !== 'fulfilled' && order.status !== 'cancelled') {
+        const deliveryMs = new Date(`${order.deliveryDate}T00:00:00`).getTime();
+        const days = Math.ceil((deliveryMs - todayMs) / 86_400_000);
+        if (days < 0) overdueCount += 1;
+        if (days >= 0 && days <= 3) dueSoonCount += 1;
+      }
+    });
+    return { outstandingCents, unpaidPartialCount, overdueCount, dueSoonCount };
+  }, [customerOrders, todayStr]);
+
   const statusTone = (status: AdminOrderStatus) => {
-    if (status === 'fulfilled') return 'success';
+    if (status === 'fulfilled') return 'neutral';
     if (status === 'cancelled') return 'danger';
-    if (status === 'ready') return 'brand';
-    if (status === 'in_production' || status === 'quoted') return 'warning';
+    if (status === 'ready') return 'success';
+    if (status === 'in_production' || status === 'confirmed') return 'info';
+    if (status === 'quoted' || status === 'inquiry') return 'warning';
     return 'info';
+  };
+
+  const displayStatus = (status: AdminOrderStatus) =>
+    status === 'inquiry' || status === 'quoted' || status === 'confirmed'
+      ? 'pending'
+      : status === 'fulfilled'
+        ? 'delivered'
+        : status;
+
+  const sortedOrders = useMemo(() => {
+    const sign = sortDirection === 'asc' ? 1 : -1;
+    const getValue = (order: (typeof filteredOrders)[number]): string | number => {
+      switch (sortKey) {
+        case 'customer': return order.customerName;
+        case 'reference': return order.reference;
+        case 'kind': return order.kind;
+        case 'deliveryDate': return order.deliveryDate ?? '';
+        case 'status': return order.status;
+        case 'totalCents': return order.totalCents;
+        case 'createdAt': return order.createdAt;
+        case 'soldBy': return order.soldBy ?? '';
+        case 'paymentMethod': return order.paymentMethod ?? '';
+        case 'salesPaymentStatus': return getOrderPaymentStatus(order);
+        case 'items': return order.lines.map((line) => line.productName).join(', ');
+      }
+    };
+    return [...filteredOrders].sort((a, b) => {
+      const left = getValue(a);
+      const right = getValue(b);
+      const leftValue = typeof left === 'number' ? left : String(left ?? '');
+      const rightValue = typeof right === 'number' ? right : String(right ?? '');
+      if (typeof leftValue === 'number' && typeof rightValue === 'number') {
+        return (leftValue - rightValue) * sign;
+      }
+      return String(leftValue).localeCompare(String(rightValue)) * sign;
+    });
+  }, [filteredOrders, sortKey, sortDirection]);
+
+  const sortedSales = useMemo(
+    () => [...filteredSales].sort((a, b) => {
+      if (sortKey === 'customer') return a.customerName.localeCompare(b.customerName) * (sortDirection === 'asc' ? 1 : -1);
+      if (sortKey === 'items') return a.lines.map((line) => line.productName).join(', ').localeCompare(b.lines.map((line) => line.productName).join(', ')) * (sortDirection === 'asc' ? 1 : -1);
+      if (sortKey === 'soldBy') return (a.soldBy ?? '').localeCompare(b.soldBy ?? '') * (sortDirection === 'asc' ? 1 : -1);
+      if (sortKey === 'paymentMethod') return (a.paymentMethod ?? '').localeCompare(b.paymentMethod ?? '') * (sortDirection === 'asc' ? 1 : -1);
+      if (sortKey === 'salesPaymentStatus' || sortKey === 'status') return getOrderPaymentStatus(a).localeCompare(getOrderPaymentStatus(b)) * (sortDirection === 'asc' ? 1 : -1);
+      if (sortKey === 'totalCents') return (a.totalCents - b.totalCents) * (sortDirection === 'asc' ? 1 : -1);
+      if (sortKey === 'reference') return a.reference.localeCompare(b.reference) * (sortDirection === 'asc' ? 1 : -1);
+      return a.createdAt.localeCompare(b.createdAt) * (sortDirection === 'asc' ? 1 : -1);
+    }),
+    [filteredSales, sortKey, sortDirection]
+  );
+
+  const activeRowsCount = tab === 'orders' ? sortedOrders.length : sortedSales.length;
+  const pageCount = Math.max(1, Math.ceil(activeRowsCount / pageSize));
+  const currentPage = Math.min(page, pageCount - 1);
+  const pagedOrders = sortedOrders.slice(currentPage * pageSize, (currentPage + 1) * pageSize);
+  const pagedSales = sortedSales.slice(currentPage * pageSize, (currentPage + 1) * pageSize);
+  const selectedOrder = customerOrders.find((order) => order.id === selectedOrderId) ?? null;
+  const selectedOrderNextStatus = selectedOrder ? nextOrderStatus[selectedOrder.status] : null;
+  const paymentOrder = customerOrders.find((order) => order.id === paymentOrderId) ?? null;
+
+  const toggleSort = (key: typeof sortKey) => {
+    setPage(0);
+    if (sortKey === key) setSortDirection((direction) => direction === 'asc' ? 'desc' : 'asc');
+    else {
+      setSortKey(key);
+      setSortDirection('asc');
+    }
+  };
+
+  const handleExport = () => {
+    if (tab === 'orders') {
+      downloadCsv('season-cake-orders.csv', [
+        ['Reference', 'Customer', 'Items', 'Type', 'Delivery date', 'Status', 'Total ETB', 'Paid ETB', 'Balance ETB', 'Payment method'],
+        ...sortedOrders.map((order) => [
+          order.reference,
+          order.customerName,
+          order.lines.map((line) => `${line.quantity} x ${line.productName}`).join('; '),
+          t(`order.${order.kind}`),
+          order.deliveryDate ?? '',
+          displayStatus(order.status),
+          Math.round(order.totalCents / 100),
+          Math.round(order.paidCents / 100),
+          Math.max(0, Math.round((order.totalCents - order.paidCents) / 100)),
+          order.paymentMethod ?? '',
+        ]),
+      ]);
+    } else {
+      downloadCsv('season-cake-sales.csv', [
+        ['Receipt', 'Customer', 'Items', 'Cashier', 'Payment method', 'Date', 'Amount ETB'],
+        ...sortedSales.map((sale) => [
+          sale.reference,
+          sale.customerName,
+          sale.lines.map((line) => `${line.quantity} x ${line.productName}`).join('; '),
+          sale.soldBy ?? '',
+          sale.paymentMethod ?? '',
+          sale.createdAt,
+          Math.round(sale.totalCents / 100),
+        ]),
+      ]);
+    }
+  };
+
+  const submitQuickPayment = () => {
+    if (!paymentOrder) return;
+    const amount = Number(paymentAmount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      toast.push('Enter a positive payment amount.', 'error');
+      return;
+    }
+    const result = recordOrderPayment(paymentOrder.id, {
+      amountCents: Math.round(amount * 100),
+      method: paymentMethod,
+      bankName: paymentMethod === 'transfer' ? paymentBank : undefined,
+      type: 'order_balance',
+    });
+    if (!result.ok) {
+      toast.push(result.error, 'error');
+      return;
+    }
+    toast.push(`Payment recorded for ${paymentOrder.reference}`, 'success');
+    setPaymentOrderId(null);
+    setPaymentAmount('');
+  };
+
+  const requestDelivery = (orderId: string) => {
+    const order = customerOrders.find((item) => item.id === orderId);
+    if (!order) return;
+    if (currentUser?.role === 'owner' && order.totalCents > order.paidCents) {
+      setOverrideOrderId(orderId);
+      setOverrideStatus('fulfilled');
+      setOverrideViaKitchen(true);
+      setOverrideReason('');
+      return;
+    }
+    const result = advanceKitchen(orderId, 'delivered');
+    if (!result.ok) toast.push(result.error, 'error');
+    else toast.push(`${order.reference} marked delivered`, 'success');
+  };
+
+  const requestStatusChange = (orderId: string, nextStatus: AdminOrderStatus) => {
+    const order = customerOrders.find((item) => item.id === orderId);
+    if (!order) return;
+    const unpaid = order.totalCents > order.paidCents;
+    const paidPercent = order.totalCents > 0 ? (order.paidCents / order.totalCents) * 100 : 100;
+    const needsOverride =
+      (nextStatus === 'ready' || nextStatus === 'fulfilled') && unpaid ||
+      nextStatus === 'in_production' && paidPercent < (minimumDepositPercent ?? 50);
+    if (needsOverride && currentUser?.role === 'owner') {
+      setOverrideOrderId(orderId);
+      setOverrideStatus(nextStatus);
+      setOverrideViaKitchen(false);
+      setOverrideReason('');
+      return;
+    }
+    const res = advanceOrder(orderId, nextStatus);
+    if (!res.ok) toast.push(res.error, 'error');
+    else toast.push(`${order.reference} → ${t(`status.${displayStatus(nextStatus)}`)}`, 'success');
+  };
+
+  const submitStatusOverride = () => {
+    if (!overrideOrderId || !overrideReason.trim()) {
+      toast.push('Enter a reason for the override.', 'error');
+      return;
+    }
+    const order = customerOrders.find((item) => item.id === overrideOrderId);
+    const res = overrideViaKitchen
+      ? advanceKitchen(overrideOrderId, overrideStatus === 'fulfilled' ? 'delivered' : 'ready', overrideReason.trim())
+      : advanceOrder(overrideOrderId, overrideStatus, overrideReason.trim());
+    if (!res.ok) {
+      toast.push(res.error, 'error');
+      return;
+    }
+    toast.push(`${order?.reference ?? 'Order'} status updated with override`, 'success');
+    setOverrideOrderId(null);
+    setOverrideReason('');
   };
 
   const handleLineProductChange = (lineId: string, selectedProductId: string) => {
@@ -292,6 +566,48 @@ export function OrdersPage() {
 
       {tab === 'orders' ? (
         <>
+          {!isKitchen && (
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
+              {[
+                {
+                  id: 'outstanding' as const,
+                  label: 'Outstanding balance',
+                  value: formatMoney(orderSummary.outstandingCents),
+                  tone: orderSummary.outstandingCents > 0 ? 'text-terra-600' : 'text-green-800',
+                },
+                {
+                  id: 'unpaidPartial' as const,
+                  label: 'Unpaid / partial',
+                  value: String(orderSummary.unpaidPartialCount),
+                  tone: orderSummary.unpaidPartialCount > 0 ? 'text-terra-600' : 'text-green-800',
+                },
+                {
+                  id: 'overdue' as const,
+                  label: 'Overdue',
+                  value: String(orderSummary.overdueCount),
+                  tone: orderSummary.overdueCount > 0 ? 'text-red-700' : 'text-green-800',
+                },
+                {
+                  id: 'dueSoon' as const,
+                  label: 'Due in 3 days',
+                  value: String(orderSummary.dueSoonCount),
+                  tone: orderSummary.dueSoonCount > 0 ? 'text-amber-700' : 'text-green-800',
+                },
+              ].map((item) => (
+                <button
+                  type="button"
+                  key={item.id}
+                  onClick={() => setSummaryFilter((current) => current === item.id ? 'all' : item.id)}
+                  className={`text-left rounded-xl border px-4 py-3 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-green-700 ${
+                    summaryFilter === item.id ? 'border-green-700 bg-green-50' : 'border-beige-200 bg-white hover:border-beige-300'
+                  }`}
+                >
+                  <p className="text-xs text-charcoal-muted">{item.label}</p>
+                  <p className={`mt-1 font-display text-xl font-semibold ${item.tone}`}>{item.value}</p>
+                </button>
+              ))}
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-3 mb-5">
             <div className="flex-1 min-w-[220px] relative">
               <Search className="w-4 h-4 text-charcoal-muted absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -307,6 +623,7 @@ export function OrdersPage() {
                 value={kindFilter}
                 onChange={(e) => setKindFilter(e.target.value as 'all' | AdminOrderKind)}
                 aria-label="Order type filter"
+                label="Type"
               >
                 <option value="all">{t('common.all')}</option>
                 <option value="regular">{t('order.regular')}</option>
@@ -318,19 +635,33 @@ export function OrdersPage() {
             <div className="w-44">
               <Select
                 value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value as 'all' | AdminOrderStatus)}
+                onChange={(e) => setStatusFilter(e.target.value as 'all' | 'pending' | 'in_production' | 'ready' | 'delivered' | 'cancelled')}
                 aria-label="Order status filter"
+                label="Status"
               >
                 <option value="all">{t('common.all')}</option>
-                {(['inquiry', 'quoted', 'confirmed', 'in_production', 'ready', 'fulfilled', 'cancelled'] as AdminOrderStatus[]).map(
-                  (s) => (
-                    <option key={s} value={s}>
-                      {t(`status.${s}`)}
-                    </option>
-                  )
-                )}
+                {(['pending', 'in_production', 'ready', 'delivered', 'cancelled'] as const).map((s) => (
+                  <option key={s} value={s}>{t(`status.${s}`)}</option>
+                ))}
               </Select>
             </div>
+            {!isKitchen && (
+              <div className="w-44">
+                <Select
+                  label="Payment status"
+                  value={paymentStatusFilter}
+                  onChange={(e) => setPaymentStatusFilter(e.target.value as typeof paymentStatusFilter)}
+                >
+                  <option value="all">{t('common.all')}</option>
+                  <option value="unpaid">{t('payStatus.unpaid')}</option>
+                  <option value="partial">{t('payStatus.partial')}</option>
+                  <option value="paid">{t('payStatus.paid')}</option>
+                </Select>
+              </div>
+            )}
+            <Input label="From" type="date" value={orderDateFrom} onChange={(e) => { setOrderDateFrom(e.target.value); setPage(0); }} className="w-40" />
+            <Input label="To" type="date" value={orderDateTo} onChange={(e) => { setOrderDateTo(e.target.value); setPage(0); }} className="w-40" />
+            <Button variant="outline" icon={<Printer className="w-4 h-4" />} onClick={handleExport}>Export CSV / Excel</Button>
           </div>
 
           {filteredOrders.length === 0 ? (
@@ -346,25 +677,65 @@ export function OrdersPage() {
                   <thead>
                     <tr className="border-b border-beige-200 bg-beige-100/60 text-left">
                       {(isKitchen
-                        ? [t('col.orderRef'), t('col.customerItems'), t('col.type'), t('col.delivery'), t('col.status'), '']
-                        : [t('col.orderRef'), t('col.customerItems'), t('col.type'), t('col.delivery'), t('col.paymentBalance'), t('col.status'), '']
-                      ).map((h) => (
-                        <th key={h} className="px-5 py-3 text-[11px] font-semibold uppercase tracking-wider text-charcoal-muted">
-                          {h}
+                        ? [
+                            [t('col.orderRef'), 'reference'],
+                            [t('col.customerItems'), 'customer'],
+                            [t('col.type'), 'kind'],
+                            [t('col.delivery'), 'deliveryDate'],
+                            [t('col.status'), 'status'],
+                            ['', 'createdAt'],
+                          ] as const
+                        : [
+                            [t('col.orderRef'), 'reference'],
+                            [t('col.customerItems'), 'customer'],
+                            [t('col.type'), 'kind'],
+                            [t('col.delivery'), 'deliveryDate'],
+                            [t('col.paymentBalance'), 'totalCents'],
+                            [t('col.status'), 'status'],
+                            ['', 'createdAt'],
+                          ] as const
+                      ).map(([heading, key]) => (
+                        <th key={`${heading}-${key}`} className="px-5 py-3 text-[11px] font-semibold uppercase tracking-wider text-charcoal-muted">
+                          {heading && (
+                            <button type="button" onClick={() => toggleSort(key)} className="inline-flex items-center gap-1">
+                              {heading}
+                              {sortKey === key && (sortDirection === 'asc' ? <ArrowUp className="w-3 h-3" /> : <ArrowDown className="w-3 h-3" />)}
+                            </button>
+                          )}
                         </th>
                       ))}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-beige-200">
-                    {filteredOrders.map((o) => {
+                    {pagedOrders.map((o) => {
                       const next = nextOrderStatus[o.status];
                       const balanceCents = Math.max(0, o.totalCents - o.paidCents);
                       const payState = getOrderPaymentStatus(o);
                       const branch = branches.find((b) => b.id === o.branchId);
+                      const deliveryMs = o.deliveryDate ? new Date(`${o.deliveryDate}T00:00:00`).getTime() : null;
+                      const todayMs = new Date(`${todayStr}T00:00:00`).getTime();
+                      const daysUntilDelivery = deliveryMs === null ? null : Math.ceil((deliveryMs - todayMs) / 86_400_000);
+                      const dueLabel =
+                        daysUntilDelivery === null || o.status === 'fulfilled' || o.status === 'cancelled'
+                          ? null
+                          : daysUntilDelivery < 0
+                            ? `${Math.abs(daysUntilDelivery)} days late`
+                            : `Due in ${daysUntilDelivery} days`;
                       return (
-                        <tr key={o.id} className="hover:bg-cream-100/60 transition-colors">
+                        <tr
+                          key={o.id}
+                          tabIndex={0}
+                          onClick={() => setSelectedOrderId(o.id)}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter' || event.key === ' ') {
+                              event.preventDefault();
+                              setSelectedOrderId(o.id);
+                            }
+                          }}
+                          className="cursor-pointer hover:bg-cream-100/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-green-700 transition-colors"
+                        >
                           <td className="px-5 py-3.5 font-mono font-semibold text-green-800">
-                            <Link to={`/bms/orders/${o.id}`} className="hover:underline">
+                            <Link to={`/bms/orders/${o.id}`} onClick={(event) => event.stopPropagation()} className="hover:underline">
                               {o.reference}
                             </Link>
                             <p className="font-sans text-[11px] font-normal text-charcoal-muted">
@@ -390,7 +761,17 @@ export function OrdersPage() {
                           </td>
                           <td className="px-5 py-3.5 text-charcoal-soft">{t(`order.${o.kind}`)}</td>
                           <td className="px-5 py-3.5 text-charcoal-muted">
-                            {o.deliveryDate ?? o.createdAt.slice(0, 10)}
+                            {o.deliveryDate ? (
+                              <div>
+                                <p>{formatEthiopianDate(o.deliveryDate, 'en')}</p>
+                                <p className="text-[11px] text-charcoal-soft">{o.deliveryDate}</p>
+                                {dueLabel && (
+                                  <p className={`text-[11px] font-semibold ${daysUntilDelivery !== null && daysUntilDelivery < 0 ? 'text-red-700' : 'text-amber-700'}`}>
+                                    {dueLabel}
+                                  </p>
+                                )}
+                              </div>
+                            ) : o.createdAt.slice(0, 10)}
                           </td>
                           {!isKitchen && <td className="px-5 py-3.5 space-y-1">
                             <div className="flex items-center gap-2">
@@ -417,7 +798,7 @@ export function OrdersPage() {
                           </td>}
                           <td className="px-5 py-3.5">
                             <Badge tone={statusTone(o.status)} dot>
-                              {t(`status.${o.status}`)}
+                              {t(`status.${displayStatus(o.status)}`)}
                             </Badge>
                           </td>
                           <td className="px-5 py-3.5 text-right">
@@ -427,16 +808,55 @@ export function OrdersPage() {
                                   {t('action.view')}
                                 </Button>
                               </Link>
+                              {!isKitchen && canPay && o.status !== 'cancelled' && balanceCents > 0 && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    setPaymentOrderId(o.id);
+                                    setPaymentAmount((balanceCents / 100).toFixed(2));
+                                  }}
+                                >
+                                  Record payment
+                                </Button>
+                              )}
+                              {canDeliver &&
+                                (o.kitchenStatus === 'received_at_shop' || o.kitchenStatus === 'out_for_delivery') &&
+                                o.status !== 'fulfilled' && (
+                                  <Button
+                                    size="sm"
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      requestDelivery(o.id);
+                                    }}
+                                  >
+                                    Mark delivered
+                                  </Button>
+                                )}
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                icon={<Printer className="w-3.5 h-3.5" />}
+                                aria-label={`Print ${o.reference}`}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  setSelectedOrderId(o.id);
+                                  window.setTimeout(() => window.print(), 0);
+                                }}
+                              >
+                                Print
+                              </Button>
                               {canManage && next && (
                                 <Button
                                   size="sm"
                                   variant="outline"
-                                  onClick={() => {
-                                    advanceOrder(o.id, next);
-                                    toast.push(`${o.reference} → ${t(`status.${next}`)}`, 'success');
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    requestStatusChange(o.id, next);
                                   }}
                                 >
-                                  {t('status.' + next)}
+                                  {t(`status.${displayStatus(next)}`)}
                                 </Button>
                               )}
                             </div>
@@ -448,6 +868,18 @@ export function OrdersPage() {
                 </table>
               </div>
             </Card>
+          )}
+          {filteredOrders.length > 0 && (
+            <div className="flex items-center justify-between gap-3 mt-4 text-sm">
+              <span className="text-charcoal-muted">
+                Showing {currentPage * pageSize + 1}–{Math.min((currentPage + 1) * pageSize, sortedOrders.length)} of {sortedOrders.length}
+              </span>
+              <div className="flex gap-2">
+                <Button variant="outline" size="sm" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>Previous</Button>
+                <span className="self-center text-charcoal-muted">Page {currentPage + 1} of {pageCount}</span>
+                <Button variant="outline" size="sm" disabled={currentPage + 1 >= pageCount} onClick={() => setPage(currentPage + 1)}>Next</Button>
+              </div>
+            </div>
           )}
         </>
       ) : (
@@ -467,6 +899,7 @@ export function OrdersPage() {
                 value={salesMethodFilter}
                 onChange={(e) => setSalesMethodFilter(e.target.value as 'all' | AdminPaymentMethod)}
                 aria-label="Filter payment method"
+                label="Method"
               >
                 <option value="all">{t('finance.allMethods')}</option>
                 {paymentMethods.map((m) => (
@@ -481,6 +914,7 @@ export function OrdersPage() {
                 value={salesPeriod}
                 onChange={(e) => setSalesPeriod(e.target.value as 'today' | 'week' | 'month' | 'all')}
                 aria-label="Sales period"
+                label="Period"
               >
                 <option value="today">{t('dashboard.period.today')}</option>
                 <option value="week">{t('dashboard.period.week')}</option>
@@ -488,6 +922,20 @@ export function OrdersPage() {
                 <option value="all">{t('finance.allDates')}</option>
               </Select>
             </div>
+            <Select
+              label="Payment status"
+              value={salesStatusFilter}
+              onChange={(e) => setSalesStatusFilter(e.target.value as typeof salesStatusFilter)}
+              className="w-44"
+            >
+              <option value="all">{t('common.all')}</option>
+              <option value="unpaid">{t('payStatus.unpaid')}</option>
+              <option value="partial">{t('payStatus.partial')}</option>
+              <option value="paid">{t('payStatus.paid')}</option>
+            </Select>
+            <Input label="From" type="date" value={salesDateFrom} onChange={(e) => { setSalesDateFrom(e.target.value); setPage(0); }} className="w-40" />
+            <Input label="To" type="date" value={salesDateTo} onChange={(e) => { setSalesDateTo(e.target.value); setPage(0); }} className="w-40" />
+            <Button variant="outline" icon={<Printer className="w-4 h-4" />} onClick={handleExport}>Export CSV / Excel</Button>
             <div className="rounded-lg bg-green-50 border border-green-200 px-3.5 py-2 text-sm">
               <span className="text-green-900 mr-2">{t('finance.filteredTotal')}:</span>
               <strong className="font-display text-green-900">{formatMoney(filteredSalesTotalCents)}</strong>
@@ -503,31 +951,48 @@ export function OrdersPage() {
           ) : (
             <Card className="overflow-hidden">
               <div className="overflow-x-auto">
-                <table className="w-full text-sm min-w-[780px]">
+                <table className="w-full text-sm min-w-[920px]">
                   <thead>
                     <tr className="border-b border-beige-200 bg-beige-100/60 text-left">
-                      {[t('col.receiptRef'), t('col.itemsSold'), t('col.cashier'), t('col.paymentMethod'), t('col.dateTime'), t('col.amount'), ''].map((h) => (
+                      {[
+                        [t('col.receiptRef'), 'reference'],
+                        ['Customer', 'customer'],
+                        [t('col.itemsSold'), 'items'],
+                        [t('col.cashier'), 'soldBy'],
+                        [t('col.paymentMethod'), 'paymentMethod'],
+                        ['Payment status', 'salesPaymentStatus'],
+                        [t('col.dateTime'), 'createdAt'],
+                        [t('col.amount'), 'totalCents'],
+                        ['', 'createdAt'],
+                      ].map(([h, key]) => (
                         <th key={h} className="px-5 py-3 text-[11px] font-semibold uppercase tracking-wider text-charcoal-muted">
-                          {h}
+                          {h && (
+                            <button
+                              type="button"
+                              onClick={() => toggleSort(key as typeof sortKey)}
+                              className="inline-flex items-center gap-1"
+                            >
+                              {h}
+                              {sortKey === key && (sortDirection === 'asc' ? <ArrowUp className="w-3 h-3" /> : <ArrowDown className="w-3 h-3" />)}
+                            </button>
+                          )}
                         </th>
                       ))}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-beige-200">
-                    {filteredSales.map((s) => (
+                    {pagedSales.map((s) => (
                       <tr key={s.id} className="hover:bg-cream-100/60 transition-colors">
                         <td className="px-5 py-3.5 font-mono font-semibold text-green-800">
                           <Link to={`/bms/orders/${s.id}`} className="hover:underline">
                             {s.reference}
                           </Link>
                         </td>
+                        <td className="px-5 py-3.5 text-charcoal">{s.customerName}</td>
                         <td className="px-5 py-3.5">
                           <p className="font-medium text-charcoal">
                             {s.lines.map((l) => `${l.quantity}× ${l.productName}`).join(', ')}
                           </p>
-                          {s.customerName !== 'Walk-in customer' && (
-                            <p className="text-xs text-charcoal-muted">{s.customerName}</p>
-                          )}
                         </td>
                         <td className="px-5 py-3.5 text-xs font-medium text-charcoal-soft">
                           {s.soldBy ?? 'Staff'}
@@ -540,8 +1005,14 @@ export function OrdersPage() {
                             <p className="text-[11px] text-green-800 font-medium">{s.bankName}</p>
                           )}
                         </td>
+                        <td className="px-5 py-3.5">
+                          <Badge tone={getOrderPaymentStatus(s) === 'paid' ? 'success' : getOrderPaymentStatus(s) === 'partial' ? 'warning' : 'danger'}>
+                            {t(`payStatus.${getOrderPaymentStatus(s)}`)}
+                          </Badge>
+                        </td>
                         <td className="px-5 py-3.5 text-xs text-charcoal-muted whitespace-nowrap">
-                          {dateTimeLabel(s.createdAt)}
+                          <p>{formatEthiopianDate(s.createdAt, 'en')}</p>
+                          <p>{dateTimeLabel(s.createdAt)}</p>
                         </td>
                         <td className="px-5 py-3.5 font-semibold text-green-800 whitespace-nowrap">
                           {formatMoney(s.totalCents)}
@@ -560,8 +1031,163 @@ export function OrdersPage() {
               </div>
             </Card>
           )}
+          {filteredSales.length > 0 && (
+            <div className="flex items-center justify-between gap-3 text-sm">
+              <span className="text-charcoal-muted">
+                Showing {currentPage * pageSize + 1}–{Math.min((currentPage + 1) * pageSize, sortedSales.length)} of {sortedSales.length}
+              </span>
+              <div className="flex gap-2">
+                <Button variant="outline" size="sm" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>Previous</Button>
+                <span className="self-center text-charcoal-muted">Page {currentPage + 1} of {pageCount}</span>
+                <Button variant="outline" size="sm" disabled={currentPage + 1 >= pageCount} onClick={() => setPage(currentPage + 1)}>Next</Button>
+              </div>
+            </div>
+          )}
         </div>
       )}
+
+      {selectedOrder && (
+        <div className="fixed inset-0 z-[60] flex justify-end" role="presentation">
+          <button
+            type="button"
+            aria-label="Close order details"
+            className="absolute inset-0 bg-charcoal/45"
+            onClick={() => setSelectedOrderId(null)}
+          />
+          <aside
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="order-drawer-title"
+            className="relative flex h-full w-full max-w-xl flex-col overflow-y-auto bg-white shadow-lift"
+          >
+            <header className="flex items-start justify-between border-b border-beige-200 px-6 py-5">
+              <div>
+                <h2 id="order-drawer-title" className="font-display text-xl font-semibold text-charcoal">{selectedOrder.reference}</h2>
+                <p className="mt-1 text-sm text-charcoal-muted">{selectedOrder.customerName}</p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close order details"
+                onClick={() => setSelectedOrderId(null)}
+                className="rounded-full p-2 text-charcoal-muted hover:bg-beige-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </header>
+            <div className="flex-1 space-y-5 px-6 py-5">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone={statusTone(selectedOrder.status)} dot>{t(`status.${displayStatus(selectedOrder.status)}`)}</Badge>
+                <Badge tone="neutral">{t(`order.${selectedOrder.kind}`)}</Badge>
+                {selectedOrder.deliveryDate && (
+                  <span className="text-sm text-charcoal-muted">
+                    Due {formatEthiopianDate(selectedOrder.deliveryDate, 'en')} ({selectedOrder.deliveryDate})
+                  </span>
+                )}
+              </div>
+              <section className="rounded-xl border border-beige-200">
+                <h3 className="border-b border-beige-200 px-4 py-3 text-sm font-semibold text-charcoal">Items</h3>
+                <ul className="divide-y divide-beige-100 px-4">
+                  {selectedOrder.lines.map((line, index) => (
+                    <li key={`${selectedOrder.id}-${index}`} className="flex justify-between gap-4 py-3 text-sm">
+                      <span className="text-charcoal">{line.quantity} × {line.productName}</span>
+                      {!isKitchen && <span className="shrink-0 text-charcoal-muted">{formatMoney(line.quantity * line.unitPriceCents)}</span>}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+              {!isKitchen && (
+                <section className="rounded-xl bg-cream-50 p-4 text-sm">
+                  <div className="flex justify-between"><span>Total</span><strong>{formatMoney(selectedOrder.totalCents)}</strong></div>
+                  <div className="mt-2 flex justify-between text-charcoal-muted"><span>Paid</span><span>{formatMoney(selectedOrder.paidCents)}</span></div>
+                  <div className="mt-2 flex justify-between text-charcoal-muted"><span>Balance</span><span>{formatMoney(Math.max(0, selectedOrder.totalCents - selectedOrder.paidCents))}</span></div>
+                </section>
+              )}
+              {selectedOrder.notes && (
+                <section>
+                  <h3 className="text-sm font-semibold text-charcoal">Notes</h3>
+                  <p className="mt-1 whitespace-pre-wrap text-sm text-charcoal-muted">{selectedOrder.notes}</p>
+                </section>
+              )}
+              {selectedOrder.statusOverrideReason && !isKitchen && (
+                <p className="text-xs text-charcoal-muted">Last status override: {selectedOrder.statusOverrideReason}</p>
+              )}
+            </div>
+            <footer className="flex flex-wrap justify-end gap-2 border-t border-beige-200 px-6 py-4">
+              <Link to={`/bms/orders/${selectedOrder.id}`}><Button variant="ghost">{t('action.view')}</Button></Link>
+              {!isKitchen && canPay && selectedOrder.status !== 'cancelled' && selectedOrder.totalCents > selectedOrder.paidCents && (
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setPaymentOrderId(selectedOrder.id);
+                    setPaymentAmount(((selectedOrder.totalCents - selectedOrder.paidCents) / 100).toFixed(2));
+                  }}
+                >
+                  Record payment
+                </Button>
+              )}
+              {canDeliver && (selectedOrder.kitchenStatus === 'received_at_shop' || selectedOrder.kitchenStatus === 'out_for_delivery') && selectedOrder.status !== 'fulfilled' && (
+                <Button onClick={() => requestDelivery(selectedOrder.id)}>Mark delivered</Button>
+              )}
+              {canManage && selectedOrderNextStatus && (
+                <Button onClick={() => requestStatusChange(selectedOrder.id, selectedOrderNextStatus)}>
+                  {t(`status.${displayStatus(selectedOrderNextStatus)}`)}
+                </Button>
+              )}
+              <Button variant="outline" icon={<Printer className="h-4 w-4" />} onClick={() => window.print()}>Print</Button>
+            </footer>
+          </aside>
+        </div>
+      )}
+
+      <Modal
+        open={paymentOrder !== null}
+        onClose={() => setPaymentOrderId(null)}
+        title="Record payment"
+        subtitle={paymentOrder ? `${paymentOrder.reference} · Balance ${formatMoney(Math.max(0, paymentOrder.totalCents - paymentOrder.paidCents))}` : undefined}
+        size="sm"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setPaymentOrderId(null)}>{t('action.cancel')}</Button>
+            <Button onClick={submitQuickPayment}>Save payment</Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <Input label={`Amount (${t('currency.code')})`} type="number" min="0.01" step="0.01" value={paymentAmount} onChange={(event) => setPaymentAmount(event.target.value)} />
+          <Select label={t('pos.paymentMethod')} value={paymentMethod} onChange={(event) => setPaymentMethod(event.target.value as AdminPaymentMethod)}>
+            {paymentMethods.map((method) => <option key={method} value={method}>{t(`payment.${method}`)}</option>)}
+          </Select>
+          {paymentMethod === 'transfer' && (
+            <Select label={t('pos.bankName')} value={paymentBank} onChange={(event) => setPaymentBank(event.target.value)}>
+              {ETHIOPIAN_BANKS.map((bank) => <option key={bank} value={bank}>{bank}</option>)}
+            </Select>
+          )}
+        </div>
+      </Modal>
+
+      <Modal
+        open={overrideOrderId !== null}
+        onClose={() => setOverrideOrderId(null)}
+        title="Owner status override"
+        subtitle="A balance or minimum-deposit rule is preventing this status change."
+        size="sm"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setOverrideOrderId(null)}>
+              {t('action.cancel')}
+            </Button>
+            <Button onClick={submitStatusOverride}>Confirm override</Button>
+          </>
+        }
+      >
+        <Textarea
+          label="Override reason"
+          value={overrideReason}
+          onChange={(e) => setOverrideReason(e.target.value)}
+          placeholder="Explain why this status change is approved."
+          required
+        />
+      </Modal>
 
       {/* Multi-line & Variety Bulk / Custom Order Modal */}
       <Modal

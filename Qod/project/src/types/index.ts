@@ -352,6 +352,8 @@ export interface AdminOrder {
   deliveredAt?: string;
   sourceLocation: InventoryLocation;
   slaMinutes: number;
+  statusOverrideReason?: string;
+  cancellationAuditNote?: string;
 }
 
 export interface MaterialRequestLine {
