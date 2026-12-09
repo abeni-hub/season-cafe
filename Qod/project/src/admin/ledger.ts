@@ -72,6 +72,7 @@ export interface BmsLedgerState {
   branches: Branch[];
   activeBranchId: string;
   branchStocks: Record<string, Record<string, number>>;
+  branchStocksVersion?: 1;
   dailyTargetEtb?: number;
   minimumDepositPercent?: number;
   lastBackupAt?: string;
@@ -594,6 +595,9 @@ export function createInitialLedgerState(): BmsLedgerState {
   ];
 
   const branchStocks: Record<string, Record<string, number>> = {
+    'br-hq': Object.fromEntries(
+      products.map((p) => [p.id, finishedStockDefaults[p.id]?.homeQty ?? 0])
+    ),
     'br-bole': Object.fromEntries(
       products.map((p) => [p.id, finishedStockDefaults[p.id]?.cafeQty ?? 4])
     ),
@@ -730,6 +734,7 @@ export function createInitialLedgerState(): BmsLedgerState {
     branches,
     activeBranchId: 'all',
     branchStocks,
+    branchStocksVersion: 1,
     dailyTargetEtb: 60000,
     minimumDepositPercent: 50,
     lastBackupAt: undefined,
@@ -781,13 +786,38 @@ function upgradeStoredCatalogAndFeatures(
 
   const existingRecipeProductIds = new Set(state.recipes.map((r) => r.productId));
   const missingRecipes = seed.recipes.filter((r) => !existingRecipeProductIds.has(r.productId));
+  const catalogProducts = [...state.products, ...missingProducts];
+  const catalogInventory = [...state.inventory, ...missingInv];
 
   const branches = state.branches?.length ? state.branches : seed.branches;
   const activeBranchId = state.activeBranchId ?? 'all';
-  const branchStocks = {
-    ...seed.branchStocks,
-    ...(state.branchStocks ?? {}),
-  };
+  const branchStocks = { ...(state.branchStocks ?? {}) };
+  const migratePrimaryBranchStocks = state.branchStocksVersion !== 1;
+  branches.forEach((branch) => {
+    const stock = branchStocks[branch.id] ?? {};
+    branchStocks[branch.id] = Object.fromEntries(
+      catalogProducts.map((product) => {
+        const item = catalogInventory.find((inventoryItem) => inventoryItem.id === `fin-${product.id}`);
+        const primaryStock =
+          branch.id === 'br-hq'
+            ? item?.homeQty ?? 0
+            : branch.id === 'br-bole'
+              ? item?.cafeQty ?? 0
+              : stock[product.id] ?? 0;
+        return [
+          product.id,
+          migratePrimaryBranchStocks && (branch.id === 'br-hq' || branch.id === 'br-bole')
+            ? primaryStock
+            : stock[product.id] ?? primaryStock,
+        ];
+      })
+    );
+  });
+  const needsBranchStockMigration =
+    migratePrimaryBranchStocks ||
+    branches.some((branch) =>
+      catalogProducts.some((product) => typeof state.branchStocks?.[branch.id]?.[product.id] !== 'number')
+    );
 
   if (
     missingProducts.length === 0 &&
@@ -795,7 +825,9 @@ function upgradeStoredCatalogAndFeatures(
     missingRecipes.length === 0 &&
     state.staffAttendance &&
     state.reportReminders &&
-    state.branches
+    state.branches &&
+    state.branchStocksVersion === 1 &&
+    !needsBranchStockMigration
   ) {
     return state;
   }
@@ -810,6 +842,7 @@ function upgradeStoredCatalogAndFeatures(
     branches,
     activeBranchId,
     branchStocks,
+    branchStocksVersion: 1,
     dailyTargetEtb: state.dailyTargetEtb ?? seed.dailyTargetEtb,
     minimumDepositPercent: state.minimumDepositPercent ?? seed.minimumDepositPercent,
     lastBackupAt: state.lastBackupAt,
@@ -1074,12 +1107,30 @@ export function applyFifoAddition(
         }
       : item
   );
+  const finishedBranchId =
+    target.category === 'finished'
+      ? params.location === 'home_bakery' ? 'br-hq' : 'br-bole'
+      : undefined;
+  const finishedProductId = target.id.startsWith('fin-') ? target.id.slice(4) : target.id;
+  const finishedBranchStocks = finishedBranchId
+    ? {
+        ...(state.branchStocks ?? {}),
+        [finishedBranchId]: {
+          ...(state.branchStocks?.[finishedBranchId] ?? {}),
+          [finishedProductId]:
+            nextInventory.find((item) => item.id === target.id)?.[
+              params.location === 'home_bakery' ? 'homeQty' : 'cafeQty'
+            ] ?? 0,
+        },
+      }
+    : state.branchStocks;
 
   const movement: AdminStockMovement = {
     id: `mv-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
     itemId: target.id,
     itemName: target.name,
     location: params.location,
+    branchId: finishedBranchId,
     reason: params.reason,
     quantity: params.quantity,
     refId: params.sourceRef,
@@ -1090,6 +1141,7 @@ export function applyFifoAddition(
   return {
     ...state,
     inventory: nextInventory,
+    branchStocks: finishedBranchStocks,
     fifoBatches: nextBatches,
     movements: [movement, ...state.movements],
   };
@@ -1161,12 +1213,30 @@ export function applyFifoConsumption(
         }
       : item
   );
+  const finishedBranchId =
+    target.category === 'finished'
+      ? params.location === 'home_bakery' ? 'br-hq' : 'br-bole'
+      : undefined;
+  const finishedProductId = target.id.startsWith('fin-') ? target.id.slice(4) : target.id;
+  const finishedBranchStocks = finishedBranchId
+    ? {
+        ...(state.branchStocks ?? {}),
+        [finishedBranchId]: {
+          ...(state.branchStocks?.[finishedBranchId] ?? {}),
+          [finishedProductId]:
+            nextInventory.find((item) => item.id === target.id)?.[
+              params.location === 'home_bakery' ? 'homeQty' : 'cafeQty'
+            ] ?? 0,
+        },
+      }
+    : state.branchStocks;
 
   const movement: AdminStockMovement = {
     id: `mv-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
     itemId: target.id,
     itemName: target.name,
     location: params.location,
+    branchId: finishedBranchId,
     reason: params.reason,
     quantity: -Math.abs(params.quantity),
     refId: params.refId,
@@ -1179,6 +1249,7 @@ export function applyFifoConsumption(
     state: {
       ...state,
       inventory: nextInventory,
+      branchStocks: finishedBranchStocks,
       fifoBatches: nextBatches,
       movements: [movement, ...state.movements],
     },

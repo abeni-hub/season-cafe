@@ -33,6 +33,7 @@ export function PosPage() {
     products,
     orders,
     handovers,
+    activeBranchId,
     availableProductStock,
     createSale,
     advanceKitchen,
@@ -80,9 +81,18 @@ export function PosPage() {
   const canConfirmHandover = hasPermission('handover.confirm') || canReceive;
   const canDeliver = hasPermission('orders.deliver');
 
-  const stockAtSelected = (productId: string) => availableProductStock(productId, location);
+  const cafeBranchId =
+    currentUser?.branchId && currentUser.branchId !== 'br-hq'
+      ? currentUser.branchId
+      : activeBranchId !== 'all' && activeBranchId !== 'br-hq'
+        ? activeBranchId
+        : 'br-bole';
+  const saleBranchId = location === 'home_bakery' ? 'br-hq' : cafeBranchId;
+  const stockAtSelected = (productId: string) => availableProductStock(productId, location, saleBranchId);
   const stockAtOther = (productId: string) =>
-    availableProductStock(productId, location === 'cafe' ? 'home_bakery' : 'cafe');
+    location === 'cafe'
+      ? availableProductStock(productId, 'home_bakery', 'br-hq')
+      : availableProductStock(productId, 'cafe', cafeBranchId);
 
   const subtotalCents = useMemo(
     () =>
@@ -101,9 +111,9 @@ export function PosPage() {
     if (mode !== 'kitchen' || splitMode !== 'rest' || cart.length === 0) return false;
     return cart.every((line) => {
       const prod = products.find((p) => p.id === line.productId);
-      return Boolean(prod?.available) && availableProductStock(line.productId, location) >= line.quantity;
+      return Boolean(prod?.available) && availableProductStock(line.productId, location, saleBranchId) >= line.quantity;
     });
-  }, [mode, splitMode, cart, products, location, availableProductStock]);
+  }, [mode, splitMode, cart, products, location, saleBranchId, availableProductStock]);
 
   const chargeNowCents =
     mode === 'shelf'
@@ -187,7 +197,8 @@ export function PosPage() {
       setCart((prev) =>
         prev
           .map((line) => {
-            const avail = availableProductStock(line.productId, nextLoc);
+            const branchId = nextLoc === 'home_bakery' ? 'br-hq' : cafeBranchId;
+            const avail = availableProductStock(line.productId, nextLoc, branchId);
             return avail > 0 ? { ...line, quantity: Math.min(line.quantity, avail) } : null;
           })
           .filter((x): x is CartLine => Boolean(x))
@@ -200,6 +211,7 @@ export function PosPage() {
       customerName: customerName.trim() || 'Walk-in customer',
       cart,
       location,
+      branchId: saleBranchId,
       mode,
       kitchenRequestMode: splitMode,
       fulfillmentChannel: mode === 'kitchen' && directKitchen ? 'direct_kitchen' : 'via_shop',
@@ -233,7 +245,7 @@ export function PosPage() {
   };
 
   const openRefillModal = (product: Product) => {
-    const homeStock = availableProductStock(product.id, 'home_bakery');
+    const homeStock = availableProductStock(product.id, 'home_bakery', 'br-hq');
     setRefillTarget(product);
     setRefillQty(String(homeStock > 0 ? Math.min(10, homeStock) : 10));
     setRefillNote('');

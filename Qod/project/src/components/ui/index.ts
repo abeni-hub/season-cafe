@@ -7,5 +7,6 @@ export type { BadgeTone } from './Badge';
 export { ToastProvider, useToast } from './Toast';
 export type { ToastTone } from './Toast';
 export { Spinner, Skeleton, EmptyState, ErrorState, DataTableSkeleton } from './States';
+export { DataTable } from './DataTable';
 export { Switch } from './Switch';
 export { Tabs } from './Tabs';

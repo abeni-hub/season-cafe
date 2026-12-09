@@ -1,4 +1,5 @@
 import { ReactNode } from 'react';
+import { useLocation } from 'react-router-dom';
 
 interface Props {
   title: string;
@@ -19,6 +20,9 @@ export function PageHeader({ title, subtitle, actions }: Props) {
 }
 
 export function DemoBanner({ label }: { label?: string }) {
+  const { pathname } = useLocation();
+  if (pathname !== '/bms/settings') return null;
+
   const isAm =
     typeof window !== 'undefined' &&
     window.localStorage.getItem('season-cake-bms-lang') === 'am';

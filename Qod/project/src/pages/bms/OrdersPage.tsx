@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { ArrowDown, ArrowUp, ClipboardList, Layers, Plus, Printer, Receipt, Search, Trash2, X } from 'lucide-react';
-import { PageHeader, DemoBanner, dateTimeLabel } from '@/components/bms/shared';
-import { Badge, Button, Card, EmptyState, Input, Modal, Select, Tabs, Textarea, useToast } from '@/components/ui';
+import { ArrowDown, ArrowUp, ClipboardList, Layers, MoreHorizontal, Plus, Printer, Receipt, Search, Trash2, X } from 'lucide-react';
+import { PageHeader, DemoBanner, dateLabel, dateTimeLabel } from '@/components/bms/shared';
+import { Badge, Button, Card, DataTable, EmptyState, Input, Modal, Select, Tabs, Textarea, useToast } from '@/components/ui';
 import { paymentMethods, selectRoleSafeOrders, useAdminStore } from '@/admin/store';
 import { useAdminAuth } from '@/admin/auth';
 import { useI18n } from '@/admin/i18n';
@@ -14,7 +14,7 @@ import {
   type AdminPaymentMethod,
   type CustomOrderType,
 } from '@/types';
-import { formatEthiopianDate } from '@/utils/ethiopianCalendar';
+import { formatEthiopianDate, toEthiopianDate } from '@/utils/ethiopianCalendar';
 
 const nextOrderStatus: Record<AdminOrderStatus, AdminOrderStatus | null> = {
   inquiry: 'quoted',
@@ -59,11 +59,93 @@ const downloadCsv = (filename: string, rows: (string | number)[][]) => {
   URL.revokeObjectURL(url);
 };
 
+const dateFilterText = (date: string) =>
+  date
+    ? new Date(`${date}T12:00:00`).toLocaleDateString('en-GB', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+      })
+    : '';
+
+const parseDateFilterText = (value: string) => {
+  const match = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(value);
+  if (!match) return '';
+  const [, day, month, year] = match;
+  const iso = `${year}-${month}-${day}`;
+  const date = new Date(`${iso}T12:00:00`);
+  return Number.isNaN(date.getTime()) || dateFilterText(iso) !== value ? '' : iso;
+};
+
+function DateRangeFilter({
+  label,
+  fromLabel,
+  toLabel,
+  placeholder,
+  from,
+  to,
+  onFromChange,
+  onToChange,
+}: {
+  label: string;
+  fromLabel: string;
+  toLabel: string;
+  placeholder: string;
+  from: string;
+  to: string;
+  onFromChange: (value: string) => void;
+  onToChange: (value: string) => void;
+}) {
+  const { language } = useI18n();
+  const [fromText, setFromText] = useState(dateFilterText(from));
+  const [toText, setToText] = useState(dateFilterText(to));
+
+  useEffect(() => setFromText(dateFilterText(from)), [from]);
+  useEffect(() => setToText(dateFilterText(to)), [to]);
+
+  return (
+    <fieldset className="min-w-0">
+      <legend className="mb-1.5 text-sm font-medium text-charcoal">{label}</legend>
+      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
+        <Input
+          aria-label={`${label} ${fromLabel}`}
+          value={fromText}
+          placeholder={placeholder}
+          inputMode="numeric"
+          title={from ? formatEthiopianDate(from, language) : undefined}
+          onChange={(event) => {
+            const value = event.target.value;
+            setFromText(value);
+            onFromChange(value ? parseDateFilterText(value) : '');
+          }}
+          onBlur={() => setFromText(dateFilterText(from))}
+          className="min-w-0"
+        />
+        <span aria-hidden="true" className="text-charcoal-muted">–</span>
+        <Input
+          aria-label={`${label} ${toLabel}`}
+          value={toText}
+          placeholder={placeholder}
+          inputMode="numeric"
+          title={to ? formatEthiopianDate(to, language) : undefined}
+          onChange={(event) => {
+            const value = event.target.value;
+            setToText(value);
+            onToChange(value ? parseDateFilterText(value) : '');
+          }}
+          onBlur={() => setToText(dateFilterText(to))}
+          className="min-w-0"
+        />
+      </div>
+    </fieldset>
+  );
+}
+
 export function OrdersPage() {
-  const { orders, products, branches, activeBranchId, createCustomOrder, advanceOrder, advanceKitchen, recordOrderPayment, minimumDepositPercent } =
+  const { orders, products, activeBranchId, createCustomOrder, advanceOrder, advanceKitchen, recordOrderPayment, cancelOrder, minimumDepositPercent } =
     useAdminStore();
   const { currentUser, hasPermission } = useAdminAuth();
-  const { t, formatMoney, productName } = useI18n();
+  const { t, formatMoney, productName, language } = useI18n();
   const toast = useToast();
   const [searchParams] = useSearchParams();
 
@@ -75,8 +157,7 @@ export function OrdersPage() {
   const [query, setQuery] = useState('');
   const [kindFilter, setKindFilter] = useState<'all' | AdminOrderKind>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'in_production' | 'ready' | 'delivered' | 'cancelled'>('all');
-  const [summaryFilter, setSummaryFilter] = useState<'all' | 'outstanding' | 'unpaidPartial' | 'overdue' | 'dueSoon'>('all');
-  const [paymentStatusFilter, setPaymentStatusFilter] = useState<'all' | 'unpaid' | 'partial' | 'paid'>('all');
+  const [paymentFilter, setPaymentFilter] = useState<'all' | 'paid' | 'owing'>('all');
   const [orderDateFrom, setOrderDateFrom] = useState('');
   const [orderDateTo, setOrderDateTo] = useState('');
   const [salesDateFrom, setSalesDateFrom] = useState('');
@@ -98,7 +179,6 @@ export function OrdersPage() {
   // Daily Counter Sales (POS) state
   const [salesQuery, setSalesQuery] = useState('');
   const [salesMethodFilter, setSalesMethodFilter] = useState<'all' | AdminPaymentMethod>('all');
-  const [salesStatusFilter, setSalesStatusFilter] = useState<'all' | 'unpaid' | 'partial' | 'paid'>('all');
   const [salesPeriod, setSalesPeriod] = useState<'today' | 'week' | 'month' | 'all'>('all');
 
   useEffect(() => {
@@ -108,13 +188,11 @@ export function OrdersPage() {
     query,
     kindFilter,
     statusFilter,
-    summaryFilter,
-    paymentStatusFilter,
+    paymentFilter,
     orderDateFrom,
     orderDateTo,
     salesQuery,
     salesMethodFilter,
-    salesStatusFilter,
     salesPeriod,
     salesDateFrom,
     salesDateTo,
@@ -164,7 +242,6 @@ export function OrdersPage() {
 
   const filteredOrders = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const todayMs = new Date(`${todayStr}T00:00:00`).getTime();
     return customerOrders.filter((o) => {
       if (kindFilter !== 'all' && o.kind !== kindFilter) return false;
       if (statusFilter === 'pending' && !['inquiry', 'quoted', 'confirmed'].includes(o.status)) return false;
@@ -172,17 +249,12 @@ export function OrdersPage() {
       if (statusFilter === 'ready' && o.status !== 'ready') return false;
       if (statusFilter === 'delivered' && o.status !== 'fulfilled') return false;
       if (statusFilter === 'cancelled' && o.status !== 'cancelled') return false;
-      if (paymentStatusFilter !== 'all' && getOrderPaymentStatus(o) !== paymentStatusFilter) return false;
       const createdDate = o.createdAt.slice(0, 10);
       if (orderDateFrom && createdDate < orderDateFrom) return false;
       if (orderDateTo && createdDate > orderDateTo) return false;
       const balanceCents = Math.max(0, o.totalCents - o.paidCents);
-      const deliveryMs = o.deliveryDate ? new Date(`${o.deliveryDate}T00:00:00`).getTime() : null;
-      const daysUntilDelivery = deliveryMs === null ? null : Math.ceil((deliveryMs - todayMs) / 86_400_000);
-      if (summaryFilter === 'outstanding' && balanceCents <= 0) return false;
-      if (summaryFilter === 'unpaidPartial' && getOrderPaymentStatus(o) === 'paid') return false;
-      if (summaryFilter === 'overdue' && !(daysUntilDelivery !== null && daysUntilDelivery < 0 && o.status !== 'fulfilled' && o.status !== 'cancelled')) return false;
-      if (summaryFilter === 'dueSoon' && !(daysUntilDelivery !== null && daysUntilDelivery >= 0 && daysUntilDelivery <= 3 && o.status !== 'fulfilled' && o.status !== 'cancelled')) return false;
+      if (paymentFilter === 'paid' && balanceCents > 0) return false;
+      if (paymentFilter === 'owing' && balanceCents <= 0) return false;
       if (!q) return true;
       return (
         o.reference.toLowerCase().includes(q) ||
@@ -190,7 +262,7 @@ export function OrdersPage() {
         o.lines.some((l) => l.productName.toLowerCase().includes(q))
       );
     });
-  }, [customerOrders, query, kindFilter, statusFilter, summaryFilter, paymentStatusFilter, orderDateFrom, orderDateTo, todayStr]);
+  }, [customerOrders, query, kindFilter, statusFilter, paymentFilter, orderDateFrom, orderDateTo]);
 
   const weekCutoff = Date.now() - 7 * 86_400_000;
   const monthCutoff = Date.now() - 30 * 86_400_000;
@@ -202,7 +274,6 @@ export function OrdersPage() {
       if (salesPeriod === 'week' && new Date(o.createdAt).getTime() < weekCutoff) return false;
       if (salesPeriod === 'month' && new Date(o.createdAt).getTime() < monthCutoff) return false;
       if (salesMethodFilter !== 'all' && o.paymentMethod !== salesMethodFilter) return false;
-      if (salesStatusFilter !== 'all' && getOrderPaymentStatus(o) !== salesStatusFilter) return false;
       const createdDate = o.createdAt.slice(0, 10);
       if (salesDateFrom && createdDate < salesDateFrom) return false;
       if (salesDateTo && createdDate > salesDateTo) return false;
@@ -215,41 +286,13 @@ export function OrdersPage() {
         o.lines.some((l) => l.productName.toLowerCase().includes(q))
       );
     });
-  }, [posSales, salesQuery, salesMethodFilter, salesStatusFilter, salesPeriod, salesDateFrom, salesDateTo, todayStr, weekCutoff, monthCutoff]);
-
-  const filteredSalesTotalCents = useMemo(
-    () => filteredSales.reduce((sum, s) => sum + s.totalCents, 0),
-    [filteredSales]
-  );
-
-  const orderSummary = useMemo(() => {
-    const todayMs = new Date(`${todayStr}T00:00:00`).getTime();
-    let outstandingCents = 0;
-    let unpaidPartialCount = 0;
-    let overdueCount = 0;
-    let dueSoonCount = 0;
-    customerOrders.forEach((order) => {
-      const balanceCents = Math.max(0, order.totalCents - order.paidCents);
-      if (balanceCents > 0) {
-        outstandingCents += balanceCents;
-        unpaidPartialCount += 1;
-      }
-      if (order.deliveryDate && order.status !== 'fulfilled' && order.status !== 'cancelled') {
-        const deliveryMs = new Date(`${order.deliveryDate}T00:00:00`).getTime();
-        const days = Math.ceil((deliveryMs - todayMs) / 86_400_000);
-        if (days < 0) overdueCount += 1;
-        if (days >= 0 && days <= 3) dueSoonCount += 1;
-      }
-    });
-    return { outstandingCents, unpaidPartialCount, overdueCount, dueSoonCount };
-  }, [customerOrders, todayStr]);
+  }, [posSales, salesQuery, salesMethodFilter, salesPeriod, salesDateFrom, salesDateTo, todayStr, weekCutoff, monthCutoff]);
 
   const statusTone = (status: AdminOrderStatus) => {
-    if (status === 'fulfilled') return 'neutral';
-    if (status === 'cancelled') return 'danger';
+    if (status === 'fulfilled' || status === 'cancelled') return 'neutral';
     if (status === 'ready') return 'success';
-    if (status === 'in_production' || status === 'confirmed') return 'info';
-    if (status === 'quoted' || status === 'inquiry') return 'warning';
+    if (status === 'in_production') return 'info';
+    if (status === 'quoted' || status === 'inquiry' || status === 'confirmed') return 'warning';
     return 'info';
   };
 
@@ -308,9 +351,8 @@ export function OrdersPage() {
   const currentPage = Math.min(page, pageCount - 1);
   const pagedOrders = sortedOrders.slice(currentPage * pageSize, (currentPage + 1) * pageSize);
   const pagedSales = sortedSales.slice(currentPage * pageSize, (currentPage + 1) * pageSize);
-  const selectedOrder = customerOrders.find((order) => order.id === selectedOrderId) ?? null;
-  const selectedOrderNextStatus = selectedOrder ? nextOrderStatus[selectedOrder.status] : null;
-  const paymentOrder = customerOrders.find((order) => order.id === paymentOrderId) ?? null;
+  const selectedOrder = branchFilteredOrders.find((order) => order.id === selectedOrderId) ?? null;
+  const paymentOrder = branchFilteredOrders.find((order) => order.id === paymentOrderId) ?? null;
 
   const toggleSort = (key: typeof sortKey) => {
     setPage(0);
@@ -416,6 +458,52 @@ export function OrdersPage() {
     const res = advanceOrder(orderId, nextStatus);
     if (!res.ok) toast.push(res.error, 'error');
     else toast.push(`${order.reference} → ${t(`status.${displayStatus(nextStatus)}`)}`, 'success');
+  };
+
+  const openPayment = (order: (typeof branchFilteredOrders)[number]) => {
+    setPaymentOrderId(order.id);
+    setPaymentAmount((Math.max(0, order.totalCents - order.paidCents) / 100).toFixed(2));
+  };
+
+  const handleCancelOrder = (order: (typeof branchFilteredOrders)[number]) => {
+    const result = cancelOrder(order.id);
+    if (!result.ok) {
+      toast.push(result.error, 'error');
+      return;
+    }
+    toast.push(`${order.reference} cancelled and stock restored.`, 'info');
+  };
+
+  const primaryActionFor = (order: (typeof branchFilteredOrders)[number]) => {
+    if (order.status === 'confirmed' && canManage) {
+      return {
+        label: t('orders.startProduction'),
+        onClick: () => requestStatusChange(order.id, 'in_production'),
+      };
+    }
+    if (order.status === 'in_production' && canManage) {
+      return {
+        label: t('orders.markReady'),
+        onClick: () => requestStatusChange(order.id, 'ready'),
+      };
+    }
+    if (
+      order.status === 'ready' &&
+      canDeliver &&
+      (order.kitchenStatus === 'received_at_shop' || order.kitchenStatus === 'out_for_delivery')
+    ) {
+      return {
+        label: t('orders.markDelivered'),
+        onClick: () => requestDelivery(order.id),
+      };
+    }
+    if (order.status !== 'cancelled' && canPay && order.totalCents > order.paidCents) {
+      return {
+        label: t('orders.recordPaymentAction'),
+        onClick: () => openPayment(order),
+      };
+    }
+    return null;
   };
 
   const submitStatusOverride = () => {
@@ -545,7 +633,6 @@ export function OrdersPage() {
     <div>
       <PageHeader
         title={t('orders.title')}
-        subtitle={tab === 'orders' ? t('orders.ordersSub') : t('orders.salesSub')}
         actions={
           canCreate && (
             <Button icon={<Plus className="w-4 h-4" />} onClick={() => setModalOpen(true)}>
@@ -556,14 +643,14 @@ export function OrdersPage() {
       />
       <DemoBanner />
 
-      <div className="mb-5">
+      <div className="mb-6">
         <Tabs
           tabs={
             isKitchen
-              ? [{ id: 'orders', label: `${t('orders.tabOrders')} (${customerOrders.length})` }]
+              ? [{ id: 'orders', label: t('orders.tabOrders') }]
               : [
-                  { id: 'orders', label: `${t('orders.tabOrders')} (${customerOrders.length})` },
-                  { id: 'sales', label: `${t('orders.tabSales')} (${posSales.length})` },
+                  { id: 'orders', label: t('orders.tabOrders') },
+                  { id: 'sales', label: t('orders.tabSales') },
                 ]
           }
           active={tab}
@@ -573,381 +660,351 @@ export function OrdersPage() {
 
       {tab === 'orders' ? (
         <>
-          {!isKitchen && (
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
-              {[
-                {
-                  id: 'outstanding' as const,
-                  label: 'Outstanding balance',
-                  value: formatMoney(orderSummary.outstandingCents),
-                  tone: orderSummary.outstandingCents > 0 ? 'text-terra-600' : 'text-green-800',
-                },
-                {
-                  id: 'unpaidPartial' as const,
-                  label: 'Unpaid / partial',
-                  value: String(orderSummary.unpaidPartialCount),
-                  tone: orderSummary.unpaidPartialCount > 0 ? 'text-terra-600' : 'text-green-800',
-                },
-                {
-                  id: 'overdue' as const,
-                  label: 'Overdue',
-                  value: String(orderSummary.overdueCount),
-                  tone: orderSummary.overdueCount > 0 ? 'text-red-700' : 'text-green-800',
-                },
-                {
-                  id: 'dueSoon' as const,
-                  label: 'Due in 3 days',
-                  value: String(orderSummary.dueSoonCount),
-                  tone: orderSummary.dueSoonCount > 0 ? 'text-amber-700' : 'text-green-800',
-                },
-              ].map((item) => (
-                <button
-                  type="button"
-                  key={item.id}
-                  onClick={() => setSummaryFilter((current) => current === item.id ? 'all' : item.id)}
-                  className={`text-left rounded-xl border px-4 py-3 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-green-700 ${
-                    summaryFilter === item.id ? 'border-green-700 bg-green-50' : 'border-beige-200 bg-white hover:border-beige-300'
-                  }`}
-                >
-                  <p className="text-xs text-charcoal-muted">{item.label}</p>
-                  <p className={`mt-1 font-display text-xl font-semibold ${item.tone}`}>{item.value}</p>
-                </button>
-              ))}
+          <section className="mb-6 space-y-3">
+            <div className="grid grid-cols-1 items-end gap-3 min-[768px]:grid-cols-[minmax(0,1fr)_auto]">
+              <div className="relative min-w-0">
+                <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-charcoal-muted" />
+                <Input
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder={t('orders.searchOrders')}
+                  aria-label={t('orders.searchOrders')}
+                  className="min-w-0 [&>input]:pl-10"
+                  inputMode="search"
+                />
+              </div>
+              <Button variant="outline" icon={<Printer className="h-4 w-4" />} onClick={handleExport}>
+                {t('orders.export')}
+              </Button>
             </div>
-          )}
-          <div className="flex flex-wrap items-center gap-3 mb-5">
-            <div className="flex-1 min-w-[220px] relative">
-              <Search className="w-4 h-4 text-charcoal-muted absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <Input
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder={t('orders.searchOrders')}
-                className="pl-10"
-              />
-            </div>
-            <div className="w-48">
-              <Select
-                value={kindFilter}
-                onChange={(e) => setKindFilter(e.target.value as 'all' | AdminOrderKind)}
-                aria-label="Order type filter"
-                label="Type"
-              >
-                <option value="all">{t('common.all')}</option>
-                <option value="regular">{t('order.regular')}</option>
-                <option value="custom">{t('order.custom')}</option>
-                <option value="bulk">{t('order.bulk')}</option>
-                <option value="organizational">{t('order.organizational')}</option>
-              </Select>
-            </div>
-            <div className="w-44">
+            <div className="grid grid-cols-1 gap-3 min-[768px]:grid-cols-2 min-[1280px]:grid-cols-3">
               <Select
                 value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value as 'all' | 'pending' | 'in_production' | 'ready' | 'delivered' | 'cancelled')}
-                aria-label="Order status filter"
-                label="Status"
+                onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)}
+                aria-label={t('orders.filter.status')}
+                label={t('orders.filter.status')}
               >
                 <option value="all">{t('common.all')}</option>
-                {(['pending', 'in_production', 'ready', 'delivered', 'cancelled'] as const).map((s) => (
-                  <option key={s} value={s}>{t(`status.${s}`)}</option>
+                {(['pending', 'in_production', 'ready', 'delivered', 'cancelled'] as const).map((status) => (
+                  <option key={status} value={status}>{t(`status.${status}`)}</option>
                 ))}
               </Select>
-            </div>
-            {!isKitchen && (
-              <div className="w-44">
+              {!isKitchen && (
                 <Select
-                  label="Payment status"
-                  value={paymentStatusFilter}
-                  onChange={(e) => setPaymentStatusFilter(e.target.value as typeof paymentStatusFilter)}
+                  label={t('orders.filter.payment')}
+                  value={paymentFilter}
+                  onChange={(event) => setPaymentFilter(event.target.value as typeof paymentFilter)}
                 >
                   <option value="all">{t('common.all')}</option>
-                  <option value="unpaid">{t('payStatus.unpaid')}</option>
-                  <option value="partial">{t('payStatus.partial')}</option>
-                  <option value="paid">{t('payStatus.paid')}</option>
+                  <option value="paid">{t('orders.paid')}</option>
+                  <option value="owing">{t('orders.owing')}</option>
+                </Select>
+              )}
+              <DateRangeFilter
+                label={t('orders.filter.dateRange')}
+                fromLabel={t('orders.filter.from')}
+                toLabel={t('orders.filter.to')}
+                placeholder={t('orders.filter.datePlaceholder')}
+                from={orderDateFrom}
+                to={orderDateTo}
+                onFromChange={setOrderDateFrom}
+                onToChange={setOrderDateTo}
+              />
+            </div>
+            <details className="group">
+              <summary className="w-fit cursor-pointer text-sm font-medium text-green-800 underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700">
+                {t('orders.moreFilters')}
+              </summary>
+              <div className="mt-3 grid grid-cols-1 gap-3 sm:max-w-sm">
+                <Select
+                  value={kindFilter}
+                  onChange={(event) => setKindFilter(event.target.value as 'all' | AdminOrderKind)}
+                  aria-label={t('orders.filter.type')}
+                  label={t('orders.filter.type')}
+                >
+                  <option value="all">{t('common.all')}</option>
+                  <option value="regular">{t('order.regular')}</option>
+                  <option value="custom">{t('order.custom')}</option>
+                  <option value="bulk">{t('order.bulk')}</option>
+                  <option value="organizational">{t('order.organizational')}</option>
                 </Select>
               </div>
-            )}
-            <Input label="From" type="date" value={orderDateFrom} onChange={(e) => { setOrderDateFrom(e.target.value); setPage(0); }} className="w-40" />
-            <Input label="To" type="date" value={orderDateTo} onChange={(e) => { setOrderDateTo(e.target.value); setPage(0); }} className="w-40" />
-            <Button variant="outline" icon={<Printer className="w-4 h-4" />} onClick={handleExport}>Export CSV / Excel</Button>
-          </div>
+            </details>
+          </section>
 
           {filteredOrders.length === 0 ? (
             <EmptyState
               icon={<ClipboardList className="w-6 h-6" />}
               title={t('orders.noResults')}
-              description="Try clearing filters or create a new customer order."
+              description={t('orders.noResultsDesc')}
             />
           ) : (
-            <Card className="overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm min-w-[820px]">
-                  <thead>
-                    <tr className="border-b border-beige-200 bg-beige-100/60 text-left">
-                      {(isKitchen
-                        ? [
-                            [t('col.orderRef'), 'reference'],
-                            [t('col.customerItems'), 'customer'],
-                            [t('col.type'), 'kind'],
-                            [t('col.delivery'), 'deliveryDate'],
-                            [t('col.status'), 'status'],
-                            ['', 'createdAt'],
-                          ] as const
-                        : [
-                            [t('col.orderRef'), 'reference'],
-                            [t('col.customerItems'), 'customer'],
-                            [t('col.type'), 'kind'],
-                            [t('col.delivery'), 'deliveryDate'],
-                            [t('col.paymentBalance'), 'totalCents'],
-                            [t('col.status'), 'status'],
-                            ['', 'createdAt'],
-                          ] as const
-                      ).map(([heading, key]) => (
-                        <th key={`${heading}-${key}`} className="px-5 py-3 text-[11px] font-semibold uppercase tracking-wider text-charcoal-muted">
-                          {heading && (
-                            <button type="button" onClick={() => toggleSort(key)} className="inline-flex items-center gap-1">
-                              {heading}
-                              {sortKey === key && (sortDirection === 'asc' ? <ArrowUp className="w-3 h-3" /> : <ArrowDown className="w-3 h-3" />)}
-                            </button>
-                          )}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-beige-200">
-                    {pagedOrders.map((o) => {
-                      const next = nextOrderStatus[o.status];
-                      const balanceCents = Math.max(0, o.totalCents - o.paidCents);
-                      const payState = getOrderPaymentStatus(o);
-                      const branch = branches.find((b) => b.id === o.branchId);
-                      const deliveryMs = o.deliveryDate ? new Date(`${o.deliveryDate}T00:00:00`).getTime() : null;
-                      const todayMs = new Date(`${todayStr}T00:00:00`).getTime();
-                      const daysUntilDelivery = deliveryMs === null ? null : Math.ceil((deliveryMs - todayMs) / 86_400_000);
-                      const dueLabel =
-                        daysUntilDelivery === null || o.status === 'fulfilled' || o.status === 'cancelled'
-                          ? null
-                          : daysUntilDelivery < 0
-                            ? `${Math.abs(daysUntilDelivery)} days late`
-                            : `Due in ${daysUntilDelivery} days`;
-                      return (
-                        <tr
-                          key={o.id}
-                          tabIndex={0}
-                          onClick={() => setSelectedOrderId(o.id)}
-                          onKeyDown={(event) => {
-                            if (event.key === 'Enter' || event.key === ' ') {
-                              event.preventDefault();
-                              setSelectedOrderId(o.id);
-                            }
-                          }}
-                          className="cursor-pointer hover:bg-cream-100/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-green-700 transition-colors"
+            <Card className="overflow-hidden border-beige-200">
+              <DataTable label={t('orders.tabOrders')} minWidth={isKitchen ? 910 : 1030}>
+                <colgroup>
+                  <col style={{ width: 110 }} />
+                  <col style={{ width: 200 }} />
+                  <col />
+                  <col style={{ width: 140 }} />
+                  {!isKitchen && <col style={{ width: 120 }} />}
+                  <col style={{ width: 120 }} />
+                  <col style={{ width: 60 }} />
+                </colgroup>
+                <thead>
+                  <tr className="text-left">
+                    {[
+                      [t('col.orderRef'), 'reference'],
+                      [t('orders.customer'), 'customer'],
+                      [t('orders.items'), 'items'],
+                      [t('col.due'), 'deliveryDate'],
+                      ...(!isKitchen ? [[t('orders.balance'), 'totalCents']] : []),
+                      [t('col.status'), 'status'],
+                    ].map(([heading, key]) => (
+                      <th
+                        key={heading}
+                        scope="col"
+                        className="sticky top-0 z-20 border-b border-beige-200 bg-beige-100 px-4 py-3 text-xs font-semibold text-charcoal-muted"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => toggleSort(key as typeof sortKey)}
+                          className={`inline-flex items-center gap-1 whitespace-nowrap ${key === 'totalCents' ? 'justify-end' : ''}`}
                         >
-                          <td className="px-5 py-3.5 font-mono font-semibold text-green-800">
-                            <Link to={`/bms/orders/${o.id}`} onClick={(event) => event.stopPropagation()} className="hover:underline">
-                              {o.reference}
-                            </Link>
-                            <p className="font-sans text-[11px] font-normal text-charcoal-muted">
-                              {dateTimeLabel(o.createdAt)}
-                            </p>
-                          </td>
-                          <td className="px-5 py-3.5">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <p className="font-medium text-charcoal">{o.customerName}</p>
-                              {o.fulfillmentChannel === 'direct_kitchen' && (
-                                <Badge tone="brand">{t('orders.directKitchenBadge')}</Badge>
-                              )}
-                            </div>
-                            <p className="text-xs text-charcoal-muted truncate max-w-[260px]">
-                              {o.lines.map((l) => `${l.quantity}× ${l.productName}`).join(', ')}
-                            </p>
-                            {!isKitchen && (
-                              <p className="text-[11px] text-charcoal-soft">
-                                {o.soldBy ? `${t('pos.soldBy')}: ${o.soldBy}` : ''}
-                                {branch ? ` · ${branch.code}` : ''}
-                              </p>
+                          {heading}
+                          {sortKey === key && (sortDirection === 'asc' ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />)}
+                        </button>
+                      </th>
+                    ))}
+                    <th scope="col" aria-label={t('orders.actions')} className="sticky right-0 top-0 z-30 border-b border-beige-200 bg-beige-100 px-4 py-3">
+                      <span className="sr-only">{t('orders.actions')}</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-beige-200">
+                  {pagedOrders.map((order, rowIndex) => {
+                    const balanceCents = Math.max(0, order.totalCents - order.paidCents);
+                    const itemSummary = order.lines.map((line) => `${line.quantity}× ${line.productName}`).join(', ');
+                    const deliveryMs = order.deliveryDate ? new Date(`${order.deliveryDate}T00:00:00`).getTime() : null;
+                    const todayMs = new Date(`${todayStr}T00:00:00`).getTime();
+                    const daysUntilDelivery = deliveryMs === null ? null : Math.ceil((deliveryMs - todayMs) / 86_400_000);
+                    const isOverdue = daysUntilDelivery !== null && daysUntilDelivery < 0 && order.status !== 'fulfilled' && order.status !== 'cancelled';
+                    const isDueSoon = daysUntilDelivery !== null && daysUntilDelivery >= 0 && daysUntilDelivery <= 3 && order.status !== 'fulfilled' && order.status !== 'cancelled';
+                    const ethiopianDate = order.deliveryDate ? toEthiopianDate(order.deliveryDate) : null;
+                    const rowAction = primaryActionFor(order);
+                    const canRecordPayment = !isKitchen && canPay && order.status !== 'cancelled' && balanceCents > 0;
+                    const deliveryColor = isOverdue ? 'text-red-700' : isDueSoon ? 'text-amber-700' : 'text-charcoal';
+                    return (
+                      <tr
+                        key={order.id}
+                        tabIndex={0}
+                        onClick={() => setSelectedOrderId(order.id)}
+                        onKeyDown={(event) => {
+                          if (event.target instanceof HTMLElement && event.target.closest('a, button, summary, input, select')) return;
+                          if (event.key === 'Enter' || event.key === ' ') {
+                            event.preventDefault();
+                            setSelectedOrderId(order.id);
+                          }
+                        }}
+                        className="group h-14 cursor-pointer transition-colors hover:bg-cream-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-green-700"
+                      >
+                        <td className="whitespace-nowrap px-4 py-0 font-mono text-[13px] font-semibold tabular-nums text-green-800">
+                          <span title={order.reference}>{order.reference}</span>
+                        </td>
+                        <td title={order.customerName} className="truncate whitespace-nowrap px-4 py-0 text-sm font-semibold text-charcoal">
+                          {order.customerName}
+                        </td>
+                        <td title={itemSummary} className="truncate whitespace-nowrap px-4 py-0 text-[13px] text-charcoal-muted">
+                          {itemSummary}
+                        </td>
+                        <td
+                          title={order.deliveryDate ? dateLabel(order.deliveryDate) : undefined}
+                          className={`whitespace-nowrap px-4 py-0 text-[13px] ${deliveryColor}`}
+                        >
+                          {ethiopianDate
+                            ? `${ethiopianDate.day} ${language === 'am' ? ethiopianDate.monthNameAm : ethiopianDate.monthNameEn}`
+                            : '—'}
+                        </td>
+                        {!isKitchen && (
+                          <td className="whitespace-nowrap px-4 py-0 text-right text-sm font-semibold tabular-nums">
+                            {balanceCents > 0 ? (
+                              <span className="text-red-700" title={formatMoney(balanceCents)} aria-label={formatMoney(balanceCents)}>
+                                {Math.round(balanceCents / 100).toLocaleString()}
+                              </span>
+                            ) : (
+                              <span className="text-green-700" title={t('orders.paid')} aria-label={t('orders.paid')}>✓</span>
                             )}
                           </td>
-                          <td className="px-5 py-3.5 text-charcoal-soft">{t(`order.${o.kind}`)}</td>
-                          <td className="px-5 py-3.5 text-charcoal-muted">
-                            {o.deliveryDate ? (
-                              <div>
-                                <p>{formatEthiopianDate(o.deliveryDate, 'en')}</p>
-                                <p className="text-[11px] text-charcoal-soft">{o.deliveryDate}</p>
-                                {dueLabel && (
-                                  <p className={`text-[11px] font-semibold ${daysUntilDelivery !== null && daysUntilDelivery < 0 ? 'text-red-700' : 'text-amber-700'}`}>
-                                    {dueLabel}
-                                  </p>
-                                )}
-                              </div>
-                            ) : o.createdAt.slice(0, 10)}
-                          </td>
-                          {!isKitchen && <td className="px-5 py-3.5 space-y-1">
-                            <div className="flex items-center gap-2">
-                              <span className="font-semibold text-charcoal">{formatMoney(o.totalCents)}</span>
-                              <Badge
-                                tone={
-                                  payState === 'paid'
-                                    ? 'success'
-                                    : payState === 'partial'
-                                      ? 'warning'
-                                      : 'danger'
-                                }
-                              >
-                                {t(`payStatus.${payState}`)}
-                              </Badge>
-                            </div>
-                            {o.status !== 'cancelled' && (
-                              <p className="text-[11px] text-charcoal-muted">
-                                Paid {formatMoney(o.paidCents)}
-                                {balanceCents > 0 ? ` · Left ${formatMoney(balanceCents)}` : ''}
-                                {o.bankName ? ` · ${o.bankName}` : ''}
-                              </p>
-                            )}
-                          </td>}
-                          <td className="px-5 py-3.5">
-                            <Badge tone={statusTone(o.status)} dot>
-                              {t(`status.${displayStatus(o.status)}`)}
-                            </Badge>
-                          </td>
-                          <td className="px-5 py-3.5 text-right">
-                            <div className="flex justify-end gap-2">
-                              <Link to={`/bms/orders/${o.id}`}>
-                                <Button size="sm" variant="ghost">
-                                  {t('action.view')}
-                                </Button>
-                              </Link>
-                              {!isKitchen && canPay && o.status !== 'cancelled' && balanceCents > 0 && (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    setPaymentOrderId(o.id);
-                                    setPaymentAmount((balanceCents / 100).toFixed(2));
-                                  }}
-                                >
-                                  Record payment
-                                </Button>
-                              )}
-                              {canDeliver &&
-                                (o.kitchenStatus === 'received_at_shop' || o.kitchenStatus === 'out_for_delivery') &&
-                                o.status !== 'fulfilled' && (
-                                  <Button
-                                    size="sm"
-                                    onClick={(event) => {
-                                      event.stopPropagation();
-                                      requestDelivery(o.id);
-                                    }}
-                                  >
-                                    Mark delivered
-                                  </Button>
-                                )}
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                icon={<Printer className="w-3.5 h-3.5" />}
-                                aria-label={`Print ${o.reference}`}
+                        )}
+                        <td className="whitespace-nowrap px-4 py-0">
+                          <Badge
+                            tone={statusTone(order.status)}
+                            className="min-w-0 !gap-1 !px-2 !py-0.5 !text-xs"
+                            title={t(`status.${displayStatus(order.status)}`)}
+                          >
+                            <span className="max-w-[88px] truncate">{t(`status.${displayStatus(order.status)}`)}</span>
+                          </Badge>
+                        </td>
+                        <td className="sticky right-0 z-10 bg-white px-4 py-0 shadow-[-8px_0_10px_-10px_rgba(55,43,31,0.45)] group-hover:bg-cream-50">
+                          <details className="group relative" onClick={(event) => event.stopPropagation()}>
+                            <summary
+                              aria-label={t('orders.rowActions')}
+                              title={t('orders.rowActions')}
+                              className="mx-auto flex h-7 w-7 cursor-pointer list-none items-center justify-center rounded text-charcoal-muted hover:bg-beige-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700 [&::-webkit-details-marker]:hidden"
+                            >
+                              <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+                            </summary>
+                            <div className={`absolute right-0 z-50 min-w-44 rounded-lg border border-beige-200 bg-white p-1 shadow-lift ${rowIndex === 0 ? 'top-full' : 'bottom-full'}`}>
+                              <Link
+                                to={`/bms/orders/${order.id}`}
                                 onClick={(event) => {
                                   event.stopPropagation();
-                                  setSelectedOrderId(o.id);
-                                  window.setTimeout(() => window.print(), 0);
+                                  event.currentTarget.closest('details')?.removeAttribute('open');
                                 }}
+                                className="block whitespace-nowrap rounded px-3 py-2 text-sm text-charcoal hover:bg-beige-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700"
                               >
-                                Print
-                              </Button>
-                              {canManage && next && (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
+                                {t('action.view')}
+                              </Link>
+                              {rowAction && rowAction.label !== t('orders.recordPaymentAction') && (
+                                <button
+                                  type="button"
                                   onClick={(event) => {
                                     event.stopPropagation();
-                                    requestStatusChange(o.id, next);
+                                    rowAction.onClick();
+                                    event.currentTarget.closest('details')?.removeAttribute('open');
                                   }}
+                                  className="block w-full whitespace-nowrap rounded px-3 py-2 text-left text-sm text-charcoal hover:bg-beige-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700"
                                 >
-                                  {t(`status.${displayStatus(next)}`)}
-                                </Button>
+                                  {rowAction.label}
+                                </button>
+                              )}
+                              {canRecordPayment && (
+                                <button
+                                  type="button"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    openPayment(order);
+                                    event.currentTarget.closest('details')?.removeAttribute('open');
+                                  }}
+                                  className="block w-full whitespace-nowrap rounded px-3 py-2 text-left text-sm text-charcoal hover:bg-beige-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700"
+                                >
+                                  {t('orders.recordPaymentAction')}
+                                </button>
+                              )}
+                              {!isKitchen && (
+                                <button
+                                  type="button"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    setSelectedOrderId(order.id);
+                                    event.currentTarget.closest('details')?.removeAttribute('open');
+                                    window.setTimeout(() => window.print(), 0);
+                                  }}
+                                  className="block w-full whitespace-nowrap rounded px-3 py-2 text-left text-sm text-charcoal hover:bg-beige-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700"
+                                >
+                                  {t('orders.printInvoice')}
+                                </button>
+                              )}
+                              {canManage && order.status !== 'fulfilled' && order.status !== 'cancelled' && (
+                                <button
+                                  type="button"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    handleCancelOrder(order);
+                                    event.currentTarget.closest('details')?.removeAttribute('open');
+                                  }}
+                                  className="block w-full whitespace-nowrap rounded px-3 py-2 text-left text-sm text-red-700 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-700"
+                                >
+                                  {t('orders.cancelAction')}
+                                </button>
                               )}
                             </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                          </details>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </DataTable>
             </Card>
           )}
           {filteredOrders.length > 0 && (
-            <div className="flex items-center justify-between gap-3 mt-4 text-sm">
+            <div className="mt-6 flex items-center justify-between gap-3 text-sm">
               <span className="text-charcoal-muted">
-                Showing {currentPage * pageSize + 1}–{Math.min((currentPage + 1) * pageSize, sortedOrders.length)} of {sortedOrders.length}
+                {t('orders.paginationRange')
+                  .replace('{start}', String(currentPage * pageSize + 1))
+                  .replace('{end}', String(Math.min((currentPage + 1) * pageSize, sortedOrders.length)))
+                  .replace('{total}', String(sortedOrders.length))}
               </span>
               <div className="flex gap-2">
-                <Button variant="outline" size="sm" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>Previous</Button>
-                <span className="self-center text-charcoal-muted">Page {currentPage + 1} of {pageCount}</span>
-                <Button variant="outline" size="sm" disabled={currentPage + 1 >= pageCount} onClick={() => setPage(currentPage + 1)}>Next</Button>
+                <Button variant="outline" size="sm" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>{t('orders.previousPage')}</Button>
+                <span className="self-center whitespace-nowrap text-charcoal-muted">
+                  {t('orders.paginationPage').replace('{current}', String(currentPage + 1)).replace('{total}', String(pageCount))}
+                </span>
+                <Button variant="outline" size="sm" disabled={currentPage + 1 >= pageCount} onClick={() => setPage(currentPage + 1)}>{t('orders.nextPage')}</Button>
               </div>
             </div>
           )}
         </>
       ) : (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex-1 min-w-[220px] relative">
-              <Search className="w-4 h-4 text-charcoal-muted absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <Input
-                value={salesQuery}
-                onChange={(e) => setSalesQuery(e.target.value)}
-                placeholder={t('orders.searchSales')}
-                className="pl-10"
-              />
+        <div className="space-y-6">
+          <section className="space-y-3">
+            <div className="grid grid-cols-1 items-end gap-3 min-[768px]:grid-cols-[minmax(0,1fr)_auto]">
+              <div className="relative min-w-0">
+                <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-charcoal-muted" />
+                <Input
+                  value={salesQuery}
+                  onChange={(event) => setSalesQuery(event.target.value)}
+                  placeholder={t('orders.searchSales')}
+                  aria-label={t('orders.searchSales')}
+                  className="min-w-0 [&>input]:pl-10"
+                  inputMode="search"
+                />
+              </div>
+              <Button variant="outline" icon={<Printer className="h-4 w-4" />} onClick={handleExport}>
+                {t('orders.export')}
+              </Button>
             </div>
-            <div className="w-44">
+            <div className="grid grid-cols-1 gap-3 min-[768px]:grid-cols-2">
               <Select
+                label={t('orders.filter.method')}
                 value={salesMethodFilter}
-                onChange={(e) => setSalesMethodFilter(e.target.value as 'all' | AdminPaymentMethod)}
-                aria-label="Filter payment method"
-                label="Method"
+                onChange={(event) => setSalesMethodFilter(event.target.value as 'all' | AdminPaymentMethod)}
               >
                 <option value="all">{t('finance.allMethods')}</option>
-                {paymentMethods.map((m) => (
-                  <option key={m} value={m}>
-                    {t(`payment.${m}`)}
-                  </option>
+                {paymentMethods.map((method) => (
+                  <option key={method} value={method}>{t(`payment.${method}`)}</option>
                 ))}
               </Select>
+              <DateRangeFilter
+                label={t('orders.filter.dateRange')}
+                fromLabel={t('orders.filter.from')}
+                toLabel={t('orders.filter.to')}
+                placeholder={t('orders.filter.datePlaceholder')}
+                from={salesDateFrom}
+                to={salesDateTo}
+                onFromChange={setSalesDateFrom}
+                onToChange={setSalesDateTo}
+              />
             </div>
-            <div className="w-40">
-              <Select
-                value={salesPeriod}
-                onChange={(e) => setSalesPeriod(e.target.value as 'today' | 'week' | 'month' | 'all')}
-                aria-label="Sales period"
-                label="Period"
-              >
-                <option value="today">{t('dashboard.period.today')}</option>
-                <option value="week">{t('dashboard.period.week')}</option>
-                <option value="month">{t('dashboard.period.month')}</option>
-                <option value="all">{t('finance.allDates')}</option>
-              </Select>
-            </div>
-            <Select
-              label="Payment status"
-              value={salesStatusFilter}
-              onChange={(e) => setSalesStatusFilter(e.target.value as typeof salesStatusFilter)}
-              className="w-44"
-            >
-              <option value="all">{t('common.all')}</option>
-              <option value="unpaid">{t('payStatus.unpaid')}</option>
-              <option value="partial">{t('payStatus.partial')}</option>
-              <option value="paid">{t('payStatus.paid')}</option>
-            </Select>
-            <Input label="From" type="date" value={salesDateFrom} onChange={(e) => { setSalesDateFrom(e.target.value); setPage(0); }} className="w-40" />
-            <Input label="To" type="date" value={salesDateTo} onChange={(e) => { setSalesDateTo(e.target.value); setPage(0); }} className="w-40" />
-            <Button variant="outline" icon={<Printer className="w-4 h-4" />} onClick={handleExport}>Export CSV / Excel</Button>
-            <div className="rounded-lg bg-green-50 border border-green-200 px-3.5 py-2 text-sm">
-              <span className="text-green-900 mr-2">{t('finance.filteredTotal')}:</span>
-              <strong className="font-display text-green-900">{formatMoney(filteredSalesTotalCents)}</strong>
-            </div>
-          </div>
+            <details className="group">
+              <summary className="w-fit cursor-pointer text-sm font-medium text-green-800 underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700">
+                {t('orders.moreFilters')}
+              </summary>
+              <div className="mt-3 grid grid-cols-1 gap-3 sm:max-w-sm">
+                <Select
+                  value={salesPeriod}
+                  onChange={(event) => setSalesPeriod(event.target.value as typeof salesPeriod)}
+                  aria-label={t('orders.filter.period')}
+                  label={t('orders.filter.period')}
+                >
+                  <option value="today">{t('dashboard.period.today')}</option>
+                  <option value="week">{t('dashboard.period.week')}</option>
+                  <option value="month">{t('dashboard.period.month')}</option>
+                  <option value="all">{t('finance.allDates')}</option>
+                </Select>
+              </div>
+            </details>
+          </section>
 
           {filteredSales.length === 0 ? (
             <EmptyState
@@ -956,97 +1013,159 @@ export function OrdersPage() {
               description={t('orders.noSalesDesc')}
             />
           ) : (
-            <Card className="overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm min-w-[920px]">
-                  <thead>
-                    <tr className="border-b border-beige-200 bg-beige-100/60 text-left">
-                      {[
-                        [t('col.receiptRef'), 'reference'],
-                        ['Customer', 'customer'],
-                        [t('col.itemsSold'), 'items'],
-                        [t('col.cashier'), 'soldBy'],
-                        [t('col.paymentMethod'), 'paymentMethod'],
-                        ['Payment status', 'salesPaymentStatus'],
-                        [t('col.dateTime'), 'createdAt'],
-                        [t('col.amount'), 'totalCents'],
-                        ['', 'createdAt'],
-                      ].map(([h, key]) => (
-                        <th key={h} className="px-5 py-3 text-[11px] font-semibold uppercase tracking-wider text-charcoal-muted">
-                          {h && (
-                            <button
-                              type="button"
-                              onClick={() => toggleSort(key as typeof sortKey)}
-                              className="inline-flex items-center gap-1"
+            <Card className="overflow-hidden border-beige-200">
+              <DataTable label={t('orders.tabSales')} minWidth={1010}>
+                <colgroup>
+                  <col style={{ width: 110 }} />
+                  <col style={{ width: 180 }} />
+                  <col />
+                  <col style={{ width: 130 }} />
+                  <col style={{ width: 140 }} />
+                  <col style={{ width: 110 }} />
+                  <col style={{ width: 60 }} />
+                </colgroup>
+                <thead>
+                  <tr className="text-left">
+                    {[
+                      [t('col.receiptRef'), 'reference'],
+                      [t('orders.customer'), 'customer'],
+                      [t('orders.items'), 'items'],
+                      [t('col.paymentMethod'), 'paymentMethod'],
+                      [t('col.date'), 'createdAt'],
+                      [t('col.amount'), 'totalCents'],
+                    ].map(([heading, key]) => (
+                      <th
+                        key={heading}
+                        scope="col"
+                        className={`sticky top-0 z-20 border-b border-beige-200 bg-beige-100 px-4 py-3 text-xs font-semibold text-charcoal-muted ${key === 'totalCents' ? 'text-right' : 'text-left'}`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => toggleSort(key as typeof sortKey)}
+                          className={`inline-flex items-center gap-1 whitespace-nowrap ${key === 'totalCents' ? 'justify-end' : ''}`}
+                        >
+                          {heading}
+                          {sortKey === key && (sortDirection === 'asc' ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />)}
+                        </button>
+                      </th>
+                    ))}
+                    <th scope="col" aria-label={t('orders.actions')} className="sticky right-0 top-0 z-30 border-b border-beige-200 bg-beige-100 px-4 py-3">
+                      <span className="sr-only">{t('orders.actions')}</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-beige-200">
+                  {pagedSales.map((sale, rowIndex) => {
+                    const balanceCents = Math.max(0, sale.totalCents - sale.paidCents);
+                    const itemSummary = sale.lines.map((line) => `${line.quantity}× ${line.productName}`).join(', ');
+                    const ethiopianDate = toEthiopianDate(sale.createdAt);
+                    const methodLabel = t(`payment.${sale.paymentMethod ?? 'cash'}`);
+                    return (
+                      <tr
+                        key={sale.id}
+                        tabIndex={0}
+                        onClick={() => setSelectedOrderId(sale.id)}
+                        onKeyDown={(event) => {
+                          if (event.target instanceof HTMLElement && event.target.closest('a, button, summary, input, select')) return;
+                          if (event.key === 'Enter' || event.key === ' ') {
+                            event.preventDefault();
+                            setSelectedOrderId(sale.id);
+                          }
+                        }}
+                        className="group h-14 cursor-pointer transition-colors hover:bg-cream-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-green-700"
+                      >
+                        <td className="whitespace-nowrap px-4 py-0 font-mono text-xs font-semibold tabular-nums text-green-800">
+                          <span title={sale.reference}>{sale.reference}</span>
+                        </td>
+                        <td title={sale.customerName} className="truncate whitespace-nowrap px-4 py-0 text-xs font-semibold text-charcoal">
+                          {sale.customerName}
+                        </td>
+                        <td title={itemSummary} className="truncate whitespace-nowrap px-4 py-0 text-[11px] text-charcoal-muted">
+                          {itemSummary}
+                        </td>
+                        <td
+                          title={methodLabel}
+                          className="truncate whitespace-nowrap px-4 py-0 text-xs font-medium text-charcoal"
+                        >
+                          {methodLabel}
+                        </td>
+                        <td title={dateLabel(sale.createdAt)} className="whitespace-nowrap px-4 py-0 text-xs text-charcoal">
+                          {ethiopianDate.day} {language === 'am' ? ethiopianDate.monthNameAm : ethiopianDate.monthNameEn}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-0 text-right text-xs font-semibold tabular-nums text-green-800">
+                          {formatMoney(sale.totalCents)}
+                        </td>
+                        <td className="sticky right-0 z-10 bg-white px-4 py-0 text-center shadow-[-8px_0_10px_-10px_rgba(55,43,31,0.45)] group-hover:bg-cream-50">
+                          <details className="group relative" onClick={(event) => event.stopPropagation()}>
+                            <summary
+                              aria-label={t('orders.rowActions')}
+                              title={t('orders.rowActions')}
+                              className="mx-auto flex h-7 w-7 cursor-pointer list-none items-center justify-center rounded text-charcoal-muted hover:bg-beige-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700 [&::-webkit-details-marker]:hidden"
                             >
-                              {h}
-                              {sortKey === key && (sortDirection === 'asc' ? <ArrowUp className="w-3 h-3" /> : <ArrowDown className="w-3 h-3" />)}
-                            </button>
-                          )}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-beige-200">
-                    {pagedSales.map((s) => (
-                      <tr key={s.id} className="hover:bg-cream-100/60 transition-colors">
-                        <td className="px-5 py-3.5 font-mono font-semibold text-green-800">
-                          <Link to={`/bms/orders/${s.id}`} className="hover:underline">
-                            {s.reference}
-                          </Link>
-                        </td>
-                        <td className="px-5 py-3.5 text-charcoal">{s.customerName}</td>
-                        <td className="px-5 py-3.5">
-                          <p className="font-medium text-charcoal">
-                            {s.lines.map((l) => `${l.quantity}× ${l.productName}`).join(', ')}
-                          </p>
-                        </td>
-                        <td className="px-5 py-3.5 text-xs font-medium text-charcoal-soft">
-                          {s.soldBy ?? 'Staff'}
-                        </td>
-                        <td className="px-5 py-3.5">
-                          <p className="font-medium text-charcoal">
-                            {t(`payment.${s.paymentMethod ?? 'cash'}`)}
-                          </p>
-                          {s.bankName && (
-                            <p className="text-[11px] text-green-800 font-medium">{s.bankName}</p>
-                          )}
-                        </td>
-                        <td className="px-5 py-3.5">
-                          <Badge tone={getOrderPaymentStatus(s) === 'paid' ? 'success' : getOrderPaymentStatus(s) === 'partial' ? 'warning' : 'danger'}>
-                            {t(`payStatus.${getOrderPaymentStatus(s)}`)}
-                          </Badge>
-                        </td>
-                        <td className="px-5 py-3.5 text-xs text-charcoal-muted whitespace-nowrap">
-                          <p>{formatEthiopianDate(s.createdAt, 'en')}</p>
-                          <p>{dateTimeLabel(s.createdAt)}</p>
-                        </td>
-                        <td className="px-5 py-3.5 font-semibold text-green-800 whitespace-nowrap">
-                          {formatMoney(s.totalCents)}
-                        </td>
-                        <td className="px-5 py-3.5 text-right">
-                          <Link to={`/bms/orders/${s.id}`}>
-                            <Button size="sm" variant="ghost">
-                              {t('action.view')}
-                            </Button>
-                          </Link>
+                              <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+                            </summary>
+                            <div className={`absolute right-0 z-50 min-w-44 rounded-lg border border-beige-200 bg-white p-1 text-left shadow-lift ${rowIndex === 0 ? 'top-full' : 'bottom-full'}`}>
+                              <Link
+                                to={`/bms/orders/${sale.id}`}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  event.currentTarget.closest('details')?.removeAttribute('open');
+                                }}
+                                className="block whitespace-nowrap rounded px-3 py-2 text-sm text-charcoal hover:bg-beige-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700"
+                              >
+                                {t('action.view')}
+                              </Link>
+                              {!isKitchen && canPay && sale.status !== 'cancelled' && balanceCents > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    openPayment(sale);
+                                    event.currentTarget.closest('details')?.removeAttribute('open');
+                                  }}
+                                  className="block w-full whitespace-nowrap rounded px-3 py-2 text-left text-sm text-charcoal hover:bg-beige-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700"
+                                >
+                                  {t('orders.recordPaymentAction')}
+                                </button>
+                              )}
+                              {!isKitchen && (
+                                <button
+                                  type="button"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    setSelectedOrderId(sale.id);
+                                    event.currentTarget.closest('details')?.removeAttribute('open');
+                                    window.setTimeout(() => window.print(), 0);
+                                  }}
+                                  className="block w-full whitespace-nowrap rounded px-3 py-2 text-left text-sm text-charcoal hover:bg-beige-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700"
+                                >
+                                  {t('orders.printInvoice')}
+                                </button>
+                              )}
+                            </div>
+                          </details>
                         </td>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    );
+                  })}
+                </tbody>
+              </DataTable>
             </Card>
           )}
           {filteredSales.length > 0 && (
             <div className="flex items-center justify-between gap-3 text-sm">
               <span className="text-charcoal-muted">
-                Showing {currentPage * pageSize + 1}–{Math.min((currentPage + 1) * pageSize, sortedSales.length)} of {sortedSales.length}
+                {t('orders.paginationRange')
+                  .replace('{start}', String(currentPage * pageSize + 1))
+                  .replace('{end}', String(Math.min((currentPage + 1) * pageSize, sortedSales.length)))
+                  .replace('{total}', String(sortedSales.length))}
               </span>
               <div className="flex gap-2">
-                <Button variant="outline" size="sm" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>Previous</Button>
-                <span className="self-center text-charcoal-muted">Page {currentPage + 1} of {pageCount}</span>
-                <Button variant="outline" size="sm" disabled={currentPage + 1 >= pageCount} onClick={() => setPage(currentPage + 1)}>Next</Button>
+                <Button variant="outline" size="sm" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>{t('orders.previousPage')}</Button>
+                <span className="self-center whitespace-nowrap text-charcoal-muted">
+                  {t('orders.paginationPage').replace('{current}', String(currentPage + 1)).replace('{total}', String(pageCount))}
+                </span>
+                <Button variant="outline" size="sm" disabled={currentPage + 1 >= pageCount} onClick={() => setPage(currentPage + 1)}>{t('orders.nextPage')}</Button>
               </div>
             </div>
           )}
@@ -1057,7 +1176,7 @@ export function OrdersPage() {
         <div className="fixed inset-0 z-[60] flex justify-end" role="presentation">
           <button
             type="button"
-            aria-label="Close order details"
+            aria-label={t('orders.closeDetails')}
             className="absolute inset-0 bg-charcoal/45"
             onClick={() => setSelectedOrderId(null)}
           />
@@ -1071,10 +1190,11 @@ export function OrdersPage() {
               <div>
                 <h2 id="order-drawer-title" className="font-display text-xl font-semibold text-charcoal">{selectedOrder.reference}</h2>
                 <p className="mt-1 text-sm text-charcoal-muted">{selectedOrder.customerName}</p>
+                <p className="mt-1 text-xs text-charcoal-muted">{t('orders.created')}: {dateTimeLabel(selectedOrder.createdAt)}</p>
               </div>
               <button
                 type="button"
-                aria-label="Close order details"
+                aria-label={t('orders.closeDetails')}
                 onClick={() => setSelectedOrderId(null)}
                 className="rounded-full p-2 text-charcoal-muted hover:bg-beige-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700"
               >
@@ -1085,14 +1205,24 @@ export function OrdersPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <Badge tone={statusTone(selectedOrder.status)} dot>{t(`status.${displayStatus(selectedOrder.status)}`)}</Badge>
                 <Badge tone="neutral">{t(`order.${selectedOrder.kind}`)}</Badge>
+                {selectedOrder.fulfillmentChannel === 'direct_kitchen' && (
+                  <Badge tone="brand">{t('orders.directKitchenBadge')}</Badge>
+                )}
+                {!isKitchen && (
+                  <Badge tone={getOrderPaymentStatus(selectedOrder) === 'paid' ? 'success' : getOrderPaymentStatus(selectedOrder) === 'partial' ? 'warning' : 'danger'}>
+                    {t(`payStatus.${getOrderPaymentStatus(selectedOrder)}`)}
+                  </Badge>
+                )}
                 {selectedOrder.deliveryDate && (
                   <span className="text-sm text-charcoal-muted">
-                    Due {formatEthiopianDate(selectedOrder.deliveryDate, 'en')} ({selectedOrder.deliveryDate})
+                    {t('orders.detailDue')
+                      .replace('{ethiopian}', formatEthiopianDate(selectedOrder.deliveryDate, language))
+                      .replace('{gregorian}', dateLabel(selectedOrder.deliveryDate))}
                   </span>
                 )}
               </div>
               <section className="rounded-xl border border-beige-200">
-                <h3 className="border-b border-beige-200 px-4 py-3 text-sm font-semibold text-charcoal">Items</h3>
+                <h3 className="border-b border-beige-200 px-4 py-3 text-sm font-semibold text-charcoal">{t('orders.items')}</h3>
                 <ul className="divide-y divide-beige-100 px-4">
                   {selectedOrder.lines.map((line, index) => (
                     <li key={`${selectedOrder.id}-${index}`} className="flex justify-between gap-4 py-3 text-sm">
@@ -1104,44 +1234,34 @@ export function OrdersPage() {
               </section>
               {!isKitchen && (
                 <section className="rounded-xl bg-cream-50 p-4 text-sm">
-                  <div className="flex justify-between"><span>Total</span><strong>{formatMoney(selectedOrder.totalCents)}</strong></div>
-                  <div className="mt-2 flex justify-between text-charcoal-muted"><span>Paid</span><span>{formatMoney(selectedOrder.paidCents)}</span></div>
-                  <div className="mt-2 flex justify-between text-charcoal-muted"><span>Balance</span><span>{formatMoney(Math.max(0, selectedOrder.totalCents - selectedOrder.paidCents))}</span></div>
+                  <div className="flex justify-between"><span>{t('pos.total')}</span><strong>{formatMoney(selectedOrder.totalCents)}</strong></div>
+                  <div className="mt-2 flex justify-between text-charcoal-muted"><span>{t('orders.paid')}</span><span>{formatMoney(selectedOrder.paidCents)}</span></div>
+                  <div className="mt-2 flex justify-between text-charcoal-muted"><span>{t('orders.balance')}</span><span>{formatMoney(Math.max(0, selectedOrder.totalCents - selectedOrder.paidCents))}</span></div>
+                </section>
+              )}
+              {!isKitchen && (selectedOrder.soldBy || selectedOrder.paymentMethod || selectedOrder.bankName) && (
+                <section className="rounded-xl border border-beige-200 p-4 text-sm">
+                  {selectedOrder.soldBy && (
+                    <p><span className="text-charcoal-muted">{t('pos.soldBy')}: </span><span className="font-medium text-charcoal">{selectedOrder.soldBy}</span></p>
+                  )}
+                  {selectedOrder.paymentMethod && (
+                    <p className="mt-1"><span className="text-charcoal-muted">{t('col.paymentMethod')}: </span><span className="font-medium text-charcoal">{t(`payment.${selectedOrder.paymentMethod}`)}</span></p>
+                  )}
+                  {selectedOrder.bankName && (
+                    <p className="mt-1"><span className="text-charcoal-muted">{t('pos.bankName')}: </span><span className="font-medium text-charcoal">{selectedOrder.bankName}</span></p>
+                  )}
                 </section>
               )}
               {selectedOrder.notes && (
                 <section>
-                  <h3 className="text-sm font-semibold text-charcoal">Notes</h3>
+                  <h3 className="text-sm font-semibold text-charcoal">{t('orders.notes')}</h3>
                   <p className="mt-1 whitespace-pre-wrap text-sm text-charcoal-muted">{selectedOrder.notes}</p>
                 </section>
               )}
               {selectedOrder.statusOverrideReason && !isKitchen && (
-                <p className="text-xs text-charcoal-muted">Last status override: {selectedOrder.statusOverrideReason}</p>
+                <p className="text-xs text-charcoal-muted">{t('orders.lastStatusOverride')}: {selectedOrder.statusOverrideReason}</p>
               )}
             </div>
-            <footer className="flex flex-wrap justify-end gap-2 border-t border-beige-200 px-6 py-4">
-              <Link to={`/bms/orders/${selectedOrder.id}`}><Button variant="ghost">{t('action.view')}</Button></Link>
-              {!isKitchen && canPay && selectedOrder.status !== 'cancelled' && selectedOrder.totalCents > selectedOrder.paidCents && (
-                <Button
-                  variant="outline"
-                  onClick={() => {
-                    setPaymentOrderId(selectedOrder.id);
-                    setPaymentAmount(((selectedOrder.totalCents - selectedOrder.paidCents) / 100).toFixed(2));
-                  }}
-                >
-                  Record payment
-                </Button>
-              )}
-              {canDeliver && (selectedOrder.kitchenStatus === 'received_at_shop' || selectedOrder.kitchenStatus === 'out_for_delivery') && selectedOrder.status !== 'fulfilled' && (
-                <Button onClick={() => requestDelivery(selectedOrder.id)}>Mark delivered</Button>
-              )}
-              {canManage && selectedOrderNextStatus && (
-                <Button onClick={() => requestStatusChange(selectedOrder.id, selectedOrderNextStatus)}>
-                  {t(`status.${displayStatus(selectedOrderNextStatus)}`)}
-                </Button>
-              )}
-              <Button variant="outline" icon={<Printer className="h-4 w-4" />} onClick={() => window.print()}>Print</Button>
-            </footer>
           </aside>
         </div>
       )}
@@ -1149,13 +1269,13 @@ export function OrdersPage() {
       <Modal
         open={paymentOrder !== null}
         onClose={() => setPaymentOrderId(null)}
-        title="Record payment"
+        title={t('orders.recordPaymentAction')}
         subtitle={paymentOrder ? `${paymentOrder.reference} · Balance ${formatMoney(Math.max(0, paymentOrder.totalCents - paymentOrder.paidCents))}` : undefined}
         size="sm"
         footer={
           <>
             <Button variant="ghost" onClick={() => setPaymentOrderId(null)}>{t('action.cancel')}</Button>
-            <Button onClick={submitQuickPayment}>Save payment</Button>
+            <Button onClick={submitQuickPayment}>{t('action.save')}</Button>
           </>
         }
       >

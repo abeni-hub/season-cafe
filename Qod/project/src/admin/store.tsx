@@ -203,7 +203,7 @@ interface StoreValue {
   soundEnabled: boolean;
   setSoundEnabled: (enabled: boolean) => void;
   playTestChime: (urgency?: 'normal' | 'urgent') => void;
-  availableProductStock: (productId: string, location: InventoryLocation) => number;
+  availableProductStock: (productId: string, location: InventoryLocation, branchId?: string) => number;
   createSale: (input: CreateSaleInput) => SaleResult;
   createCustomOrder: (input: CreateCustomOrderInput) => SaleResult;
   advanceOrder: (id: string, status: AdminOrder['status'], overrideReason?: string) => ActionResult;
@@ -362,12 +362,19 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
   });
 
   const availableProductStock = useCallback(
-    (productId: string, location: InventoryLocation) => {
+    (productId: string, location: InventoryLocation, branchId?: string) => {
       const item = state.inventory.find((i) => i.id === `fin-${productId}`);
       if (!item) return 0;
+      const resolvedBranchId =
+        branchId ??
+        (location === 'home_bakery'
+          ? 'br-hq'
+          : state.activeBranchId !== 'all' ? state.activeBranchId : 'br-bole');
+      const branchStock = state.branchStocks?.[resolvedBranchId]?.[productId];
+      if (typeof branchStock === 'number') return branchStock;
       return location === 'home_bakery' ? item.homeQty : item.cafeQty;
     },
-    [state.inventory]
+    [state.activeBranchId, state.branchStocks, state.inventory]
   );
 
   const runCompleteBatch = (
@@ -526,12 +533,21 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
 
         let result: SaleResult = { ok: false, error: 'Unable to process sale.' };
         updateLedgerState((prev) => {
+          const branchId =
+            input.branchId ??
+            (input.location === 'home_bakery'
+              ? 'br-hq'
+              : prev.activeBranchId !== 'all' ? prev.activeBranchId : 'br-bole');
+          const stockLocation: InventoryLocation = branchId === 'br-hq' ? 'home_bakery' : 'cafe';
           const lines: AdminOrderLine[] = [];
           for (const entry of input.cart) {
             const product = prev.products.find((p) => p.id === entry.productId);
             if (!product) continue;
             const finItem = prev.inventory.find((i) => i.id === `fin-${product.id}`);
-            const locStock = input.location === 'home_bakery' ? (finItem?.homeQty ?? 0) : (finItem?.cafeQty ?? 0);
+            const branchStock = prev.branchStocks?.[branchId]?.[product.id];
+            const locStock =
+              branchStock ??
+              (stockLocation === 'home_bakery' ? (finItem?.homeQty ?? 0) : (finItem?.cafeQty ?? 0));
 
             if (input.mode === 'shelf' && (!product.available || entry.quantity > locStock)) {
               result = {
@@ -602,8 +618,7 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
             fulfillmentChannel:
               input.mode === 'kitchen' ? input.fulfillmentChannel ?? 'via_shop' : 'via_shop',
             branchId:
-              input.branchId ??
-              (prev.activeBranchId !== 'all' ? prev.activeBranchId : 'br-bole'),
+              branchId,
             customerName: input.customerName.trim() || 'Walk-in customer',
             customerId: input.customerId,
             lines,
@@ -626,20 +641,50 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
             createdAt: now,
             kitchenQueuedAt: input.mode === 'kitchen' ? now : undefined,
             deliveredAt: input.mode === 'shelf' ? now : undefined,
-            sourceLocation: input.location,
+            sourceLocation: stockLocation,
           };
 
           let next = prev;
           for (const l of lines) {
             if (l.shopQuantity > 0) {
-              next = applyFifoConsumption(next, {
-                itemId: `fin-${l.productId}`,
-                location: input.location,
-                quantity: l.shopQuantity,
-                reason: 'sale',
-                refId: reference,
-                note: input.mode === 'shelf' ? 'Shelf counter sale' : 'Immediate shop portion of split order',
-              }).state;
+              if (branchId === 'br-hq' || branchId === 'br-bole') {
+                next = applyFifoConsumption(next, {
+                  itemId: `fin-${l.productId}`,
+                  location: stockLocation,
+                  quantity: l.shopQuantity,
+                  reason: 'sale',
+                  refId: reference,
+                  note: input.mode === 'shelf' ? 'Shelf counter sale' : 'Immediate shop portion of split order',
+                }).state;
+              } else {
+                const branchStock = next.branchStocks[branchId] ?? {};
+                const currentQty = branchStock[l.productId] ?? 0;
+                next = {
+                  ...next,
+                  branchStocks: {
+                    ...next.branchStocks,
+                    [branchId]: {
+                      ...branchStock,
+                      [l.productId]: Math.max(0, currentQty - l.shopQuantity),
+                    },
+                  },
+                  movements: [
+                    {
+                      id: `mv-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+                      itemId: `fin-${l.productId}`,
+                      itemName: `${l.productName} (${prev.branches.find((branch) => branch.id === branchId)?.code ?? branchId})`,
+                      location: 'cafe',
+                      branchId,
+                      reason: 'sale',
+                      quantity: -l.shopQuantity,
+                      refId: reference,
+                      note: input.mode === 'shelf' ? 'Branch shelf counter sale' : 'Immediate branch portion of split order',
+                      createdAt: now,
+                    },
+                    ...next.movements,
+                  ],
+                };
+              }
             }
           }
 
@@ -1817,6 +1862,12 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
               ...prev,
               products: [...prev.products, created],
               inventory: [...prev.inventory, finishedItem],
+              branchStocks: Object.fromEntries(
+                prev.branches.map((branch) => [
+                  branch.id,
+                  { ...(prev.branchStocks[branch.id] ?? {}), [uniqueId]: 0 },
+                ])
+              ),
               recipes: [...prev.recipes, recipe],
             },
             'added catalogue product',
@@ -2301,6 +2352,7 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
                   itemId: finItem.id,
                   itemName: `${finItem.name} (${branch.code})`,
                   location: 'cafe',
+                  branchId: toBranchId,
                   reason: 'transfer',
                   quantity: qty,
                   refId: ref,
@@ -2313,7 +2365,10 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
           }
 
           const currentBranchMap = next.branchStocks[toBranchId] ?? {};
-          const nextBranchQty = (currentBranchMap[productId] ?? 0) + qty;
+          const nextBranchQty =
+            toBranchId === 'br-bole'
+              ? currentBranchMap[productId] ?? 0
+              : (currentBranchMap[productId] ?? 0) + qty;
           const trf: StockTransfer = {
             id: `trf-${Date.now()}`,
             reference: ref,
@@ -2321,6 +2376,8 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
             itemName: `${product.name} → ${branch.name}`,
             fromLocation: 'home_bakery',
             toLocation: 'cafe',
+            fromBranchId: 'br-hq',
+            toBranchId,
             quantity: qty,
             unit: finItem.unit,
             createdBy: actor,

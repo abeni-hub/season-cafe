@@ -428,6 +428,7 @@ export interface AdminStockMovement {
   itemId: string;
   itemName: string;
   location: InventoryLocation;
+  branchId?: string;
   reason: AdminMovementReason;
   quantity: number; // signed: positive in, negative out
   refId?: string;
@@ -467,6 +468,8 @@ export interface StockTransfer {
   itemName: string;
   fromLocation: InventoryLocation;
   toLocation: InventoryLocation;
+  fromBranchId?: string;
+  toBranchId?: string;
   quantity: number;
   unit: string;
   createdBy: string;

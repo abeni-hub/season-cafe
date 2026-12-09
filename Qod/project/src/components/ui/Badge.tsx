@@ -9,10 +9,22 @@ const tones: Record<BadgeTone, string> = {
   brand: 'bg-terra-50 text-terra-600 border-terra-200',
 };
 
-export function Badge({ tone = 'neutral', children, dot = false }: { tone?: BadgeTone; children: React.ReactNode; dot?: boolean }) {
+interface BadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
+  tone?: BadgeTone;
+  dot?: boolean;
+}
+
+export function Badge({
+  tone = 'neutral',
+  children,
+  dot = false,
+  className = '',
+  ...props
+}: BadgeProps) {
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-xs font-medium whitespace-nowrap ${tones[tone]}`}
+      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-xs font-medium whitespace-nowrap ${tones[tone]} ${className}`}
+      {...props}
     >
       {dot && <span className="w-1.5 h-1.5 rounded-full bg-current" />}
       {children}

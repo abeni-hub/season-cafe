@@ -136,6 +136,8 @@ export function BranchesPage() {
   };
 
   const getBranchProductQty = (branch: Branch, productId: string): number => {
+    const branchQty = branchStocks[branch.id]?.[productId];
+    if (typeof branchQty === 'number') return branchQty;
     const fin = inventory.find((i) => i.id === `fin-${productId}`);
     if (branch.type === 'kitchen_hub') return fin?.homeQty ?? 0;
     if (branch.id === 'br-bole') return fin?.cafeQty ?? 0;
