@@ -45,6 +45,8 @@ function FallbackArt({ product }: { product: Product }) {
     custard: { bg: 'bg-beige-100', sponge: '#E9DCA6', glaze: '#C79A45' },
     pastry: { bg: 'bg-terra-50', sponge: '#D9B874', glaze: '#A65D3D' },
     tart: { bg: 'bg-green-50', sponge: '#8FAC93', glaze: '#BC7A56' },
+    torta: { bg: 'bg-cream-100', sponge: '#E4C988', glaze: '#7D4E32' },
+    fasting: { bg: 'bg-green-50', sponge: '#D88D48', glaze: '#42634D' },
   };
   const p = palettes[product.category] ?? palettes.custard;
   const isTart = product.category === 'tart';

@@ -1,0 +1,11 @@
+# SEASON CAKE Business System: rules for the agent
+- Stack: Vite + React (+ TypeScript if present). Route base: /bms. Dev server: localhost:5173.
+- Keep the brand: cream background, dark green sidebar, brown accents, serif headings.
+- Ethiopian calendar + Gregorian, ETB currency, EN/Amharic. ALL new text goes through the existing i18n; no hardcoded strings.
+- Use the existing store/selectors and components. No hardcoded data. Reuse before creating.
+- Do not touch product images. Do not change business logic unless the task requires it.
+- Permissions must be enforced in the data/selector layer, not only in the UI.
+- Accessibility: AA contrast, visible focus, aria-labels on icon buttons, keyboard-navigable rows.
+- Work in small steps. After each phase run `npm run build` (and lint/test if present), fix errors, then STOP and summarize in max 10 lines.
+- Never commit, delete files, or install packages without asking.
+- When writing UI, follow the frontend-design skill.

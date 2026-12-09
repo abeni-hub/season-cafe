@@ -42,6 +42,7 @@ export const allAdminPermissions: AdminPermission[] = [
 export const roleDefaults: Record<AdminRole, AdminPermission[]> = {
   owner: allAdminPermissions,
   kitchen: [
+    'dashboard.view',
     'orders.view',
     'kitchen.view',
     'kitchen.manage',
@@ -57,15 +58,14 @@ export const roleDefaults: Record<AdminRole, AdminPermission[]> = {
     'notifications.view',
   ],
   cafe: [
+    'dashboard.view',
     'pos.use',
     'orders.view',
     'orders.create',
     'orders.receive_dispatch',
     'orders.deliver',
     'handover.confirm',
-    'production.view',
     'inventory.view',
-    'customers.manage',
     'payments.view',
     'payments.manage',
     'products.view',
@@ -103,6 +103,7 @@ const seedAccounts: Account[] = [
     email: 'kitchen@seasoncake.example',
     password: 'kitchen123',
     role: 'kitchen',
+    branchId: 'br-hq',
     active: true,
     preferredLanguage: 'en',
     grantedPermissions: [],
@@ -115,6 +116,7 @@ const seedAccounts: Account[] = [
     email: 'cafe@seasoncake.example',
     password: 'cafe123',
     role: 'cafe',
+    branchId: 'br-bole',
     active: true,
     preferredLanguage: 'en',
     grantedPermissions: [],
@@ -138,6 +140,11 @@ function readAccounts(): Account[] {
     return parsed.map((item) => ({
       ...item,
       role: normalizeRole(item.role),
+      branchId: item.branchId ?? (normalizeRole(item.role) === 'kitchen'
+        ? 'br-hq'
+        : normalizeRole(item.role) === 'cafe'
+          ? 'br-bole'
+          : undefined),
       grantedPermissions: Array.isArray(item.grantedPermissions) ? item.grantedPermissions : [],
       revokedPermissions: Array.isArray(item.revokedPermissions) ? item.revokedPermissions : [],
       preferredLanguage: item.preferredLanguage === 'am' ? 'am' : 'en',
@@ -177,13 +184,20 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
   const [accounts, setAccounts] = useState<Account[]>(readAccounts);
   const [sessionId, setSessionId] = useState<string | null>(() => {
     if (typeof window === 'undefined') return 'usr-owner';
-    return window.localStorage.getItem(sessionKey);
+    // Prefer per-tab sessionStorage so two tabs in the same Chrome window can keep separate roles while sharing localStorage data
+    return window.sessionStorage.getItem(sessionKey) ?? window.localStorage.getItem(sessionKey);
   });
 
   useEffect(() => {
-    if (typeof window !== 'undefined' && !window.localStorage.getItem(accountsKey)) {
+    if (typeof window === 'undefined') return;
+    if (!window.localStorage.getItem(accountsKey)) {
       window.localStorage.setItem(accountsKey, JSON.stringify(accounts));
     }
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === accountsKey) setAccounts(readAccounts());
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
   }, [accounts]);
 
   const persist = (next: Account[]) => {
@@ -219,12 +233,18 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
         if (!account || account.password !== password) return { ok: false, reason: 'invalid' };
         if (!account.active) return { ok: false, reason: 'inactive' };
         setSessionId(account.id);
-        if (typeof window !== 'undefined') window.localStorage.setItem(sessionKey, account.id);
+        if (typeof window !== 'undefined') {
+          window.sessionStorage.setItem(sessionKey, account.id);
+          window.localStorage.setItem(sessionKey, account.id);
+        }
         return { ok: true };
       },
       signOut: () => {
         setSessionId(null);
-        if (typeof window !== 'undefined') window.localStorage.removeItem(sessionKey);
+        if (typeof window !== 'undefined') {
+          window.sessionStorage.removeItem(sessionKey);
+          window.localStorage.removeItem(sessionKey);
+        }
       },
       hasPermission: (permission) => permissionCheck(currentAccount, permission),
       hasAnyPermission: (permissions) => permissions.some((p) => permissionCheck(currentAccount, p)),

@@ -10,17 +10,17 @@ import { ContactPage } from '@/pages/public/ContactPage';
 import { BmsLayout } from '@/layouts/BmsLayout';
 import { DashboardPage } from '@/pages/bms/DashboardPage';
 import { PosPage } from '@/pages/bms/PosPage';
-import { CustomersPage } from '@/pages/bms/CustomersPage';
 import { OrdersPage } from '@/pages/bms/OrdersPage';
 import { ProductsManagePage } from '@/pages/bms/ProductsManagePage';
 import { InventoryPage } from '@/pages/bms/InventoryPage';
 import { RecipesPage } from '@/pages/bms/RecipesPage';
-import { PurchasingPage } from '@/pages/bms/PurchasingPage';
 import { ProductionPage } from '@/pages/bms/ProductionPage';
 import { FinancePage } from '@/pages/bms/FinancePage';
 import { StaffPage } from '@/pages/bms/StaffPage';
 import { ReportsPage } from '@/pages/bms/ReportsPage';
+import { BranchesPage } from '@/pages/bms/BranchesPage';
 import { ContentPage } from '@/pages/bms/ContentPage';
+import { SettingsPage } from '@/pages/bms/SettingsPage';
 import { BmsLoginPage } from '@/pages/bms/LoginPage';
 import { BmsKitchenPage } from '@/pages/bms/KitchenPage';
 import { BmsOrderDetailPage } from '@/pages/bms/OrderDetailPage';
@@ -122,12 +122,11 @@ export default function App() {
                   <Route element={<RequirePermission permission="products.view" />}><Route path="products" element={<ProductsManagePage />} /></Route>
                   <Route element={<RequirePermission permission="inventory.view" />}><Route path="inventory" element={<InventoryPage />} /></Route>
                   <Route element={<RequirePermission permission="recipes.manage" />}><Route path="recipes" element={<RecipesPage />} /></Route>
-                  <Route element={<RequirePermission permission="inventory.manage" />}><Route path="purchasing" element={<PurchasingPage />} /></Route>
-                  <Route element={<RequirePermission permission="customers.manage" />}><Route path="customers" element={<CustomersPage />} /></Route>
                   <Route element={<RequirePermission anyOf={['finance.view', 'payments.view', 'expenses.manage']} />}><Route path="finance" element={<FinancePage />} /></Route>
                   <Route element={<RequirePermission permission="reports.view" />}><Route path="reports" element={<ReportsPage />} /></Route>
-                  <Route element={<RequirePermission permission="employees.manage" />}><Route path="staff" element={<StaffPage />} /></Route>
+                  <Route element={<RequirePermission permission="employees.manage" />}><Route path="branches" element={<BranchesPage />} /><Route path="staff" element={<StaffPage />} /></Route>
                   <Route element={<RequirePermission permission="website.manage" />}><Route path="content" element={<ContentPage />} /></Route>
+                  <Route path="settings" element={<SettingsPage />} />
                 </Route>
               </Route>
             </Route>

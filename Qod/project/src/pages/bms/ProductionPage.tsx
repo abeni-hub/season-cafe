@@ -1,116 +1,119 @@
 import { useState } from 'react';
-import { ArrowRight, CheckCircle2, Factory, PackageCheck, Plus, Send } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
+import { CheckCircle2, ChefHat, Factory, PackageCheck, Plus, RefreshCw, Send } from 'lucide-react';
 import { PageHeader, DemoBanner, dateTimeLabel } from '@/components/bms/shared';
-import { Badge, Button, Card, CardHeader, Input, Modal, Select, Tabs, useToast } from '@/components/ui';
+import { Badge, Button, Card, CardHeader, Input, Modal, Select, useToast } from '@/components/ui';
 import { useAdminStore } from '@/admin/store';
 import { useAdminAuth } from '@/admin/auth';
 import { useI18n } from '@/admin/i18n';
-import type { InventoryLocation } from '@/types';
 
 export function ProductionPage() {
-  const { products, batches, handovers, createBatch, advanceProductionBatch, submitHandover, confirmShopReceipt } =
-    useAdminStore();
-  const { hasPermission } = useAdminAuth();
+  const {
+    products,
+    batches,
+    handovers,
+    availableProductStock,
+    completeBatch,
+    advanceProductionBatch,
+    submitHandover,
+    requestShopRefill,
+    dispatchShopHandover,
+  } = useAdminStore();
+  const { currentUser, hasPermission } = useAdminAuth();
   const { t, productName } = useI18n();
   const toast = useToast();
+  const [searchParams] = useSearchParams();
 
-  const [tab, setTab] = useState('handovers');
-  const [batchModalOpen, setBatchModalOpen] = useState(false);
-  const [handoverModalOpen, setHandoverModalOpen] = useState(false);
+  const [bakeOpen, setBakeOpen] = useState(searchParams.get('bake') === '1');
+  const [requestRefillOpen, setRequestRefillOpen] = useState(false);
 
-  const [newProductId, setNewProductId] = useState(products[0]?.id ?? 'vanilla-custard');
-  const [newQty, setNewQty] = useState('24');
-  const [newStaff, setNewStaff] = useState('Sadiq (Kitchen)');
-  const [newTargetLoc, setNewTargetLoc] = useState<InventoryLocation>('cafe');
-  const [newScheduledFor, setNewScheduledFor] = useState(new Date().toISOString().slice(0, 10));
+  const [bakeProductId, setBakeProductId] = useState(products[0]?.id ?? 'vanilla-custard');
+  const [bakeQty, setBakeQty] = useState('12');
+  const [bakeDest, setBakeDest] = useState<'cafe' | 'home_bakery'>('cafe');
+  const [consumeRecipe, setConsumeRecipe] = useState(true);
 
-  const [hoProductId, setHoProductId] = useState(products[0]?.id ?? 'vanilla-custard');
-  const [hoQty, setHoQty] = useState('12');
-  const [hoConsumeRecipe, setHoConsumeRecipe] = useState(true);
+  const [reqProductId, setReqProductId] = useState('mille-feuille');
+  const [reqQty, setReqQty] = useState('10');
+  const [reqNote, setReqNote] = useState('');
 
-  const [confirmCounts, setConfirmCounts] = useState<Record<string, string>>({});
-  const [confirmNotes, setConfirmNotes] = useState<Record<string, string>>({});
-
-  const canCreateBatch = hasPermission('batches.create') || hasPermission('production.manage');
+  const role = currentUser?.role ?? 'cafe';
   const canManageProduction = hasPermission('production.manage');
-  const canConfirmHandover = hasPermission('handover.confirm') || hasPermission('orders.receive_dispatch');
 
-  const pendingHandovers = handovers.filter((h) => h.status === 'ready_for_shop');
+  const requestedHandovers = handovers.filter((h) => h.status === 'requested');
+  const readyHandovers = handovers.filter((h) => h.status === 'ready_for_shop');
   const completedHandovers = handovers.filter((h) => h.status === 'received_at_shop');
 
-  const statusTone = (status: string) => {
-    if (status === 'completed' || status === 'received_at_shop' || status === 'transferred') return 'success';
-    if (status === 'in_production' || status === 'quality_check' || status === 'ready_for_shop') return 'warning';
-    return 'info';
-  };
-
-  const handleCreateBatch = () => {
-    const qty = Number(newQty);
+  const handleBakeSubmit = () => {
+    const qty = Number(bakeQty);
     if (!Number.isFinite(qty) || qty <= 0) {
-      toast.push('Enter a valid positive quantity.', 'error');
+      toast.push('Enter a positive quantity.', 'error');
       return;
     }
-    const created = createBatch({
-      productId: newProductId,
+    if (bakeDest === 'cafe') {
+      const res = submitHandover({
+        productId: bakeProductId,
+        producedQty: qty,
+        consumeRecipe,
+      });
+      if (!res.ok) {
+        toast.push(res.error, 'error');
+        return;
+      }
+      setBakeOpen(false);
+      toast.push(`${res.order.reference} baked & sent to Café for count confirmation`, 'success');
+    } else {
+      const res = completeBatch(bakeProductId, qty, consumeRecipe);
+      if (!res.ok) {
+        toast.push(res.error, 'error');
+        return;
+      }
+      setBakeOpen(false);
+      toast.push(`${res.order.reference} added to Home Bakery stock`, 'success');
+    }
+  };
+
+  const handleRequestRefill = () => {
+    const qty = Number(reqQty);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      toast.push('Enter a positive refill quantity.', 'error');
+      return;
+    }
+    const res = requestShopRefill({
+      productId: reqProductId,
       quantity: qty,
-      assignedStaff: newStaff,
-      targetLocation: newTargetLoc,
-      scheduledFor: newScheduledFor,
-    });
-    setBatchModalOpen(false);
-    toast.push(`${created.reference} scheduled`, 'success');
-  };
-
-  const handleSubmitHandover = () => {
-    const qty = Number(hoQty);
-    if (!Number.isFinite(qty) || qty <= 0) {
-      toast.push('Enter a valid produced quantity.', 'error');
-      return;
-    }
-    const res = submitHandover({
-      productId: hoProductId,
-      producedQty: qty,
-      consumeRecipe: hoConsumeRecipe,
+      note: reqNote.trim() || undefined,
     });
     if (!res.ok) {
       toast.push(res.error, 'error');
       return;
     }
-    setHandoverModalOpen(false);
-    setTab('handovers');
-    toast.push(`${res.order.reference} dispatched to Café counter for confirmation`, 'success');
-  };
-
-  const handleConfirmHandover = (id: string, fallbackQty: number) => {
-    const raw = confirmCounts[id];
-    const qty = raw === undefined || raw === '' ? fallbackQty : Number(raw);
-    if (!Number.isFinite(qty) || qty < 0) {
-      toast.push('Enter the physical quantity received (0 or higher).', 'error');
-      return;
-    }
-    confirmShopReceipt(id, qty, confirmNotes[id]?.trim() || undefined);
-    toast.push('Café receipt confirmed and shelf stock credited.', 'success');
+    setRequestRefillOpen(false);
+    setReqNote('');
+    toast.push(`${res.order.reference} refill request sent to Kitchen`, 'success');
   };
 
   return (
     <div>
       <PageHeader
-        title={t('production.title')}
-        subtitle={t('production.subtitle')}
+        title="Production & Refills"
+        subtitle="Bake daily stock or Café refills at Home Bakery. Café staff confirm received shelf counts under Point of Sale."
         actions={
           <div className="flex flex-wrap gap-2">
-            {canManageProduction && (
+            {role === 'cafe' && (
               <Button
-                variant="outline"
-                icon={<Send className="w-4 h-4" />}
-                onClick={() => setHandoverModalOpen(true)}
+                variant="primary"
+                icon={<RefreshCw className="w-4 h-4" />}
+                onClick={() => setRequestRefillOpen(true)}
               >
-                {t('production.submitHandover')}
+                {t('pos.requestRefill')}
               </Button>
             )}
-            {canCreateBatch && (
-              <Button icon={<Plus className="w-4 h-4" />} onClick={() => setBatchModalOpen(true)}>
-                {t('production.newBatch')}
+            {canManageProduction && (
+              <Button
+                icon={<Plus className="w-4 h-4" />}
+                onClick={() => setBakeOpen(true)}
+              >
+                Bake / Send to Café
               </Button>
             )}
           </div>
@@ -118,38 +121,23 @@ export function ProductionPage() {
       />
       <DemoBanner />
 
-      <div className="mb-6">
-        <Tabs
-          tabs={[
-            {
-              id: 'handovers',
-              label: `${t('production.handoversTab')} (${pendingHandovers.length} pending)`,
-            },
-            {
-              id: 'batches',
-              label: `${t('production.batchesTab')} (${batches.length})`,
-            },
-          ]}
-          active={tab}
-          onChange={setTab}
-        />
-      </div>
-
-      {tab === 'handovers' ? (
-        <div className="space-y-6">
-          <Card className="p-5">
+      <div className="space-y-6">
+        {/* Step 1: Open Refill Requests from Café (shown only when requests exist) */}
+        {requestedHandovers.length > 0 && (
+          <Card className="p-5 border border-gold-300 bg-gold-100/25">
             <h3 className="font-display text-lg font-semibold text-charcoal mb-3 flex items-center gap-2">
-              <PackageCheck className="w-5 h-5 text-green-800" />
-              {t('status.ready_for_shop')} ({pendingHandovers.length})
+              <RefreshCw className="w-5 h-5 text-amber-700" />
+              Café Refill Requests ({requestedHandovers.length})
             </h3>
-            <div className="space-y-4">
-              {pendingHandovers.map((h) => {
-                const countVal = confirmCounts[h.id] ?? String(h.producedQty);
-                const variance = Number(countVal || 0) - h.producedQty;
+            <div className="space-y-3">
+              {requestedHandovers.map((h) => {
+                const homeAvail = h.productId
+                  ? availableProductStock(h.productId, 'home_bakery')
+                  : 0;
                 return (
                   <div
                     key={h.id}
-                    className="rounded-xl border border-beige-200 bg-cream-50 p-4 flex flex-col lg:flex-row lg:items-end justify-between gap-4"
+                    className="rounded-xl border border-beige-200 bg-white p-4 flex flex-wrap items-center justify-between gap-4"
                   >
                     <div>
                       <div className="flex items-center gap-2">
@@ -157,120 +145,110 @@ export function ProductionPage() {
                           {h.reference}
                         </span>
                         <Badge tone="warning" dot>
-                          {t(`status.${h.status}`)}
+                          {t('status.requested')}
                         </Badge>
                       </div>
                       <p className="font-medium text-charcoal mt-1">
-                        {h.producedQty} × {h.productName}
+                        {h.producedQty} × {h.productName} requested by {h.requestedBy ?? 'Café'}
                       </p>
                       <p className="text-xs text-charcoal-muted mt-0.5">
-                        Sent from {t('location.home_bakery')} · {dateTimeLabel(h.producedAt)}
+                        Home Bakery ready stock: {homeAvail} · {dateTimeLabel(h.producedAt)}
                       </p>
                     </div>
-
-                    {canConfirmHandover && (
-                      <div className="flex flex-wrap items-end gap-3">
-                        <div className="w-36">
-                          <Input
-                            label={t('production.confirmQty')}
-                            type="number"
-                            min="0"
-                            value={countVal}
-                            onChange={(e) =>
-                              setConfirmCounts((prev) => ({ ...prev, [h.id]: e.target.value }))
-                            }
-                          />
-                        </div>
-                        <div className="w-52">
-                          <Input
-                            label={t('production.varianceNote')}
-                            placeholder={
-                              variance === 0
-                                ? 'Count matched'
-                                : `Variance ${variance > 0 ? `+${variance}` : variance}`
-                            }
-                            value={confirmNotes[h.id] ?? ''}
-                            onChange={(e) =>
-                              setConfirmNotes((prev) => ({ ...prev, [h.id]: e.target.value }))
-                            }
-                          />
-                        </div>
+                    {canManageProduction && (
+                      <div className="flex flex-wrap gap-2">
+                        {homeAvail >= h.producedQty && (
+                          <Button
+                            size="sm"
+                            icon={<Send className="w-4 h-4" />}
+                            onClick={() => {
+                              const res = dispatchShopHandover(h.id, false);
+                              if (!res.ok) {
+                                toast.push(res.error, 'error');
+                                return;
+                              }
+                              toast.push(`${h.reference} sent from Home Stock to Café`, 'success');
+                            }}
+                          >
+                            Send from Home Stock ({homeAvail})
+                          </Button>
+                        )}
                         <Button
                           size="sm"
-                          onClick={() => handleConfirmHandover(h.id, h.producedQty)}
+                          variant="outline"
+                          icon={<ChefHat className="w-4 h-4" />}
+                          onClick={() => {
+                            const res = dispatchShopHandover(h.id, true);
+                            if (!res.ok) {
+                              toast.push(res.error, 'error');
+                              return;
+                            }
+                            toast.push(`${h.reference} baked & sent to Café`, 'success');
+                          }}
                         >
-                          {t('pos.confirmReceipt')}
+                          Bake & Send
                         </Button>
                       </div>
                     )}
                   </div>
                 );
               })}
-              {pendingHandovers.length === 0 && (
-                <p className="text-sm text-charcoal-muted">
-                  No incoming kitchen refills awaiting Café confirmation.
-                </p>
-              )}
             </div>
           </Card>
+        )}
 
-          <Card className="overflow-hidden">
-            <CardHeader
-              title="Confirmed Handover Audit Trail"
-              subtitle="Café shelf stock is credited strictly by physical confirmed quantity."
-            />
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm min-w-[700px]">
-                <thead>
-                  <tr className="border-b border-beige-200 bg-beige-100/60 text-left">
-                    {['REF', 'PRODUCT', 'SENT', 'CONFIRMED', 'VARIANCE', 'NOTE', 'RECEIVED'].map((col) => (
-                      <th key={col} className="px-5 py-3 text-[11px] font-semibold uppercase tracking-wider text-charcoal-muted">
-                        {col}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-beige-200">
-                  {completedHandovers.map((h) => (
-                    <tr key={h.id}>
-                      <td className="px-5 py-3.5 font-mono font-semibold text-green-800">{h.reference}</td>
-                      <td className="px-5 py-3.5 font-medium">{h.productName}</td>
-                      <td className="px-5 py-3.5">{h.producedQty}</td>
-                      <td className="px-5 py-3.5 font-semibold">{h.confirmedQty ?? h.producedQty}</td>
-                      <td className="px-5 py-3.5">
-                        <Badge tone={(h.varianceQty ?? 0) === 0 ? 'success' : 'warning'}>
-                          {(h.varianceQty ?? 0) > 0 ? `+${h.varianceQty}` : h.varianceQty ?? 0}
-                        </Badge>
-                      </td>
-                      <td className="px-5 py-3.5 text-xs text-charcoal-muted">{h.varianceNote || 'Matched'}</td>
-                      <td className="px-5 py-3.5 text-xs text-charcoal-muted">
-                        {h.receivedAt ? dateTimeLabel(h.receivedAt) : '—'}
-                      </td>
-                    </tr>
-                  ))}
-                  {completedHandovers.length === 0 && (
-                    <tr>
-                      <td colSpan={7} className="px-5 py-6 text-center text-sm text-charcoal-muted">
-                        No completed handovers yet.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </Card>
-        </div>
-      ) : (
+        {/* Step 2: Sent to Café — Kitchen sees read-only status (Café confirms under POS -> Dispatches) */}
+        <Card className="p-5">
+          <h3 className="font-display text-lg font-semibold text-charcoal mb-1 flex items-center gap-2">
+            <PackageCheck className="w-5 h-5 text-green-800" />
+            Sent to Café — Awaiting Café Receipt ({readyHandovers.length})
+          </h3>
+          <p className="text-xs text-charcoal-muted mb-4">
+            Dispatched from Kitchen. Café staff confirm received quantities inside Point of Sale → Dispatches & Delivery.
+          </p>
+          <div className="space-y-3">
+            {readyHandovers.map((h) => (
+              <div
+                key={h.id}
+                className="rounded-xl border border-beige-200 bg-cream-50 p-4 flex flex-wrap items-center justify-between gap-4"
+              >
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-sm font-semibold text-green-800">
+                      {h.reference}
+                    </span>
+                    <Badge tone="warning" dot>
+                      Waiting Café POS Receipt
+                    </Badge>
+                  </div>
+                  <p className="font-medium text-charcoal mt-1">
+                    {h.producedQty} × {h.productName}
+                  </p>
+                  <p className="text-xs text-charcoal-muted mt-0.5">
+                    Sent from {t('location.home_bakery')} · {dateTimeLabel(h.producedAt)}
+                  </p>
+                </div>
+              </div>
+            ))}
+            {readyHandovers.length === 0 && (
+              <p className="text-sm text-charcoal-muted">
+                No refills waiting at the Café door.
+              </p>
+            )}
+          </div>
+        </Card>
+
+        {/* Step 3: Clean Baking & Handover History */}
         <Card className="overflow-hidden">
           <CardHeader
-            title={t('production.batchesTab')}
-            subtitle="Advancing a batch to In Production deducts FIFO ingredients; Completing adds Home Bakery stock; Transferring creates an SH handover."
+            title="Recent Baking & Handover History"
+            subtitle="Simple record of bakes and verified Café deliveries."
           />
           <div className="overflow-x-auto">
-            <table className="w-full text-sm min-w-[780px]">
+            <table className="w-full text-sm min-w-[640px]">
               <thead>
                 <tr className="border-b border-beige-200 bg-beige-100/60 text-left">
-                  {['BATCH', 'PRODUCT', 'QTY', 'TARGET', 'INGREDIENTS', 'STATUS', ''].map((col) => (
+                  {['REF', 'PRODUCT', 'QTY', 'STATUS', ''].map((col) => (
                     <th key={col} className="px-5 py-3 text-[11px] font-semibold uppercase tracking-wider text-charcoal-muted">
                       {col}
                     </th>
@@ -278,157 +256,203 @@ export function ProductionPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-beige-200">
-                {batches.map((b) => (
-                  <tr key={b.id} className="hover:bg-cream-100/50">
-                    <td className="px-5 py-3.5 font-mono font-semibold text-green-800">{b.reference}</td>
-                    <td className="px-5 py-3.5">
-                      <p className="font-medium text-charcoal">{b.productName}</p>
-                      <p className="text-xs text-charcoal-muted">{b.assignedStaff}</p>
-                    </td>
-                    <td className="px-5 py-3.5 font-semibold">{b.quantity}</td>
-                    <td className="px-5 py-3.5 text-charcoal-soft">{t(`location.${b.targetLocation}`)}</td>
-                    <td className="px-5 py-3.5">
-                      <Badge tone={b.ingredientsConsumed ? 'success' : 'neutral'}>
-                        {b.ingredientsConsumed ? 'FIFO Deducted' : 'Pending'}
-                      </Badge>
-                    </td>
-                    <td className="px-5 py-3.5">
-                      <Badge tone={statusTone(b.status)} dot>
-                        {t(`status.${b.status}`)}
-                      </Badge>
-                    </td>
-                    <td className="px-5 py-3.5 text-right">
-                      {canManageProduction && b.status !== 'transferred' ? (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          icon={<ArrowRight className="w-3.5 h-3.5" />}
-                          onClick={() => {
-                            const updated = advanceProductionBatch(b.id);
-                            if (updated) {
-                              toast.push(
-                                `${updated.reference} → ${t(`status.${updated.status}`)}`,
-                                'success'
-                              );
-                            }
-                          }}
-                        >
-                          {t('orders.advance')}
-                        </Button>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-xs text-green-700 font-medium">
-                          <CheckCircle2 className="w-3.5 h-3.5" /> {t('status.transferred')}
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                {batches.map((b) => {
+                  const isSent = b.status === 'transferred';
+                  const isReadyAtHome = b.status === 'completed';
+                  const linkedHandover = handovers.find((h) => h.batchId === b.id);
+                  const isWaitingCafe = isSent && linkedHandover?.status === 'ready_for_shop';
+                  const isReceivedCafe = isSent && linkedHandover?.status === 'received_at_shop';
+                  const homeAvail = b.productId
+                    ? availableProductStock(b.productId, 'home_bakery')
+                    : 0;
+                  const canSendBatch = canManageProduction && isReadyAtHome && homeAvail > 0;
+                  const batchIdsInHandovers = isReadyAtHome && homeAvail <= 0;
+
+                  return (
+                    <tr key={b.id} className="hover:bg-cream-100/50">
+                      <td className="px-5 py-3.5 font-mono font-semibold text-green-800">
+                        {b.reference}
+                      </td>
+                      <td className="px-5 py-3.5">
+                        <p className="font-medium text-charcoal">{b.productName}</p>
+                        <p className="text-xs text-charcoal-muted">{b.assignedStaff} · {b.createdAt}</p>
+                      </td>
+                      <td className="px-5 py-3.5 font-semibold">{b.quantity}</td>
+                      <td className="px-5 py-3.5">
+                        {isWaitingCafe ? (
+                          <Badge tone="warning" dot>Waiting Café POS Receipt</Badge>
+                        ) : isReceivedCafe ? (
+                          <Badge tone="success" dot>Received at Café</Badge>
+                        ) : isSent ? (
+                          <Badge tone="success" dot>Sent to Café</Badge>
+                        ) : batchIdsInHandovers ? (
+                          <Badge tone="neutral" dot>Home Stock Dispatched</Badge>
+                        ) : isReadyAtHome ? (
+                          <Badge tone="brand" dot>At Home Bakery</Badge>
+                        ) : (
+                          <Badge tone="warning" dot>In Oven</Badge>
+                        )}
+                      </td>
+                      <td className="px-5 py-3.5 text-right">
+                        {canSendBatch ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              const next = advanceProductionBatch(b.id);
+                              if (next) {
+                                toast.push(`${next.reference} sent to Café for confirmation`, 'success');
+                              } else {
+                                toast.push('No remaining stock in Home Bakery for this batch.', 'warning');
+                              }
+                            }}
+                          >
+                            {homeAvail < b.quantity ? `Send ${homeAvail} to Café` : 'Send to Café'}
+                          </Button>
+                        ) : canManageProduction && !isReadyAtHome && !isSent ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              const next = advanceProductionBatch(b.id);
+                              if (next) {
+                                toast.push(`${next.reference} updated`, 'success');
+                              }
+                            }}
+                          >
+                            Mark Ready
+                          </Button>
+                        ) : isWaitingCafe && linkedHandover ? (
+                          <span className="text-xs font-medium text-amber-700">
+                            Sent via {linkedHandover.reference}
+                          </span>
+                        ) : isReceivedCafe && linkedHandover ? (
+                          <span className="inline-flex items-center gap-1 text-xs text-green-700 font-medium">
+                            <CheckCircle2 className="w-3.5 h-3.5" /> Added to shelf ({linkedHandover.reference})
+                          </span>
+                        ) : batchIdsInHandovers ? (
+                          <span className="text-xs text-charcoal-muted">0 left at Home Bakery</span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-xs text-green-700 font-medium">
+                            <CheckCircle2 className="w-3.5 h-3.5" /> Done
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+                {completedHandovers
+                  .filter((h) => !h.batchId || !batches.some((b) => b.id === h.batchId))
+                  .slice(0, 6)
+                  .map((h) => (
+                    <tr key={h.id} className="bg-cream-50/40">
+                      <td className="px-5 py-3.5 font-mono font-semibold text-green-800">{h.reference}</td>
+                      <td className="px-5 py-3.5">
+                        <p className="font-medium text-charcoal">{h.productName}</p>
+                        <p className="text-xs text-charcoal-muted">
+                          Confirmed {h.receivedAt ? dateTimeLabel(h.receivedAt) : ''}
+                          {h.varianceQty ? ` (Variance ${h.varianceQty > 0 ? `+${h.varianceQty}` : h.varianceQty})` : ''}
+                        </p>
+                      </td>
+                      <td className="px-5 py-3.5 font-semibold">{h.confirmedQty ?? h.producedQty}</td>
+                      <td className="px-5 py-3.5">
+                        <Badge tone="success" dot>Received at Café</Badge>
+                      </td>
+                      <td className="px-5 py-3.5 text-right text-xs text-green-700 font-medium">
+                        Added to shelf
+                      </td>
+                    </tr>
+                  ))}
               </tbody>
             </table>
           </div>
         </Card>
-      )}
+      </div>
 
-      {/* New Production Batch Modal */}
+      {/* Request Refill Modal */}
       <Modal
-        open={batchModalOpen}
-        onClose={() => setBatchModalOpen(false)}
-        title={t('production.newBatch')}
+        open={requestRefillOpen}
+        onClose={() => setRequestRefillOpen(false)}
+        title={t('pos.requestRefill')}
+        subtitle="Ask Home Bakery or Kitchen to send finished stock to Café."
         footer={
           <>
-            <Button variant="ghost" onClick={() => setBatchModalOpen(false)}>
+            <Button variant="ghost" onClick={() => setRequestRefillOpen(false)}>
               {t('action.cancel')}
             </Button>
-            <Button icon={<Factory className="w-4 h-4" />} onClick={handleCreateBatch}>
-              {t('action.create')}
+            <Button icon={<RefreshCw className="w-4 h-4" />} onClick={handleRequestRefill}>
+              Send Request
             </Button>
           </>
         }
       >
         <div className="space-y-4">
-          <Select
-            label="Product"
-            value={newProductId}
-            onChange={(e) => setNewProductId(e.target.value)}
-          >
+          <Select label="Product" value={reqProductId} onChange={(e) => setReqProductId(e.target.value)}>
             {products.map((p) => (
               <option key={p.id} value={p.id}>
-                {productName(p)}
+                {productName(p)} (Café: {availableProductStock(p.id, 'cafe')} · Home: {availableProductStock(p.id, 'home_bakery')})
               </option>
             ))}
           </Select>
-          <Input
-            label="Batch Quantity (units)"
-            type="number"
-            min="1"
-            value={newQty}
-            onChange={(e) => setNewQty(e.target.value)}
-          />
-          <Select
-            label="Destination"
-            value={newTargetLoc}
-            onChange={(e) => setNewTargetLoc(e.target.value as InventoryLocation)}
-          >
-            <option value="cafe">{t('location.cafe')}</option>
-            <option value="home_bakery">{t('location.home_bakery')}</option>
-          </Select>
-          <Input
-            label="Assigned Baker / Staff"
-            value={newStaff}
-            onChange={(e) => setNewStaff(e.target.value)}
-          />
-          <Input
-            label="Scheduled Date"
-            type="date"
-            value={newScheduledFor}
-            onChange={(e) => setNewScheduledFor(e.target.value)}
-          />
+          <Input label="Quantity" type="number" min="1" value={reqQty} onChange={(e) => setReqQty(e.target.value)} />
+          <Input label="Note (optional)" value={reqNote} onChange={(e) => setReqNote(e.target.value)} />
         </div>
       </Modal>
 
-      {/* Direct Handover Modal */}
+      {/* Single-Step Bake / Send Modal */}
       <Modal
-        open={handoverModalOpen}
-        onClose={() => setHandoverModalOpen(false)}
-        title={t('production.submitHandover')}
-        subtitle="Dispatch finished baked goods to the Café counter; Café staff must physically count to credit Café shelf stock."
+        open={bakeOpen}
+        onClose={() => setBakeOpen(false)}
+        title="Log Bake / Send to Café"
+        subtitle="Record freshly baked cakes in one step."
         footer={
           <>
-            <Button variant="ghost" onClick={() => setHandoverModalOpen(false)}>
+            <Button variant="ghost" onClick={() => setBakeOpen(false)}>
               {t('action.cancel')}
             </Button>
-            <Button icon={<Send className="w-4 h-4" />} onClick={handleSubmitHandover}>
-              {t('kitchen.dispatch')}
+            <Button icon={<Factory className="w-4 h-4" />} onClick={handleBakeSubmit}>
+              {bakeDest === 'cafe' ? 'Bake & Send to Café' : 'Save at Home Bakery'}
             </Button>
           </>
         }
       >
         <div className="space-y-4">
-          <Select
-            label="Finished Product"
-            value={hoProductId}
-            onChange={(e) => setHoProductId(e.target.value)}
-          >
+          <Select label="Product" value={bakeProductId} onChange={(e) => setBakeProductId(e.target.value)}>
             {products.map((p) => (
               <option key={p.id} value={p.id}>
                 {productName(p)}
               </option>
             ))}
           </Select>
-          <Input
-            label="Produced Quantity to Send"
-            type="number"
-            min="1"
-            value={hoQty}
-            onChange={(e) => setHoQty(e.target.value)}
-          />
-          <label className="flex items-center gap-2 text-sm text-charcoal cursor-pointer">
+          <Input label="Quantity Baked" type="number" min="1" value={bakeQty} onChange={(e) => setBakeQty(e.target.value)} />
+          <div className="space-y-2">
+            <p className="text-xs font-semibold uppercase tracking-wider text-charcoal-muted">Destination</p>
+            <label className="flex items-center gap-2 text-sm text-charcoal cursor-pointer">
+              <input
+                type="radio"
+                name="bakeDest"
+                checked={bakeDest === 'cafe'}
+                onChange={() => setBakeDest('cafe')}
+              />
+              <span>Send to Café display shelf (requires Café confirmation)</span>
+            </label>
+            <label className="flex items-center gap-2 text-sm text-charcoal cursor-pointer">
+              <input
+                type="radio"
+                name="bakeDest"
+                checked={bakeDest === 'home_bakery'}
+                onChange={() => setBakeDest('home_bakery')}
+              />
+              <span>Keep at Home Bakery storage</span>
+            </label>
+          </div>
+          <label className="flex items-center gap-2 text-sm text-charcoal cursor-pointer pt-1 border-t border-beige-100">
             <input
               type="checkbox"
-              checked={hoConsumeRecipe}
-              onChange={(e) => setHoConsumeRecipe(e.target.checked)}
+              checked={consumeRecipe}
+              onChange={(e) => setConsumeRecipe(e.target.checked)}
             />
-            <span>Deduct recipe ingredients from Home Bakery FIFO stock automatically</span>
+            <span>Automatically deduct recipe ingredients from Home Bakery</span>
           </label>
         </div>
       </Modal>

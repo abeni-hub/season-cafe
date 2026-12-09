@@ -4,12 +4,10 @@ import {
   LayoutDashboard,
   ShoppingCart,
   ChefHat,
-  Users,
   ClipboardList,
   CakeSlice,
   Boxes,
   CookingPot,
-  Truck,
   Factory,
   Wallet,
   UserCog,
@@ -23,11 +21,17 @@ import {
   VolumeX,
   LogOut,
   AlertTriangle,
+  Building2,
+  ChevronDown,
+  ChevronRight,
+  Settings,
+  User,
 } from 'lucide-react';
 import { BrandLogo } from '@/components/shared/BrandLogo';
 import { useAdminAuth } from '@/admin/auth';
 import { orderUrgency, useAdminStore } from '@/admin/store';
 import { useI18n } from '@/admin/i18n';
+import { computeReminderDue, formatEthiopianDate } from '@/utils/ethiopianCalendar';
 import type { AdminNotification, AdminPermission } from '@/types';
 
 interface NavItem {
@@ -38,22 +42,51 @@ interface NavItem {
   permission?: AdminPermission;
   anyOf?: AdminPermission[];
   badge?: number;
+  badgeTooltip?: string;
 }
 
 export function BmsLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [bellOpen, setBellOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [popupNotif, setPopupNotif] = useState<AdminNotification | null>(null);
   const seenNotifIds = useRef<Set<string>>(new Set());
   const initializedSeen = useRef(false);
+  const headerControlsRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleOutside = (e: MouseEvent) => {
+      if (headerControlsRef.current && !headerControlsRef.current.contains(e.target as Node)) {
+        setBellOpen(false);
+        setProfileOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setBellOpen(false);
+        setProfileOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, []);
 
   const location = useLocation();
   const navigate = useNavigate();
   const { currentUser, hasPermission, hasAnyPermission, signOut } = useAdminAuth();
   const {
     orders,
-    requests,
+    inventory,
     handovers,
+    reportReminders,
+    branches,
+    activeBranchId,
+    setActiveBranch,
     notifications,
     markNotificationRead,
     markAllNotificationsRead,
@@ -64,6 +97,13 @@ export function BmsLayout() {
   const { language, setLanguage, t } = useI18n();
 
   const role = currentUser?.role ?? 'cafe';
+  const assignedBranchId = currentUser?.branchId;
+
+  useEffect(() => {
+    if (role !== 'owner' && assignedBranchId && activeBranchId !== assignedBranchId) {
+      setActiveBranch(assignedBranchId);
+    }
+  }, [role, assignedBranchId, activeBranchId, setActiveBranch]);
 
   const roleNotifications = notifications.filter(
     (n) => role === 'owner' || n.department === role
@@ -98,45 +138,66 @@ export function BmsLayout() {
       orderUrgency(o) === 'urgent'
   ).length;
 
-  const dispatchCount = orders.filter(
-    (o) =>
-      o.status !== 'cancelled' &&
-      (o.kitchenStatus === 'dispatched_to_shop' ||
-        o.kitchenStatus === 'received_at_shop' ||
-        o.kitchenStatus === 'out_for_delivery')
-  ).length;
+  const readyHandoverCount = handovers.filter((h) => h.status === 'ready_for_shop').length;
+  const requestedHandoverCount = handovers.filter((h) => h.status === 'requested').length;
 
-  const pendingHandoversCount = handovers.filter((h) => h.status === 'ready_for_shop').length;
-  const pendingRequestsCount = requests.filter((r) => r.status === 'pending').length;
+  const dispatchCount =
+    orders.filter(
+      (o) =>
+        o.status !== 'cancelled' &&
+        (o.kitchenStatus === 'dispatched_to_shop' ||
+          o.kitchenStatus === 'received_at_shop' ||
+          o.kitchenStatus === 'out_for_delivery')
+    ).length + readyHandoverCount;
+
+  const pendingHandoversCount =
+    role === 'kitchen'
+      ? requestedHandoverCount
+      : role === 'owner'
+        ? readyHandoverCount + requestedHandoverCount
+        : readyHandoverCount;
+  const lowCafeCakesCount = inventory.filter((i) => i.category === 'finished' && i.cafeQty <= 3).length;
+  const dueRemindersCount = reportReminders.filter((rem) => {
+    if (!rem.active) return false;
+    const due = computeReminderDue({
+      cadence: rem.cadence,
+      calendarType: rem.calendarType,
+      dueDay: rem.dueDay,
+      dueMonth: rem.dueMonth,
+      oneTimeDate: rem.oneTimeDate,
+      completedPeriodKeys: rem.completedPeriodKeys,
+    });
+    return due.daysUntilDue <= rem.leadDays;
+  }).length;
 
   const navGroups: { titleKey: string; items: NavItem[] }[] = [
     {
       titleKey: 'nav.group.operations',
       items: [
-        { to: '/bms', labelKey: 'nav.dashboard', icon: <LayoutDashboard className="w-[18px] h-[18px]" />, end: true, permission: 'dashboard.view' },
-        { to: '/bms/pos', labelKey: 'nav.pos', icon: <ShoppingCart className="w-[18px] h-[18px]" />, permission: 'pos.use', badge: dispatchCount },
-        { to: '/bms/kitchen', labelKey: 'nav.kitchen', icon: <ChefHat className="w-[18px] h-[18px]" />, permission: 'kitchen.view', badge: activeKitchenCount },
-        { to: '/bms/orders', labelKey: 'nav.orders', icon: <ClipboardList className="w-[18px] h-[18px]" />, permission: 'orders.view' },
-        { to: '/bms/production', labelKey: 'nav.production', icon: <Factory className="w-[18px] h-[18px]" />, permission: 'production.view', badge: pendingHandoversCount },
+        { to: '/bms', labelKey: 'nav.dashboard', icon: <LayoutDashboard className="w-[17px] h-[17px]" />, end: true, permission: 'dashboard.view' },
+        { to: '/bms/pos', labelKey: 'nav.pos', icon: <ShoppingCart className="w-[17px] h-[17px]" />, permission: 'pos.use', badge: dispatchCount, badgeTooltip: t('nav.tooltip.pos') },
+        { to: '/bms/kitchen', labelKey: 'nav.kitchen', icon: <ChefHat className="w-[17px] h-[17px]" />, permission: 'kitchen.view', badge: activeKitchenCount, badgeTooltip: t('nav.tooltip.kitchen') },
+        { to: '/bms/orders', labelKey: 'nav.orders', icon: <ClipboardList className="w-[17px] h-[17px]" />, permission: 'orders.view' },
+        { to: '/bms/production', labelKey: 'nav.production', icon: <Factory className="w-[17px] h-[17px]" />, permission: 'production.view', badge: pendingHandoversCount, badgeTooltip: t('nav.tooltip.production') },
       ],
     },
     {
       titleKey: 'nav.group.catalogue',
       items: [
-        { to: '/bms/products', labelKey: 'nav.products', icon: <CakeSlice className="w-[18px] h-[18px]" />, permission: 'products.view' },
-        { to: '/bms/inventory', labelKey: 'nav.inventory', icon: <Boxes className="w-[18px] h-[18px]" />, permission: 'inventory.view', badge: pendingRequestsCount },
-        { to: '/bms/recipes', labelKey: 'nav.recipes', icon: <CookingPot className="w-[18px] h-[18px]" />, permission: 'recipes.manage' },
-        { to: '/bms/purchasing', labelKey: 'nav.purchasing', icon: <Truck className="w-[18px] h-[18px]" />, permission: 'inventory.manage' },
+        { to: '/bms/products', labelKey: 'nav.products', icon: <CakeSlice className="w-[17px] h-[17px]" />, permission: 'products.view' },
+        { to: '/bms/inventory', labelKey: 'nav.inventory', icon: <Boxes className="w-[17px] h-[17px]" />, permission: 'inventory.view', badge: lowCafeCakesCount, badgeTooltip: t('nav.tooltip.inventory') },
+        { to: '/bms/recipes', labelKey: 'nav.recipes', icon: <CookingPot className="w-[17px] h-[17px]" />, permission: 'recipes.manage' },
       ],
     },
     {
       titleKey: 'nav.group.business',
       items: [
-        { to: '/bms/customers', labelKey: 'nav.customers', icon: <Users className="w-[18px] h-[18px]" />, permission: 'customers.manage' },
-        { to: '/bms/finance', labelKey: 'nav.finance', icon: <Wallet className="w-[18px] h-[18px]" />, anyOf: ['finance.view', 'payments.view', 'expenses.manage'] },
-        { to: '/bms/reports', labelKey: 'nav.reports', icon: <BarChart3 className="w-[18px] h-[18px]" />, permission: 'reports.view' },
-        { to: '/bms/staff', labelKey: 'nav.staff', icon: <UserCog className="w-[18px] h-[18px]" />, permission: 'employees.manage' },
-        { to: '/bms/content', labelKey: 'nav.content', icon: <Globe className="w-[18px] h-[18px]" />, permission: 'website.manage' },
+        { to: '/bms/finance', labelKey: 'nav.finance', icon: <Wallet className="w-[17px] h-[17px]" />, anyOf: ['finance.view', 'payments.view', 'expenses.manage'] },
+        { to: '/bms/reports', labelKey: 'nav.reports', icon: <BarChart3 className="w-[17px] h-[17px]" />, permission: 'reports.view', badge: dueRemindersCount, badgeTooltip: t('nav.tooltip.reports') },
+        { to: '/bms/branches', labelKey: 'nav.branches', icon: <Building2 className="w-[17px] h-[17px]" />, permission: 'employees.manage' },
+        { to: '/bms/staff', labelKey: 'nav.staff', icon: <UserCog className="w-[17px] h-[17px]" />, permission: 'employees.manage' },
+        { to: '/bms/content', labelKey: 'nav.content', icon: <Globe className="w-[17px] h-[17px]" />, permission: 'website.manage' },
+        { to: '/bms/settings', labelKey: 'nav.settings', icon: <Settings className="w-[17px] h-[17px]" />, permission: 'employees.manage' },
       ],
     },
   ];
@@ -157,10 +218,13 @@ export function BmsLayout() {
     navigate('/bms/login', { replace: true });
   };
 
+  const toggleGroup = (key: string) =>
+    setCollapsedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
+
   const sidebar = (
     <div className="h-full flex flex-col bg-green-900 text-cream-100">
-      <div className="h-16 flex items-center gap-2.5 px-5 border-b border-green-800">
-        <span className="w-9 h-9 rounded-full bg-cream-100 overflow-hidden flex items-center justify-center shrink-0">
+      <div className="h-14 flex items-center gap-2.5 px-4 border-b border-green-800 shrink-0">
+        <span className="w-8 h-8 rounded-full bg-cream-100 overflow-hidden flex items-center justify-center shrink-0">
           <BrandLogo className="w-full h-full" />
         </span>
         <div className="min-w-0">
@@ -173,57 +237,84 @@ export function BmsLayout() {
         </div>
       </div>
 
-      <nav className="flex-1 overflow-y-auto px-3 py-5 space-y-6" aria-label="BMS navigation">
-        {visibleGroups.map((group) => (
-          <div key={group.titleKey}>
-            <p className="px-3 mb-1.5 text-[10px] font-semibold uppercase tracking-[0.18em] text-cream-200/50">
-              {t(group.titleKey)}
-            </p>
-            <ul className="space-y-0.5">
-              {group.items.map((item) => (
-                <li key={item.to}>
-                  <NavLink
-                    to={item.to}
-                    end={item.end}
-                    onClick={() => setMobileOpen(false)}
-                    className={({ isActive }) =>
-                      `flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition-colors ${
-                        isActive
-                          ? 'bg-cream-100 text-green-800 font-semibold'
-                          : 'text-cream-200/80 hover:bg-green-800 hover:text-cream-100'
-                      }`
-                    }
-                  >
-                    {item.icon}
-                    <span className="flex-1 truncate">{t(item.labelKey)}</span>
-                    {typeof item.badge === 'number' && item.badge > 0 && (
-                      <span className="ml-auto inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-amber-500 text-white text-[11px] font-semibold">
-                        {item.badge}
-                      </span>
-                    )}
-                  </NavLink>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))}
+      <nav className="flex-1 max-lg:overflow-y-auto lg:overflow-visible px-2.5 py-2.5 space-y-2" aria-label="BMS navigation">
+        {visibleGroups.map((group) => {
+          const isCollapsed = Boolean(collapsedGroups[group.titleKey]);
+          return (
+            <div key={group.titleKey}>
+              <button
+                type="button"
+                onClick={() => toggleGroup(group.titleKey)}
+                aria-expanded={!isCollapsed}
+                className="w-full flex items-center justify-between px-2.5 py-1 rounded-md text-[10px] font-semibold uppercase tracking-[0.16em] text-cream-200/55 hover:text-cream-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-cream-100/80 transition-colors"
+              >
+                <span>{t(group.titleKey)}</span>
+                {isCollapsed ? (
+                  <ChevronRight className="w-3 h-3 opacity-70" />
+                ) : (
+                  <ChevronDown className="w-3 h-3 opacity-70" />
+                )}
+              </button>
+              {!isCollapsed && (
+                <ul className="space-y-0.5 mt-0.5">
+                  {group.items.map((item) => (
+                    <li key={item.to}>
+                      <NavLink
+                        to={item.to}
+                        end={item.end}
+                        onClick={() => setMobileOpen(false)}
+                        className={({ isActive }) =>
+                          `flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] leading-5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cream-100/80 ${
+                            isActive
+                              ? 'bg-cream-100 text-green-800 font-semibold'
+                              : 'text-cream-200/85 hover:bg-green-800 hover:text-cream-100'
+                          }`
+                        }
+                      >
+                        {item.icon}
+                        <span className="flex-1 truncate">{t(item.labelKey)}</span>
+                        {typeof item.badge === 'number' && item.badge > 0 && (
+                          <span
+                            title={item.badgeTooltip}
+                            aria-label={item.badgeTooltip ? `${item.badge} — ${item.badgeTooltip}` : String(item.badge)}
+                            className="relative group/badge ml-auto inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-amber-500 text-white text-[11px] font-semibold cursor-help shrink-0"
+                          >
+                            {item.badge}
+                            {item.badgeTooltip && (
+                              <span
+                                role="tooltip"
+                                className="pointer-events-none opacity-0 group-hover/badge:opacity-100 transition-opacity fixed lg:absolute lg:left-full lg:top-1/2 lg:-translate-y-1/2 lg:ml-2 z-50 w-48 rounded-lg bg-charcoal text-cream-100 px-2.5 py-1.5 text-[11px] font-normal leading-snug shadow-lift"
+                              >
+                                {item.badgeTooltip}
+                              </span>
+                            )}
+                          </span>
+                        )}
+                      </NavLink>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          );
+        })}
       </nav>
 
-      <div className="p-3 border-t border-green-800 space-y-1">
+      <div className="p-2.5 border-t border-green-800 space-y-0.5 shrink-0">
         <Link
           to="/"
-          className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm text-cream-200/80 hover:bg-green-800 hover:text-cream-100 transition-colors"
+          className="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] text-cream-200/80 hover:bg-green-800 hover:text-cream-100 transition-colors"
         >
-          <ExternalLink className="w-[18px] h-[18px]" /> {t('brand.viewWebsite')}
+          <ExternalLink className="w-[17px] h-[17px]" /> {t('brand.viewWebsite')}
         </Link>
         <button
           type="button"
           onClick={handleSignOut}
-          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm text-cream-200/80 hover:bg-green-800 hover:text-cream-100 transition-colors text-left"
+          className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] text-cream-200/80 hover:bg-green-800 hover:text-cream-100 transition-colors text-left"
         >
-          <LogOut className="w-[18px] h-[18px]" /> {t('action.signOut')}
+          <LogOut className="w-[17px] h-[17px]" /> {t('action.signOut')}
         </button>
-        <p className="px-3 pt-2 text-[10px] text-cream-200/60 leading-relaxed truncate">
+        <p className="px-2.5 pt-1 text-[10px] text-cream-200/60 leading-relaxed truncate">
           {currentUser?.fullName} · {t(`role.${role}`)}
         </p>
       </div>
@@ -243,36 +334,55 @@ export function BmsLayout() {
         </div>
       )}
 
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className="flex-1 min-w-0 flex flex-col overflow-x-hidden">
         {/* Mobile header bar */}
         <header className="lg:hidden sticky top-0 z-40 h-14 bg-green-900 text-cream-100 flex items-center justify-between px-4">
-          <button onClick={() => setMobileOpen(true)} aria-label="Open menu" className="p-2 -ml-2">
+          <button
+            type="button"
+            onClick={() => setMobileOpen(true)}
+            aria-label="Open menu"
+            className="p-2 -ml-2 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-cream-100"
+          >
             {mobileOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
           </button>
           <span className="font-display text-base font-semibold">{t('brand.name')}</span>
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setLanguage(language === 'en' ? 'am' : 'en')}
-              className="px-2 py-1 rounded-md text-xs font-semibold bg-green-800 text-cream-100"
-            >
-              {language === 'en' ? 'አማ' : 'EN'}
-            </button>
-            <Link to="/" aria-label="View public website" className="p-2 -mr-1">
-              <ExternalLink className="w-5 h-5" />
-            </Link>
-          </div>
+          <Link
+            to="/"
+            aria-label={t('brand.viewWebsite')}
+            className="p-2 -mr-2 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-cream-100"
+          >
+            <ExternalLink className="w-5 h-5" />
+          </Link>
         </header>
 
-        {/* Subtle desktop utility header preserving Bolt palette */}
+        {/* Top utility bar: keep Branch selector, Ethiopian date, and Notifications visible; preferences tucked into Profile/Settings menu */}
         <div className="sticky top-0 z-30 bg-cream-50/90 backdrop-blur border-b border-beige-200 px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-beige-300 bg-white px-2.5 py-1 font-medium text-charcoal-soft">
+            <div className="inline-flex items-center gap-1.5 rounded-full border border-beige-300 bg-white px-2.5 py-1 font-medium text-charcoal-soft">
               <span className="w-1.5 h-1.5 rounded-full bg-green-600" />
-              {t('location.home_bakery')} · {t('location.cafe')}
-            </span>
-            <span className="inline-flex items-center rounded-full border border-beige-300 bg-white px-2.5 py-1 font-semibold text-charcoal">
-              {t('currency.code')}
+              <select
+                id="active-branch"
+                name="activeBranch"
+                aria-label="Active Branch"
+                value={role === 'owner' ? activeBranchId : (assignedBranchId ?? activeBranchId)}
+                onChange={(e) => {
+                  if (role === 'owner') setActiveBranch(e.target.value);
+                }}
+                disabled={role !== 'owner'}
+                className="bg-transparent text-xs font-medium text-charcoal focus:outline-none cursor-pointer disabled:cursor-not-allowed"
+              >
+                {role === 'owner' && <option value="all">{t('branches.all')}</option>}
+                {branches
+                  .filter((b) => role === 'owner' || b.id === assignedBranchId)
+                  .map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} ({b.code})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <span className="inline-flex items-center rounded-full border border-beige-300 bg-white px-2.5 py-1 font-medium text-charcoal-soft">
+              {formatEthiopianDate(new Date(), language)}
             </span>
             {urgentKitchenCount > 0 && hasPermission('kitchen.view') && (
               <Link
@@ -285,25 +395,18 @@ export function BmsLayout() {
             )}
           </div>
 
-          <div className="flex items-center gap-2 relative">
-            {/* Sound toggle */}
-            <button
-              type="button"
-              onClick={() => setSoundEnabled(!soundEnabled)}
-              title={soundEnabled ? t('notification.sound') : t('notification.muted')}
-              className="inline-flex items-center gap-1.5 rounded-full border border-beige-300 bg-white px-2.5 py-1 text-xs font-medium text-charcoal-soft hover:bg-beige-100 transition-colors"
-            >
-              {soundEnabled ? <Volume2 className="w-3.5 h-3.5 text-green-700" /> : <VolumeX className="w-3.5 h-3.5 text-charcoal-muted" />}
-              <span className="hidden sm:inline">{soundEnabled ? t('notification.sound') : t('notification.muted')}</span>
-            </button>
-
+          <div ref={headerControlsRef} className="flex items-center gap-2 relative">
             {/* Notifications popover */}
             <div className="relative">
               <button
                 type="button"
-                onClick={() => setBellOpen((o) => !o)}
-                className="inline-flex items-center gap-1.5 rounded-full border border-beige-300 bg-white px-2.5 py-1 text-xs font-medium text-charcoal hover:bg-beige-100 transition-colors"
+                onClick={() => {
+                  setBellOpen((o) => !o);
+                  setProfileOpen(false);
+                }}
+                aria-expanded={bellOpen}
                 aria-label={t('notification.title')}
+                className="inline-flex items-center gap-1.5 rounded-full border border-beige-300 bg-white px-2.5 py-1 text-xs font-medium text-charcoal hover:bg-beige-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-700 transition-colors"
               >
                 <Bell className="w-3.5 h-3.5 text-green-800" />
                 {unreadNotifications.length > 0 && (
@@ -313,84 +416,235 @@ export function BmsLayout() {
                 )}
               </button>
 
-              {bellOpen && (
-                <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-card bg-white border border-beige-200 shadow-lift z-50 overflow-hidden">
-                  <div className="flex items-center justify-between px-4 py-3 border-b border-beige-200 bg-cream-50">
-                    <p className="font-display text-sm font-semibold text-charcoal">
-                      {t('notification.title')}
-                    </p>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => playTestChime('normal')}
-                        className="text-[11px] font-medium text-green-700 hover:underline"
-                      >
-                        {t('action.testAlert')}
-                      </button>
-                      {unreadNotifications.length > 0 && (
+              {bellOpen && (() => {
+                const classifyNotif = (n: AdminNotification): 'critical' | 'orders' | 'stock' => {
+                  const hay = `${n.title} ${n.message}`.toLowerCase();
+                  if (/overdue|delayed|critical|out of stock|urgent/.test(hay)) {
+                    return 'critical';
+                  }
+                  if (n.targetRoute.includes('/kitchen') || n.targetRoute.includes('/orders') || n.targetRoute.includes('/pos')) {
+                    if (/refill|handover/.test(hay)) return 'stock';
+                    return 'orders';
+                  }
+                  if (n.urgency === 'urgent' && !/refill|handover/.test(hay)) {
+                    return 'critical';
+                  }
+                  return 'stock';
+                };
+                const grouped: { key: 'critical' | 'orders' | 'stock'; label: string; toneClass: string; items: AdminNotification[] }[] = [
+                  {
+                    key: 'critical' as const,
+                    label: t('notif.group.critical'),
+                    toneClass: 'text-red-800 bg-red-50/80 border-red-200',
+                    items: roleNotifications.filter((n) => classifyNotif(n) === 'critical'),
+                  },
+                  {
+                    key: 'orders' as const,
+                    label: t('notif.group.orders'),
+                    toneClass: 'text-amber-800 bg-gold-50/70 border-beige-200',
+                    items: roleNotifications.filter((n) => classifyNotif(n) === 'orders'),
+                  },
+                  {
+                    key: 'stock' as const,
+                    label: t('notif.group.stock'),
+                    toneClass: 'text-green-900 bg-cream-50 border-beige-200',
+                    items: roleNotifications.filter((n) => classifyNotif(n) === 'stock'),
+                  },
+                ].filter((g) => g.items.length > 0);
+
+                return (
+                  <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-card bg-white border border-beige-200 shadow-lift z-50 overflow-hidden">
+                    <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-beige-200 bg-cream-50">
+                      <p className="font-display text-sm font-semibold text-charcoal truncate">
+                        {t('notification.title')} ({unreadNotifications.length})
+                      </p>
+                      <div className="flex items-center gap-2 shrink-0">
                         <button
                           type="button"
-                          onClick={() => markAllNotificationsRead(role)}
-                          className="text-[11px] font-medium text-charcoal-muted hover:text-charcoal"
+                          onClick={() => playTestChime('normal')}
+                          className="text-[11px] font-medium text-green-700 hover:underline whitespace-nowrap"
                         >
-                          {t('action.markRead')}
+                          {t('action.testAlert')}
                         </button>
+                        {unreadNotifications.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => markAllNotificationsRead(role)}
+                            className="rounded-full border border-beige-300 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-charcoal hover:bg-beige-100 whitespace-nowrap"
+                          >
+                            {t('action.markRead')}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {hasPermission('reports.view') && dueRemindersCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBellOpen(false);
+                          navigate('/bms/reports?tab=reminders');
+                        }}
+                        className="w-full text-left px-4 py-2.5 bg-red-50 border-b border-red-200 flex items-center justify-between gap-2 hover:bg-red-100/70"
+                      >
+                        <span className="text-xs font-semibold text-red-900 flex items-center gap-1.5">
+                          <AlertTriangle className="w-3.5 h-3.5 text-red-700 shrink-0" />
+                          {t('dashboard.alerts.compliance')} ({dueRemindersCount})
+                        </span>
+                        <span className="text-[11px] font-semibold text-red-800 underline shrink-0">
+                          {t('dashboard.fileNow')}
+                        </span>
+                      </button>
+                    )}
+
+                    <div className="max-h-80 overflow-y-auto divide-y divide-beige-100">
+                      {grouped.map((grp) => {
+                        const grpUnread = grp.items.filter((n) => n.unread).length;
+                        return (
+                          <div key={grp.key}>
+                            <div
+                              className={`px-4 py-1.5 border-y text-[10px] font-bold uppercase tracking-wider flex items-center justify-between ${grp.toneClass}`}
+                            >
+                              <span>{grp.label}</span>
+                              <span>
+                                {grpUnread > 0 ? `${grpUnread} / ${grp.items.length}` : grp.items.length}
+                              </span>
+                            </div>
+                            <div className="divide-y divide-beige-100">
+                              {grp.items.slice(0, 6).map((n) => (
+                                <button
+                                  type="button"
+                                  key={n.id}
+                                  onClick={() => {
+                                    markNotificationRead(n.id);
+                                    setBellOpen(false);
+                                    const route = n.targetRoute.replace(/^\/admin/, '/bms');
+                                    navigate(route);
+                                  }}
+                                  className={`w-full text-left px-4 py-2.5 hover:bg-cream-100/70 transition-colors ${
+                                    n.unread ? 'bg-gold-50/60' : ''
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-xs font-semibold text-charcoal">{n.title}</span>
+                                    {n.unread && <span className="w-2 h-2 rounded-full bg-amber-600 shrink-0" />}
+                                  </div>
+                                  <p className="text-xs text-charcoal-muted mt-0.5 line-clamp-2">{n.message}</p>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })}
+                      {roleNotifications.length === 0 && (
+                        <p className="p-4 text-xs text-charcoal-muted text-center">
+                          {t('notification.empty')}
+                        </p>
                       )}
                     </div>
                   </div>
-                  <div className="max-h-72 overflow-y-auto divide-y divide-beige-100">
-                    {roleNotifications.slice(0, 12).map((n) => (
+                );
+              })()}
+            </div>
+
+            {/* Profile & Settings dropdown (hosts Alert chime, EN/አማርኛ toggle, ETB currency, Settings link, and Sign out) */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setProfileOpen((o) => !o);
+                  setBellOpen(false);
+                }}
+                aria-expanded={profileOpen}
+                aria-label={t('profile.menuLabel')}
+                className="inline-flex items-center gap-1.5 rounded-full border border-green-200 bg-green-50 px-2.5 py-1 text-xs font-semibold text-green-900 hover:bg-green-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-700 transition-colors"
+              >
+                <User className="w-3.5 h-3.5 text-green-800 shrink-0" />
+                <span className="max-w-[140px] truncate">{t(`role.${role}`)}</span>
+                <ChevronDown className="w-3.5 h-3.5 text-green-800 shrink-0" />
+              </button>
+
+              {profileOpen && (
+                <div className="absolute right-0 mt-2 w-72 rounded-card bg-white border border-beige-200 shadow-lift z-50 overflow-hidden">
+                  <div className="px-4 py-3 border-b border-beige-200 bg-cream-50">
+                    <p className="text-xs font-semibold text-charcoal truncate">
+                      {currentUser?.fullName || t(`role.${role}`)}
+                    </p>
+                    <p className="text-[11px] text-charcoal-muted truncate">{t(`role.${role}`)}</p>
+                  </div>
+
+                  <div className="p-3 space-y-2.5 text-xs">
+                    {/* Display Language */}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-charcoal-soft font-medium">{t('profile.language')}</span>
+                      <div className="inline-flex rounded-full border border-beige-300 bg-cream-50 p-0.5">
+                        {(['en', 'am'] as const).map((langOption) => (
+                          <button
+                            key={langOption}
+                            type="button"
+                            onClick={() => setLanguage(langOption)}
+                            className={`px-2.5 h-6 rounded-full text-[11px] font-semibold transition-colors ${
+                              language === langOption
+                                ? 'bg-green-900 text-cream-100'
+                                : 'text-charcoal-soft hover:bg-beige-100'
+                            }`}
+                          >
+                            {langOption === 'en' ? 'EN' : 'አማርኛ'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Alert Chime toggle */}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-charcoal-soft font-medium">{t('notification.sound')}</span>
                       <button
                         type="button"
-                        key={n.id}
-                        onClick={() => {
-                          markNotificationRead(n.id);
-                          setBellOpen(false);
-                          const route = n.targetRoute.replace(/^\/admin/, '/bms');
-                          navigate(route);
-                        }}
-                        className={`w-full text-left px-4 py-3 hover:bg-cream-100/70 transition-colors ${
-                          n.unread ? 'bg-gold-50/60' : ''
-                        }`}
+                        onClick={() => setSoundEnabled(!soundEnabled)}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-beige-300 bg-cream-50 px-2.5 py-1 text-[11px] font-semibold text-charcoal hover:bg-beige-100 transition-colors"
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-charcoal">{n.title}</span>
-                          {n.unread && <span className="w-2 h-2 rounded-full bg-amber-600 shrink-0" />}
-                        </div>
-                        <p className="text-xs text-charcoal-muted mt-0.5 line-clamp-2">{n.message}</p>
+                        {soundEnabled ? (
+                          <Volume2 className="w-3.5 h-3.5 text-green-700" />
+                        ) : (
+                          <VolumeX className="w-3.5 h-3.5 text-charcoal-muted" />
+                        )}
+                        {soundEnabled ? t('notification.sound') : t('notification.muted')}
                       </button>
-                    ))}
-                    {roleNotifications.length === 0 && (
-                      <p className="p-4 text-xs text-charcoal-muted text-center">
-                        {t('notification.empty')}
-                      </p>
-                    )}
+                    </div>
+
+                    {/* Active currency */}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-charcoal-soft font-medium">{t('profile.currency')}</span>
+                      <span className="inline-flex items-center rounded-full border border-beige-200 bg-cream-50 px-2.5 py-0.5 font-semibold text-charcoal">
+                        {t('currency.code')}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="border-t border-beige-200 p-1.5 space-y-0.5 bg-cream-50/40">
+                    <Link
+                      to="/bms/settings"
+                      onClick={() => setProfileOpen(false)}
+                      className="flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-semibold text-charcoal hover:bg-beige-100 transition-colors"
+                    >
+                      <Settings className="w-3.5 h-3.5 text-green-800" />
+                      {t('nav.settings')}
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileOpen(false);
+                        handleSignOut();
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium text-terra-600 hover:bg-red-50 transition-colors text-left"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      {t('action.signOut')}
+                    </button>
                   </div>
                 </div>
               )}
             </div>
-
-            {/* Bilingual switcher */}
-            <div className="inline-flex rounded-full border border-beige-300 bg-white p-0.5">
-              {(['en', 'am'] as const).map((langOption) => (
-                <button
-                  key={langOption}
-                  type="button"
-                  onClick={() => setLanguage(langOption)}
-                  className={`px-2.5 h-6 rounded-full text-[11px] font-semibold transition-colors ${
-                    language === langOption
-                      ? 'bg-green-900 text-cream-100'
-                      : 'text-charcoal-soft hover:bg-beige-100'
-                  }`}
-                >
-                  {langOption === 'en' ? 'EN' : 'አማርኛ'}
-                </button>
-              ))}
-            </div>
-
-            <span className="hidden md:inline-flex items-center rounded-full bg-green-50 border border-green-200 px-2.5 py-1 text-xs font-semibold text-green-900">
-              {t(`role.${role}`)}
-            </span>
           </div>
         </div>
 

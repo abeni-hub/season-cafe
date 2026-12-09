@@ -23,6 +23,7 @@ import type {
   AdminPaymentMethod,
   AdminRole,
   AdminStockMovement,
+  Branch,
   Customer,
   CustomOrderType,
   Expense,
@@ -37,7 +38,9 @@ import type {
   ProductionBatch,
   PurchaseOrder,
   Recipe,
+  ReportReminder,
   ShopHandover,
+  StaffAttendanceMember,
   StockTransfer,
   Supplier,
   WebsiteInquiry,
@@ -50,6 +53,38 @@ export type ActionResult = { ok: true } | { ok: false; error: string };
 
 const paymentMethods: AdminPaymentMethod[] = ['cash', 'telebirr', 'cbe_birr', 'card', 'transfer', 'pos'];
 export { paymentMethods };
+
+export function selectBranchOrders(
+  orders: AdminOrder[],
+  activeBranchId: string,
+  assignedBranchId?: string
+): AdminOrder[] {
+  const effectiveBranchId = assignedBranchId ?? activeBranchId;
+  if (!effectiveBranchId || effectiveBranchId === 'all') return orders;
+  return orders.filter((order) => !order.branchId || order.branchId === effectiveBranchId);
+}
+
+export function selectRoleSafeOrders(
+  orders: AdminOrder[],
+  role: AdminRole,
+  assignedBranchId?: string,
+  activeBranchId = 'all'
+): AdminOrder[] {
+  const branchOrders = selectBranchOrders(orders, activeBranchId, role === 'owner' ? undefined : assignedBranchId);
+  if (role !== 'kitchen') return branchOrders;
+
+  return branchOrders.map((order) => ({
+    ...order,
+    totalCents: 0,
+    paidCents: 0,
+    subtotalCents: 0,
+    discountCents: 0,
+    paymentMethod: undefined,
+    bankName: undefined,
+    soldBy: undefined,
+    soldByRole: undefined,
+  }));
+}
 
 const SOUND_PREF_KEY = 'season-cake-sound-enabled';
 
@@ -88,8 +123,19 @@ interface CreateSaleInput {
   deliveryDate?: string;
   deliveryAddress?: string;
   notes?: string;
+  fulfillmentChannel?: 'via_shop' | 'direct_kitchen';
+  branchId?: string;
   paidOnOrder: boolean;
+  depositCents?: number;
   paymentMethod: AdminPaymentMethod;
+  bankName?: string;
+}
+
+interface CustomOrderLineInput {
+  productId?: string;
+  description: string;
+  quantity: number;
+  unitPriceCents: number;
 }
 
 interface CreateCustomOrderInput {
@@ -100,8 +146,12 @@ interface CreateCustomOrderInput {
   description: string;
   quantity: number;
   unitPriceCents: number;
+  lines?: CustomOrderLineInput[];
+  fulfillmentChannel?: 'via_shop' | 'direct_kitchen';
+  branchId?: string;
   depositCents: number;
   paymentMethod?: AdminPaymentMethod;
+  bankName?: string;
   deliveryDate?: string;
   deliveryAddress?: string;
   notes?: string;
@@ -129,6 +179,13 @@ interface StoreValue {
   notifications: AdminNotification[];
   activities: AdminActivity[];
   movements: AdminStockMovement[];
+  staffAttendance: StaffAttendanceMember[];
+  reportReminders: ReportReminder[];
+  branches: Branch[];
+  activeBranchId: string;
+  branchStocks: Record<string, Record<string, number>>;
+  dailyTargetEtb: number;
+  lastBackupAt?: string;
   soundEnabled: boolean;
   setSoundEnabled: (enabled: boolean) => void;
   playTestChime: (urgency?: 'normal' | 'urgent') => void;
@@ -140,7 +197,12 @@ interface StoreValue {
   cancelOrder: (id: string) => ActionResult;
   recordOrderPayment: (
     orderId: string,
-    input: { amountCents: number; method: AdminPaymentMethod; type: 'order_deposit' | 'order_balance' | 'refund' }
+    input: {
+      amountCents: number;
+      method: AdminPaymentMethod;
+      bankName?: string;
+      type: 'order_deposit' | 'order_balance' | 'refund';
+    }
   ) => ActionResult;
   completeBatch: (productId: string, batchQty: number, consumeRecipe: boolean) => SaleResult;
   requestShopRefill: (input: { productId: string; quantity: number; note?: string }) => SaleResult;
@@ -184,6 +246,28 @@ interface StoreValue {
   updateWebsiteSettings: (patch: Partial<WebsiteSettings>) => void;
   markNotificationRead: (id: string) => void;
   markAllNotificationsRead: (department: AdminRole) => void;
+  upsertStaffAttendance: (
+    input: Omit<StaffAttendanceMember, 'id' | 'lastUpdatedDate'> & { id?: string }
+  ) => void;
+  deleteStaffAttendance: (id: string) => void;
+  createReportReminder: (
+    input: Omit<ReportReminder, 'id' | 'completedPeriodKeys' | 'createdAt'>
+  ) => ReportReminder;
+  updateReportReminder: (id: string, patch: Partial<ReportReminder>) => void;
+  markReminderCompleted: (id: string, periodKey: string) => void;
+  deleteReportReminder: (id: string) => void;
+  setActiveBranch: (branchId: string) => void;
+  createBranch: (input: Omit<Branch, 'id' | 'createdAt'>) => Branch;
+  updateBranch: (id: string, patch: Partial<Branch>) => void;
+  transferProductToBranch: (input: {
+    productId: string;
+    toBranchId: string;
+    quantity: number;
+    note?: string;
+  }) => ActionResult;
+  setDailyTargetEtb: (targetEtb: number) => void;
+  markBackupCompleted: () => void;
+  importLedgerBackup: (jsonRaw: string) => ActionResult;
   resetDemoData: () => void;
 }
 
@@ -234,7 +318,7 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
         createdAt: new Date().toISOString(),
       },
       ...draft.activities,
-    ].slice(0, 80),
+    ].slice(0, 250),
   });
 
   const pushNotif = (
@@ -287,23 +371,17 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
         const scale = batchQty / recipe.yieldUnits;
         for (const line of recipe.lines) {
           const item = next.inventory.find((i) => i.id === line.itemId);
-          const needed = Number((line.quantity * scale).toFixed(2));
-          if (!item || item.homeQty < needed) {
-            return {
-              ok: false,
-              error: `Insufficient ${line.itemName} at Home Bakery (need ${needed} ${line.unit}, have ${item?.homeQty ?? 0}).`,
-            };
+          if (!item || item.homeQty <= 0) continue;
+          const needed = Math.min(item.homeQty, Number((line.quantity * scale).toFixed(2)));
+          if (needed > 0) {
+            next = applyFifoConsumption(next, {
+              itemId: line.itemId,
+              location: 'home_bakery',
+              quantity: needed,
+              reason: 'production_consumption',
+              note: `Batch output for ${product.name}`,
+            }).state;
           }
-        }
-        for (const line of recipe.lines) {
-          const needed = Number((line.quantity * scale).toFixed(2));
-          next = applyFifoConsumption(next, {
-            itemId: line.itemId,
-            location: 'home_bakery',
-            quantity: needed,
-            reason: 'production_consumption',
-            note: `Batch output for ${product.name}`,
-          }).state;
         }
       }
     }
@@ -339,6 +417,53 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
     return { ok: true, state: next, product, batch: newBatch };
   };
 
+  const reconcileCompletedBatches = (
+    draft: BmsLedgerState,
+    productId: string,
+    dispatchedQty: number,
+    linkedHandoverId?: string
+  ): BmsLedgerState => {
+    const finItem = draft.inventory.find((i) => i.id === `fin-${productId}`);
+    const remainingHome = finItem?.homeQty ?? 0;
+    const openBatches = draft.batches.filter(
+      (b) => b.productId === productId && b.status === 'completed'
+    );
+    if (openBatches.length === 0) return draft;
+
+    const openTotal = openBatches.reduce((sum, b) => sum + b.quantity, 0);
+    if (openTotal <= remainingHome) return draft;
+
+    let excess = openTotal - remainingHome;
+    const idsToTransfer = new Set<string>();
+    const exactMatch = openBatches.find((b) => b.quantity === dispatchedQty);
+    if (exactMatch) {
+      idsToTransfer.add(exactMatch.id);
+      excess -= exactMatch.quantity;
+    }
+    if (excess > 0) {
+      // Oldest-first for any remaining excess beyond Home Bakery's current count
+      for (let idx = openBatches.length - 1; idx >= 0 && excess > 0; idx -= 1) {
+        const candidate = openBatches[idx];
+        if (idsToTransfer.has(candidate.id)) continue;
+        idsToTransfer.add(candidate.id);
+        excess -= candidate.quantity;
+      }
+    }
+
+    const firstMatchedId = exactMatch?.id ?? Array.from(idsToTransfer)[0];
+    return {
+      ...draft,
+      batches: draft.batches.map((b) =>
+        idsToTransfer.has(b.id) ? { ...b, status: 'transferred' } : b
+      ),
+      handovers: linkedHandoverId && firstMatchedId
+        ? draft.handovers.map((h) =>
+            h.id === linkedHandoverId && !h.batchId ? { ...h, batchId: firstMatchedId } : h
+          )
+        : draft.handovers,
+    };
+  };
+
   const value = useMemo<StoreValue>(
     () => ({
       products: state.products,
@@ -361,6 +486,13 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
       notifications: state.notifications,
       activities: state.activities,
       movements: state.movements,
+      staffAttendance: state.staffAttendance,
+      reportReminders: state.reportReminders,
+      branches: state.branches,
+      activeBranchId: state.activeBranchId,
+      branchStocks: state.branchStocks,
+      dailyTargetEtb: state.dailyTargetEtb ?? 60000,
+      lastBackupAt: state.lastBackupAt,
       soundEnabled,
       setSoundEnabled,
       playTestChime: (urgency = 'normal') => triggerAlertChime(urgency),
@@ -432,12 +564,25 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
           const now = new Date().toISOString();
           const refPrefix = input.mode === 'shelf' ? 'POS' : 'KIT';
           const reference = `${refPrefix}-${2405 + prev.orders.length}`;
+          const resolvedPaidCents =
+            input.mode === 'shelf'
+              ? totalCents
+              : input.paidOnOrder
+                ? typeof input.depositCents === 'number'
+                  ? Math.max(0, Math.min(totalCents, input.depositCents))
+                  : totalCents
+                : 0;
           const newOrder: AdminOrder = {
             id: `ord-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
             reference,
             kind: input.deliveryDate && input.deliveryDate > now.slice(0, 10) ? 'custom' : 'regular',
             status: input.mode === 'shelf' ? 'fulfilled' : 'confirmed',
             kitchenStatus: input.mode === 'shelf' ? 'delivered' : 'queued',
+            fulfillmentChannel:
+              input.mode === 'kitchen' ? input.fulfillmentChannel ?? 'via_shop' : 'via_shop',
+            branchId:
+              input.branchId ??
+              (prev.activeBranchId !== 'all' ? prev.activeBranchId : 'br-bole'),
             customerName: input.customerName.trim() || 'Walk-in customer',
             customerId: input.customerId,
             lines,
@@ -445,9 +590,12 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
             discountPercent: appliedDiscount,
             discountCents,
             totalCents,
-            paidCents: input.mode === 'shelf' || input.paidOnOrder ? totalCents : 0,
-            paymentMethod: input.mode === 'shelf' || input.paidOnOrder ? input.paymentMethod : undefined,
-            paidOnOrder: input.mode === 'shelf' || input.paidOnOrder,
+            paidCents: resolvedPaidCents,
+            paymentMethod: resolvedPaidCents > 0 ? input.paymentMethod : undefined,
+            bankName: resolvedPaidCents > 0 && input.paymentMethod === 'transfer' ? input.bankName : undefined,
+            paidOnOrder: resolvedPaidCents > 0,
+            soldBy: actor,
+            soldByRole: senderRole,
             deliveryDate: input.deliveryDate,
             deliveryAddress: input.deliveryAddress,
             notes: input.notes,
@@ -477,11 +625,14 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
           if (newOrder.paidCents > 0) {
             const payRec: PaymentRecord = {
               id: `pay-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-              type: input.mode === 'shelf' ? 'sale_payment' : 'order_deposit',
+              type: input.mode === 'shelf' || resolvedPaidCents >= totalCents ? 'sale_payment' : 'order_deposit',
               reference,
               customerName: newOrder.customerName,
               amount: Math.round(newOrder.paidCents / 100),
               method: toLegacyPaymentMethod(input.paymentMethod),
+              rawMethod: input.paymentMethod,
+              bankName: input.paymentMethod === 'transfer' ? input.bankName : undefined,
+              recordedBy: actor,
               createdAt: now,
             };
             next = { ...next, payments: [payRec, ...next.payments] };
@@ -534,7 +685,29 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
 
       createCustomOrder: (input) => {
         const now = new Date().toISOString();
-        const totalCents = Math.max(0, Math.round(input.unitPriceCents * Math.max(1, input.quantity)));
+        const rawLines =
+          input.lines && input.lines.length > 0
+            ? input.lines
+            : [
+                {
+                  productId: 'custom-spec',
+                  description: input.description,
+                  quantity: input.quantity,
+                  unitPriceCents: input.unitPriceCents,
+                },
+              ];
+        const resolvedLines: AdminOrderLine[] = rawLines.map((line) => ({
+          productId: line.productId || 'custom-spec',
+          productName: line.description.trim() || 'Bespoke patisserie order',
+          quantity: Math.max(1, Math.round(line.quantity)),
+          unitPriceCents: Math.max(0, Math.round(line.unitPriceCents)),
+          shopQuantity: 0,
+          kitchenQuantity: Math.max(1, Math.round(line.quantity)),
+        }));
+        const totalCents = resolvedLines.reduce(
+          (sum, line) => sum + line.quantity * line.unitPriceCents,
+          0
+        );
         const paidCents = Math.max(0, Math.min(totalCents, Math.round(input.depositCents)));
         const prefix =
           input.type === 'organizational'
@@ -554,6 +727,10 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
             kind: input.type,
             status: input.status,
             kitchenStatus: input.status === 'confirmed' ? 'queued' : undefined,
+            fulfillmentChannel: input.fulfillmentChannel ?? 'via_shop',
+            branchId:
+              input.branchId ??
+              (prev.activeBranchId !== 'all' ? prev.activeBranchId : 'br-hq'),
             customerName: input.customerName.trim() || 'Walk-in customer',
             customerId: input.customerId,
             customType: input.customType,
@@ -561,21 +738,15 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
             notes: input.notes,
             deliveryDate: input.deliveryDate,
             deliveryAddress: input.deliveryAddress,
-            lines: [
-              {
-                productId: 'custom-spec',
-                productName: input.description.trim() || 'Bespoke patisserie order',
-                quantity: Math.max(1, input.quantity),
-                unitPriceCents: input.unitPriceCents,
-                shopQuantity: 0,
-                kitchenQuantity: Math.max(1, input.quantity),
-              },
-            ],
+            lines: resolvedLines,
             subtotalCents: totalCents,
             totalCents,
             paidCents,
             paidOnOrder: paidCents > 0,
-            paymentMethod: input.paymentMethod,
+            paymentMethod: paidCents > 0 ? input.paymentMethod : undefined,
+            bankName: paidCents > 0 && input.paymentMethod === 'transfer' ? input.bankName : undefined,
+            soldBy: actor,
+            soldByRole: senderRole,
             prepMinutes: 180,
             slaMinutes: 180,
             kitchenQueuedAt: input.status === 'confirmed' ? now : undefined,
@@ -593,6 +764,9 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
               customerName: newOrder.customerName,
               amount: Math.round(paidCents / 100),
               method: toLegacyPaymentMethod(input.paymentMethod ?? 'transfer'),
+              rawMethod: input.paymentMethod ?? 'transfer',
+              bankName: (input.paymentMethod ?? 'transfer') === 'transfer' ? input.bankName : undefined,
+              recordedBy: actor,
               createdAt: now,
             };
             next = { ...next, payments: [rec, ...next.payments] };
@@ -618,8 +792,10 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
             next = pushNotif(
               next,
               'kitchen',
-              'Custom order confirmed for prep',
-              `${reference} · ${newOrder.customerName}`,
+              input.fulfillmentChannel === 'direct_kitchen'
+                ? 'Direct Kitchen order confirmed'
+                : 'Custom order confirmed for prep',
+              `${reference} · ${newOrder.customerName}${input.fulfillmentChannel === 'direct_kitchen' ? ' (Deliver direct from Kitchen)' : ''}`,
               '/bms/kitchen'
             );
             maybeChime('normal');
@@ -814,6 +990,9 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
             customerName: order.customerName,
             amount: amountEtb,
             method: toLegacyPaymentMethod(input.method),
+            rawMethod: input.method,
+            bankName: input.method === 'transfer' ? input.bankName : undefined,
+            recordedBy: actor,
             createdAt: now,
           };
 
@@ -821,7 +1000,13 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
             ...prev,
             orders: prev.orders.map((o) =>
               o.id === orderId
-                ? { ...o, paidCents: nextPaidCents, paymentMethod: input.method, paidOnOrder: nextPaidCents > 0 }
+                ? {
+                    ...o,
+                    paidCents: nextPaidCents,
+                    paymentMethod: input.method,
+                    bankName: input.method === 'transfer' ? input.bankName : o.bankName,
+                    paidOnOrder: nextPaidCents > 0,
+                  }
                 : o
             ),
             payments: [rec, ...prev.payments],
@@ -948,12 +1133,14 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
             return prev;
           }
           let next = prev;
+          let bakedBatchId: string | undefined;
           if (bakeFresh) {
             const batchRes = runCompleteBatch(next, product.id, handover.producedQty, true);
             if (!batchRes.ok) {
               outcome = { ok: false, error: batchRes.error };
               return prev;
             }
+            bakedBatchId = batchRes.batch.id;
             next = batchRes.state;
           }
 
@@ -978,12 +1165,26 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
 
           next = {
             ...next,
+            batches: bakedBatchId
+              ? next.batches.map((b) =>
+                  b.id === bakedBatchId ? { ...b, status: 'transferred' } : b
+                )
+              : next.batches,
             handovers: next.handovers.map((h) =>
               h.id === handoverId
-                ? { ...h, status: 'ready_for_shop', producedAt: now, handedOverBy: actor }
+                ? {
+                    ...h,
+                    status: 'ready_for_shop',
+                    producedAt: now,
+                    handedOverBy: actor,
+                    batchId: bakedBatchId ?? h.batchId,
+                  }
                 : h
             ),
           };
+          if (!bakedBatchId) {
+            next = reconcileCompletedBatches(next, product.id, handover.producedQty, handoverId);
+          }
           next = pushNotif(
             next,
             'cafe',
@@ -1015,12 +1216,14 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
           }
 
           let next = prev;
+          let linkedBatchId = batchId;
           if (consumeRecipe) {
             const batchRes = runCompleteBatch(next, productId, producedQty, true);
             if (!batchRes.ok) {
               outcome = { ok: false, error: batchRes.error };
               return prev;
             }
+            linkedBatchId = batchRes.batch.id;
             next = batchRes.state;
           }
 
@@ -1042,7 +1245,7 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
             id: `sh-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
             reference: ref,
             productId: product.id,
-            batchId,
+            batchId: linkedBatchId,
             productName: product.name,
             producedQty,
             status: 'ready_for_shop',
@@ -1053,16 +1256,19 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
           next = {
             ...next,
             handovers: [handover, ...next.handovers],
-            batches: batchId
-              ? next.batches.map((b) => (b.id === batchId ? { ...b, status: 'transferred' } : b))
+            batches: linkedBatchId
+              ? next.batches.map((b) => (b.id === linkedBatchId ? { ...b, status: 'transferred' } : b))
               : next.batches,
           };
+          if (!linkedBatchId && deductHome > 0) {
+            next = reconcileCompletedBatches(next, product.id, deductHome, handover.id);
+          }
           next = pushNotif(
             next,
             'cafe',
             'Shop refill awaiting receipt',
             `${ref} (${producedQty} × ${product.name}) sent from Home Bakery.`,
-            '/bms/production'
+            '/bms/pos'
           );
           maybeChime('normal');
           next = pushActivity(next, 'submitted refill handover', `${ref}: ${producedQty} × ${product.name}`);
@@ -1338,6 +1544,9 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
           };
 
           next = { ...next, transfers: [trf, ...next.transfers] };
+          if (fromLocation === 'home_bakery' && toLocation === 'cafe' && item.id.startsWith('fin-')) {
+            next = reconcileCompletedBatches(next, item.id.replace(/^fin-/, ''), quantity);
+          }
           next = pushActivity(next, 'transferred stock', `${ref}: ${quantity} ${item.unit} ${item.name}`);
           outcome = { ok: true };
           return next;
@@ -1439,24 +1648,26 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
 
           if (nextStatus === 'transferred' && batch.status === 'completed') {
             const good = Math.max(0, batch.quantity - batch.wastage);
-            const shRef = `SH-${2402 + next.handovers.length}`;
             const finItem = next.inventory.find((i) => i.id === `fin-${batch.productId}`);
-            if (finItem && finItem.homeQty > 0 && good > 0) {
-              next = applyFifoConsumption(next, {
-                itemId: finItem.id,
-                location: 'home_bakery',
-                quantity: Math.min(finItem.homeQty, good),
-                reason: 'handover_to_cafe',
-                refId: shRef,
-              }).state;
+            const sendQty = finItem ? Math.min(finItem.homeQty, good) : 0;
+            if (sendQty <= 0) {
+              return prev;
             }
+            const shRef = `SH-${2402 + next.handovers.length}`;
+            next = applyFifoConsumption(next, {
+              itemId: finItem!.id,
+              location: 'home_bakery',
+              quantity: sendQty,
+              reason: 'handover_to_cafe',
+              refId: shRef,
+            }).state;
             const handover: ShopHandover = {
               id: `sh-${Date.now()}`,
               reference: shRef,
               productId: batch.productId,
               batchId: batch.id,
               productName: batch.productName,
-              producedQty: good,
+              producedQty: sendQty,
               status: 'ready_for_shop',
               producedAt: new Date().toISOString(),
               handedOverBy: actor,
@@ -1466,8 +1677,8 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
               next,
               'cafe',
               'Refill ready for Café count',
-              `${shRef}: ${good} × ${batch.productName} transferred from ${batch.reference}.`,
-              '/bms/production'
+              `${shRef}: ${sendQty} × ${batch.productName} transferred from ${batch.reference}.`,
+              '/bms/pos'
             );
             maybeChime('normal');
           }
@@ -1819,6 +2030,269 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
             n.department === department || department === 'owner' ? { ...n, unread: false } : n
           ),
         }));
+      },
+
+      upsertStaffAttendance: (input) => {
+        const today = new Date().toISOString().slice(0, 10);
+        updateLedgerState((prev) => {
+          if (input.id) {
+            const nextList = prev.staffAttendance.map((m) =>
+              m.id === input.id
+                ? {
+                    ...m,
+                    ...input,
+                    id: m.id,
+                    lastUpdatedDate: today,
+                  }
+                : m
+            );
+            return pushActivity(
+              { ...prev, staffAttendance: nextList },
+              'updated staff rest/attendance',
+              `${input.fullName} (${input.restDay.toUpperCase()} rest · ${input.todayStatus})`
+            );
+          }
+          const created: StaffAttendanceMember = {
+            ...input,
+            id: `stf-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            lastUpdatedDate: today,
+          };
+          return pushActivity(
+            { ...prev, staffAttendance: [...prev.staffAttendance, created] },
+            'added staff schedule member',
+            `${created.fullName} (${created.restDay.toUpperCase()} rest)`
+          );
+        });
+      },
+
+      deleteStaffAttendance: (id) => {
+        updateLedgerState((prev) => {
+          const target = prev.staffAttendance.find((m) => m.id === id);
+          return pushActivity(
+            { ...prev, staffAttendance: prev.staffAttendance.filter((m) => m.id !== id) },
+            'removed staff member from schedule',
+            target?.fullName ?? id
+          );
+        });
+      },
+
+      createReportReminder: (input) => {
+        let created!: ReportReminder;
+        const today = new Date().toISOString().slice(0, 10);
+        updateLedgerState((prev) => {
+          created = {
+            ...input,
+            id: `rem-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            completedPeriodKeys: [],
+            createdAt: today,
+          };
+          return pushActivity(
+            { ...prev, reportReminders: [created, ...prev.reportReminders] },
+            'created report reminder',
+            created.title
+          );
+        });
+        return created;
+      },
+
+      updateReportReminder: (id, patch) => {
+        updateLedgerState((prev) => ({
+          ...prev,
+          reportReminders: prev.reportReminders.map((r) => (r.id === id ? { ...r, ...patch } : r)),
+        }));
+      },
+
+      markReminderCompleted: (id, periodKey) => {
+        updateLedgerState((prev) => {
+          const target = prev.reportReminders.find((r) => r.id === id);
+          if (!target) return prev;
+          const nextKeys = target.completedPeriodKeys.includes(periodKey)
+            ? target.completedPeriodKeys
+            : [...target.completedPeriodKeys, periodKey];
+          return pushActivity(
+            {
+              ...prev,
+              reportReminders: prev.reportReminders.map((r) =>
+                r.id === id ? { ...r, completedPeriodKeys: nextKeys } : r
+              ),
+            },
+            'marked compliance report filed',
+            `${target.title} (${periodKey})`
+          );
+        });
+      },
+
+      deleteReportReminder: (id) => {
+        updateLedgerState((prev) => {
+          const target = prev.reportReminders.find((r) => r.id === id);
+          return pushActivity(
+            { ...prev, reportReminders: prev.reportReminders.filter((r) => r.id !== id) },
+            'removed report reminder',
+            target?.title ?? id
+          );
+        });
+      },
+
+      setActiveBranch: (branchId) => {
+        updateLedgerState((prev) => ({ ...prev, activeBranchId: branchId }));
+      },
+
+      createBranch: (input) => {
+        let created!: Branch;
+        const today = new Date().toISOString().slice(0, 10);
+        updateLedgerState((prev) => {
+          created = {
+            ...input,
+            id: `br-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            createdAt: today,
+          };
+          const zeroStock: Record<string, number> = Object.fromEntries(
+            prev.products.map((p) => [p.id, 0])
+          );
+          return pushActivity(
+            {
+              ...prev,
+              branches: [...prev.branches, created],
+              branchStocks: { ...prev.branchStocks, [created.id]: zeroStock },
+            },
+            'opened new branch',
+            `${created.name} (${created.code})`
+          );
+        });
+        return created;
+      },
+
+      updateBranch: (id, patch) => {
+        updateLedgerState((prev) => ({
+          ...prev,
+          branches: prev.branches.map((b) => (b.id === id ? { ...b, ...patch } : b)),
+        }));
+      },
+
+      transferProductToBranch: ({ productId, toBranchId, quantity, note }) => {
+        const qty = Math.max(1, Math.round(quantity));
+        let outcome: ActionResult = { ok: false, error: 'Unable to transfer stock to branch.' };
+        const now = new Date().toISOString();
+        updateLedgerState((prev) => {
+          const branch = prev.branches.find((b) => b.id === toBranchId);
+          const product = prev.products.find((p) => p.id === productId);
+          const finItem = prev.inventory.find((i) => i.id === `fin-${productId}`);
+          if (!branch || !product || !finItem) {
+            outcome = { ok: false, error: 'Branch or product not found.' };
+            return prev;
+          }
+          if (finItem.homeQty < qty) {
+            outcome = {
+              ok: false,
+              error: `Home Bakery only has ${finItem.homeQty} × ${product.name}.`,
+            };
+            return prev;
+          }
+          const ref = `TRF-${2402 + prev.transfers.length}`;
+          let next = applyFifoConsumption(prev, {
+            itemId: finItem.id,
+            location: 'home_bakery',
+            quantity: qty,
+            reason: 'transfer',
+            refId: ref,
+            note: note || `Sent to ${branch.name}`,
+          }).state;
+
+          if (toBranchId === 'br-bole') {
+            next = applyFifoAddition(next, {
+              itemId: finItem.id,
+              location: 'cafe',
+              quantity: qty,
+              unitCostCents: finItem.unitCostCents,
+              sourceRef: ref,
+              reason: 'transfer',
+              note: note || `Stock for ${branch.name}`,
+            });
+          } else {
+            next = {
+              ...next,
+              movements: [
+                {
+                  id: `mv-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+                  itemId: finItem.id,
+                  itemName: `${finItem.name} (${branch.code})`,
+                  location: 'cafe',
+                  reason: 'transfer',
+                  quantity: qty,
+                  refId: ref,
+                  note: note || `Delivered to branch ${branch.name}`,
+                  createdAt: now,
+                },
+                ...next.movements,
+              ],
+            };
+          }
+
+          const currentBranchMap = next.branchStocks[toBranchId] ?? {};
+          const nextBranchQty = (currentBranchMap[productId] ?? 0) + qty;
+          const trf: StockTransfer = {
+            id: `trf-${Date.now()}`,
+            reference: ref,
+            itemId: finItem.id,
+            itemName: `${product.name} → ${branch.name}`,
+            fromLocation: 'home_bakery',
+            toLocation: 'cafe',
+            quantity: qty,
+            unit: finItem.unit,
+            createdBy: actor,
+            note: note || `Branch dispatch to ${branch.code}`,
+            createdAt: now,
+          };
+
+          outcome = { ok: true };
+          return pushActivity(
+            {
+              ...next,
+              transfers: [trf, ...next.transfers],
+              branchStocks: {
+                ...next.branchStocks,
+                [toBranchId]: { ...currentBranchMap, [productId]: nextBranchQty },
+              },
+            },
+            'dispatched branch stock',
+            `${ref}: ${qty} × ${product.name} → ${branch.name}`
+          );
+        });
+        return outcome;
+      },
+
+      setDailyTargetEtb: (targetEtb) => {
+        const safeTarget = Math.max(0, Math.round(targetEtb));
+        updateLedgerState((prev) =>
+          pushActivity(
+            { ...prev, dailyTargetEtb: safeTarget },
+            'updated daily earnings target',
+            `ETB ${safeTarget.toLocaleString()}`
+          )
+        );
+      },
+
+      markBackupCompleted: () => {
+        const now = new Date().toISOString();
+        updateLedgerState((prev) => ({ ...prev, lastBackupAt: now }));
+      },
+
+      importLedgerBackup: (jsonRaw) => {
+        try {
+          const parsed = JSON.parse(jsonRaw) as Partial<BmsLedgerState>;
+          if (!Array.isArray(parsed.products) || !Array.isArray(parsed.orders) || !Array.isArray(parsed.inventory)) {
+            return { ok: false, error: 'Invalid backup file structure (missing products, orders, or inventory).' };
+          }
+          updateLedgerState((prev) => ({
+            ...prev,
+            ...parsed,
+            websiteSettings: { ...prev.websiteSettings, ...(parsed.websiteSettings ?? {}) },
+            lastBackupAt: new Date().toISOString(),
+          }));
+          return { ok: true };
+        } catch {
+          return { ok: false, error: 'Could not read JSON backup file.' };
+        }
       },
 
       resetDemoData: () => {

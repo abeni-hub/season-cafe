@@ -3,10 +3,10 @@ import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, CheckCircle2, CreditCard, RotateCcw, Truck, XCircle } from 'lucide-react';
 import { PageHeader, dateTimeLabel } from '@/components/bms/shared';
 import { Badge, Button, Card, CardHeader, Input, Modal, Select, useToast } from '@/components/ui';
-import { paymentMethods, useAdminStore } from '@/admin/store';
+import { paymentMethods, selectRoleSafeOrders, useAdminStore } from '@/admin/store';
 import { useAdminAuth } from '@/admin/auth';
 import { useI18n } from '@/admin/i18n';
-import type { AdminOrderStatus, AdminPaymentMethod } from '@/types';
+import { ETHIOPIAN_BANKS, getOrderPaymentStatus, type AdminOrderStatus, type AdminPaymentMethod } from '@/types';
 
 const nextOrderStatus: Record<AdminOrderStatus, AdminOrderStatus | null> = {
   inquiry: 'quoted',
@@ -21,7 +21,7 @@ const nextOrderStatus: Record<AdminOrderStatus, AdminOrderStatus | null> = {
 export function BmsOrderDetailPage() {
   const { orderId } = useParams();
   const { t, formatMoney, productName } = useI18n();
-  const { hasPermission } = useAdminAuth();
+  const { currentUser, hasPermission } = useAdminAuth();
   const {
     orders,
     products,
@@ -30,14 +30,22 @@ export function BmsOrderDetailPage() {
     confirmShopReceipt,
     recordOrderPayment,
     cancelOrder,
+    activeBranchId,
   } = useAdminStore();
   const toast = useToast();
 
-  const order = orders.find((o) => o.id === orderId);
+  const isKitchen = currentUser?.role === 'kitchen';
+  const order = selectRoleSafeOrders(
+    orders,
+    currentUser?.role ?? 'cafe',
+    currentUser?.branchId,
+    activeBranchId
+  ).find((o) => o.id === orderId);
   const [payOpen, setPayOpen] = useState(false);
   const [payType, setPayType] = useState<'order_deposit' | 'order_balance' | 'refund'>('order_balance');
   const [payAmountEtb, setPayAmountEtb] = useState('');
   const [payMethod, setPayMethod] = useState<AdminPaymentMethod>('telebirr');
+  const [payBankName, setPayBankName] = useState<string>(ETHIOPIAN_BANKS[0]);
 
   if (!order) {
     return (
@@ -68,6 +76,7 @@ export function BmsOrderDetailPage() {
     const res = recordOrderPayment(order.id, {
       amountCents: Math.round(etb * 100),
       method: payMethod,
+      bankName: payMethod === 'transfer' ? payBankName : undefined,
       type: payType,
     });
     if (!res.ok) {
@@ -106,7 +115,9 @@ export function BmsOrderDetailPage() {
                 {t('orders.advance')} → {t(`status.${nextStatus}`)}
               </Button>
             )}
-            {canReceive && order.kitchenStatus === 'dispatched_to_shop' && (
+            {canReceive &&
+              order.fulfillmentChannel !== 'direct_kitchen' &&
+              order.kitchenStatus === 'dispatched_to_shop' && (
               <Button
                 size="sm"
                 variant="secondary"
@@ -119,6 +130,21 @@ export function BmsOrderDetailPage() {
                 {t('orders.receiveDispatch')}
               </Button>
             )}
+            {canDeliver &&
+              order.fulfillmentChannel === 'direct_kitchen' &&
+              order.kitchenStatus === 'ready' && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon={<Truck className="w-4 h-4" />}
+                  onClick={() => {
+                    advanceKitchen(order.id, 'out_for_delivery');
+                    toast.push(`${order.reference} out direct to customer`, 'success');
+                  }}
+                >
+                  {t('kitchen.deliverDirect')}
+                </Button>
+              )}
             {canDeliver &&
               (order.kitchenStatus === 'received_at_shop' ||
                 order.kitchenStatus === 'out_for_delivery') && (
@@ -180,6 +206,9 @@ export function BmsOrderDetailPage() {
                       {t(`status.${order.kitchenStatus}`)}
                     </Badge>
                   )}
+                  {order.fulfillmentChannel === 'direct_kitchen' && (
+                    <Badge tone="brand">{t('orders.directKitchenBadge')}</Badge>
+                  )}
                 </div>
               }
             />
@@ -187,7 +216,10 @@ export function BmsOrderDetailPage() {
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-beige-200 bg-beige-100/60 text-left">
-                    {['Item', 'Qty', 'Café Shelf', 'Kitchen Prep', 'Unit Price', 'Line Total'].map((h) => (
+                    {(isKitchen
+                      ? ['Item', 'Qty', 'Café Shelf', 'Kitchen Prep']
+                      : ['Item', 'Qty', 'Café Shelf', 'Kitchen Prep', 'Unit Price', 'Line Total']
+                    ).map((h) => (
                       <th key={h} className="px-5 py-3 text-xs uppercase tracking-wider text-charcoal-muted">
                         {h}
                       </th>
@@ -203,10 +235,14 @@ export function BmsOrderDetailPage() {
                         <td className="px-5 py-3.5">{line.quantity}</td>
                         <td className="px-5 py-3.5 text-charcoal-muted">{line.shopQuantity}</td>
                         <td className="px-5 py-3.5 text-charcoal-muted">{line.kitchenQuantity}</td>
-                        <td className="px-5 py-3.5">{formatMoney(line.unitPriceCents)}</td>
-                        <td className="px-5 py-3.5 font-semibold">
-                          {formatMoney(line.unitPriceCents * line.quantity)}
-                        </td>
+                        {!isKitchen && (
+                          <>
+                            <td className="px-5 py-3.5">{formatMoney(line.unitPriceCents)}</td>
+                            <td className="px-5 py-3.5 font-semibold">
+                              {formatMoney(line.unitPriceCents * line.quantity)}
+                            </td>
+                          </>
+                        )}
                       </tr>
                     );
                   })}
@@ -237,8 +273,27 @@ export function BmsOrderDetailPage() {
           )}
         </div>
 
+        {!isKitchen && (
         <Card className="p-5 h-fit space-y-3 text-sm">
-          <h3 className="font-display text-lg font-semibold text-charcoal">Financial Summary</h3>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-display text-lg font-semibold text-charcoal">Financial Summary</h3>
+            <Badge
+              tone={
+                getOrderPaymentStatus(order) === 'paid'
+                  ? 'success'
+                  : getOrderPaymentStatus(order) === 'partial'
+                    ? 'warning'
+                    : 'danger'
+              }
+            >
+              {t(`payStatus.${getOrderPaymentStatus(order)}`)}
+            </Badge>
+          </div>
+          {order.soldBy && (
+            <p className="text-xs text-charcoal-muted">
+              {t('pos.soldBy')}: <strong className="text-charcoal">{order.soldBy}</strong>
+            </p>
+          )}
           {typeof order.discountPercent === 'number' && order.discountPercent > 0 && (
             <div className="flex justify-between text-charcoal-muted">
               <span>{t('pos.subtotal')}</span>
@@ -266,6 +321,7 @@ export function BmsOrderDetailPage() {
           {order.paymentMethod && (
             <p className="text-xs text-charcoal-muted pt-1">
               Last method: {t(`payment.${order.paymentMethod}`)}
+              {order.bankName ? ` · ${order.bankName}` : ''}
             </p>
           )}
           {canPay && order.paidCents > 0 && balanceCents === 0 && order.status !== 'cancelled' && (
@@ -284,6 +340,7 @@ export function BmsOrderDetailPage() {
             </Button>
           )}
         </Card>
+        )}
       </div>
 
       <Modal
@@ -328,6 +385,40 @@ export function BmsOrderDetailPage() {
               </option>
             ))}
           </Select>
+          {payMethod === 'transfer' && (
+            <Select
+              label={t('pos.bankName')}
+              value={payBankName}
+              onChange={(e) => setPayBankName(e.target.value)}
+            >
+              {ETHIOPIAN_BANKS.map((bank) => (
+                <option key={bank} value={bank}>
+                  {bank}
+                </option>
+              ))}
+            </Select>
+          )}
+          <div className="rounded-xl bg-cream-50 border border-beige-200 p-3 text-xs flex items-center justify-between">
+            <span className="text-charcoal-muted">
+              Left after payment:{' '}
+              <strong className="text-charcoal">
+                {formatMoney(
+                  payType === 'refund'
+                    ? order.totalCents - Math.max(0, order.paidCents - Math.round(Number(payAmountEtb || 0) * 100))
+                    : Math.max(0, balanceCents - Math.round(Number(payAmountEtb || 0) * 100))
+                )}
+              </strong>
+            </span>
+            {balanceCents > 0 && payType !== 'refund' && (
+              <button
+                type="button"
+                onClick={() => setPayAmountEtb(String(Math.round(balanceCents / 100)))}
+                className="font-semibold text-green-800 hover:underline"
+              >
+                Fill Full Balance ({formatMoney(balanceCents)})
+              </button>
+            )}
+          </div>
         </div>
       </Modal>
     </div>

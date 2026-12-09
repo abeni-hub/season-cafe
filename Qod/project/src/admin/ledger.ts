@@ -1,6 +1,5 @@
 import {
   demoCustomers,
-  demoExpenses,
   demoSuppliers,
   regularProducts,
 } from '@/data/demoData';
@@ -13,6 +12,7 @@ import type {
   AdminOrderLine,
   AdminPaymentMethod,
   AdminStockMovement,
+  Branch,
   Customer,
   Expense,
   FifoBatch,
@@ -24,14 +24,28 @@ import type {
   ProductionBatch,
   PurchaseOrder,
   Recipe,
+  ReportReminder,
   SalePaymentMethod,
   ShopHandover,
+  StaffAttendanceMember,
   StockTransfer,
   Supplier,
   WebsiteInquiry,
   WebsiteSettings,
 } from '@/types';
 
+/**
+ * ARCHITECTURE NOTE — PRODUCTION BACKEND MIGRATION RECOMMENDED
+ * -----------------------------------------------------------------------------
+ * BmsLedgerState currently persists in browser `localStorage` for single-device
+ * offline continuity and fast prototyping. Before live multi-device / multi-branch
+ * deployment across Cashier, Kitchen, and Owner devices simultaneously, replace
+ * `readLedgerState` / `writeLedgerState` / `subscribeLedger` with a shared backend
+ * database and real-time sync + server-enforced RBAC, such as:
+ *   - Supabase (PostgreSQL + Row Level Security + Realtime subscriptions)
+ *   - Firebase Firestore (multi-terminal listeners + Auth custom claims)
+ *   - Dedicated PostgreSQL REST/GraphQL API (e.g., Django / FastAPI / Prisma)
+ */
 export interface BmsLedgerState {
   products: Product[];
   priceHistory: PriceHistoryEntry[];
@@ -53,6 +67,13 @@ export interface BmsLedgerState {
   notifications: AdminNotification[];
   activities: AdminActivity[];
   movements: AdminStockMovement[];
+  staffAttendance: StaffAttendanceMember[];
+  reportReminders: ReportReminder[];
+  branches: Branch[];
+  activeBranchId: string;
+  branchStocks: Record<string, Record<string, number>>;
+  dailyTargetEtb?: number;
+  lastBackupAt?: string;
 }
 
 const STORAGE_KEY = 'season-cake-bms-ledger-v1';
@@ -65,6 +86,12 @@ const productMeta: Record<string, { nameAm: string; prepMinutes: number; packagi
   'cream-puffs': { nameAm: 'ክሬም ፓፍስ', prepMinutes: 40, packagingId: 'inv-boxes' },
   'strawberry-tart': { nameAm: 'ስትሮቤሪ ታርት', prepMinutes: 60, packagingId: 'inv-tart-board' },
   'chocolate-tart': { nameAm: 'ቸኮሌት ታርት', prepMinutes: 60, packagingId: 'inv-tart-board' },
+  'torta-butter-cream': { nameAm: 'የቅቤ ክሬም ቶርታ', prepMinutes: 90, packagingId: 'inv-boxes' },
+  'torta-chocolate': { nameAm: 'ቸኮሌት ቶርታ', prepMinutes: 95, packagingId: 'inv-boxes' },
+  'torta-custard': { nameAm: 'ካስተርድ ቶርታ', prepMinutes: 85, packagingId: 'inv-boxes' },
+  'torta-mille-feuille': { nameAm: 'ሚል-ፉይ ቶርታ', prepMinutes: 100, packagingId: 'inv-boxes' },
+  'fasting-carrot': { nameAm: 'የጾም ካሮት ኬክ', prepMinutes: 45, packagingId: 'inv-boxes' },
+  'fasting-chocolate': { nameAm: 'የጾም ቸኮሌት ኬክ', prepMinutes: 45, packagingId: 'inv-boxes' },
 };
 
 export const orderLine = (product: Product, quantity: number, shopQuantity: number): AdminOrderLine => ({
@@ -77,10 +104,16 @@ export const orderLine = (product: Product, quantity: number, shopQuantity: numb
 });
 
 export function createInitialLedgerState(): BmsLedgerState {
-  const now = new Date().toISOString();
+  const nowMs = Date.now();
+  const daysAgoIso = (days: number, hourOffset = 10) => {
+    const d = new Date(nowMs - days * 86_400_000);
+    d.setUTCHours(hourOffset, 15, 0, 0);
+    return d.toISOString();
+  };
+  const now = new Date(nowMs).toISOString();
   const today = now.slice(0, 10);
-  const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
-  const nextWeek = new Date(Date.now() + 5 * 86_400_000).toISOString().slice(0, 10);
+  const tomorrow = new Date(nowMs + 86_400_000).toISOString().slice(0, 10);
+  const nextWeek = new Date(nowMs + 5 * 86_400_000).toISOString().slice(0, 10);
 
   const products: Product[] = regularProducts.map((p) => ({
     ...p,
@@ -108,6 +141,12 @@ export function createInitialLedgerState(): BmsLedgerState {
     'cream-puffs': { homeQty: 18, cafeQty: 6, reorderLevel: 10 },
     'strawberry-tart': { homeQty: 12, cafeQty: 5, reorderLevel: 12 },
     'chocolate-tart': { homeQty: 9, cafeQty: 3, reorderLevel: 10 },
+    'torta-butter-cream': { homeQty: 4, cafeQty: 2, reorderLevel: 3 },
+    'torta-chocolate': { homeQty: 4, cafeQty: 2, reorderLevel: 3 },
+    'torta-custard': { homeQty: 4, cafeQty: 2, reorderLevel: 3 },
+    'torta-mille-feuille': { homeQty: 3, cafeQty: 2, reorderLevel: 3 },
+    'fasting-carrot': { homeQty: 8, cafeQty: 5, reorderLevel: 5 },
+    'fasting-chocolate': { homeQty: 8, cafeQty: 5, reorderLevel: 5 },
   };
 
   const finishedInventory: AdminInventoryItem[] = products.map((p) => {
@@ -144,10 +183,10 @@ export function createInitialLedgerState(): BmsLedgerState {
     productName: p.name,
     yieldUnits: 20,
     lines: [
-      { itemId: 'inv-flour', itemName: 'Cake flour', quantity: p.id === 'mille-feuille' ? 2.8 : 2.4, unit: 'kg' },
-      { itemId: 'inv-butter', itemName: 'Butter', quantity: p.id === 'mille-feuille' ? 1.8 : 1.2, unit: 'kg' },
-      { itemId: 'inv-milk', itemName: 'Fresh milk', quantity: 2, unit: 'L' },
-      { itemId: 'inv-eggs', itemName: 'Eggs', quantity: 0.4, unit: 'crates' },
+      { itemId: 'inv-flour', itemName: 'Cake flour', quantity: p.id === 'mille-feuille' || p.id === 'torta-mille-feuille' ? 2.8 : 2.4, unit: 'kg' },
+      ...(p.category === 'fasting' ? [] : [{ itemId: 'inv-butter', itemName: 'Butter', quantity: p.id.includes('mille-feuille') ? 1.8 : 1.2, unit: 'kg' }]),
+      ...(p.category === 'fasting' ? [] : [{ itemId: 'inv-milk', itemName: 'Fresh milk', quantity: 2, unit: 'L' }]),
+      ...(p.category === 'fasting' ? [] : [{ itemId: 'inv-eggs', itemName: 'Eggs', quantity: 0.4, unit: 'crates' }]),
       ...(p.id.includes('chocolate') ? [{ itemId: 'inv-chocolate', itemName: 'Dark chocolate (couverture)', quantity: 0.9, unit: 'kg' }] : []),
       ...(p.id === 'strawberry-tart' ? [{ itemId: 'inv-strawberries', itemName: 'Fresh strawberries', quantity: 1.5, unit: 'kg' }] : []),
       {
@@ -177,6 +216,8 @@ export function createInitialLedgerState(): BmsLedgerState {
       paidCents: 170_000,
       paymentMethod: 'cash',
       paidOnOrder: true,
+      soldBy: 'Ngozi (Café)',
+      soldByRole: 'cafe',
       createdAt: now,
       prepMinutes: 0,
       sourceLocation: 'cafe',
@@ -199,6 +240,8 @@ export function createInitialLedgerState(): BmsLedgerState {
       paidCents: 95_000,
       paymentMethod: 'telebirr',
       paidOnOrder: true,
+      soldBy: 'Ngozi (Café)',
+      soldByRole: 'cafe',
       createdAt: now,
       prepMinutes: 55,
       prepStartedAt: new Date(Date.now() - 42 * 60_000).toISOString(),
@@ -221,7 +264,10 @@ export function createInitialLedgerState(): BmsLedgerState {
       totalCents: 1_680_000,
       paidCents: 840_000,
       paymentMethod: 'transfer',
+      bankName: 'Commercial Bank of Ethiopia (CBE)',
       paidOnOrder: true,
+      soldBy: 'Mrs. Ejiro Season',
+      soldByRole: 'owner',
       deliveryDate: tomorrow,
       createdAt: now,
       prepMinutes: 180,
@@ -269,6 +315,122 @@ export function createInitialLedgerState(): BmsLedgerState {
       sourceLocation: 'home_bakery',
       slaMinutes: 300,
     },
+    {
+      id: 'ord-006',
+      reference: 'POS-2400',
+      kind: 'regular',
+      status: 'fulfilled',
+      kitchenStatus: 'delivered',
+      customerName: 'Walk-in customer',
+      lines: [orderLine(products[3], 5, 5), orderLine(products[6], 3, 3)],
+      subtotalCents: 985_000,
+      discountPercent: 0,
+      discountCents: 0,
+      totalCents: 985_000,
+      paidCents: 985_000,
+      paymentMethod: 'cash',
+      paidOnOrder: true,
+      soldBy: 'Ngozi (Café)',
+      soldByRole: 'cafe',
+      createdAt: daysAgoIso(2, 11),
+      prepMinutes: 0,
+      sourceLocation: 'cafe',
+      slaMinutes: 0,
+      deliveredAt: daysAgoIso(2, 11),
+    },
+    {
+      id: 'ord-007',
+      reference: 'KIT-2399',
+      kind: 'regular',
+      status: 'fulfilled',
+      kitchenStatus: 'delivered',
+      customerName: 'Hanna Tadesse',
+      lines: [orderLine(products[1], 8, 8), orderLine(products[4], 5, 5)],
+      subtotalCents: 1_320_000,
+      discountPercent: 0,
+      discountCents: 0,
+      totalCents: 1_320_000,
+      paidCents: 1_320_000,
+      paymentMethod: 'cash',
+      paidOnOrder: true,
+      soldBy: 'Ngozi (Café)',
+      soldByRole: 'cafe',
+      createdAt: daysAgoIso(3, 14),
+      prepMinutes: 45,
+      sourceLocation: 'cafe',
+      slaMinutes: 45,
+      deliveredAt: daysAgoIso(3, 15),
+    },
+    {
+      id: 'ord-008',
+      reference: 'POS-2398',
+      kind: 'regular',
+      status: 'fulfilled',
+      kitchenStatus: 'delivered',
+      customerName: 'Walk-in customer',
+      lines: [orderLine(products[0], 6, 6), orderLine(products[2], 4, 4)],
+      subtotalCents: 890_000,
+      discountPercent: 0,
+      discountCents: 0,
+      totalCents: 890_000,
+      paidCents: 890_000,
+      paymentMethod: 'telebirr',
+      paidOnOrder: true,
+      soldBy: 'Ngozi (Café)',
+      soldByRole: 'cafe',
+      createdAt: daysAgoIso(5, 16),
+      prepMinutes: 0,
+      sourceLocation: 'cafe',
+      slaMinutes: 0,
+      deliveredAt: daysAgoIso(5, 16),
+    },
+    {
+      id: 'ord-009',
+      reference: 'CT-2396',
+      kind: 'custom',
+      status: 'fulfilled',
+      kitchenStatus: 'delivered',
+      customerName: 'Dawit Mekonnen',
+      customType: 'custom_cake',
+      lines: [{ productId: 'custom-tier', productName: 'Two-tier Honey & Vanilla Birthday Cake', quantity: 1, unitPriceCents: 1_400_000, shopQuantity: 0, kitchenQuantity: 1 }],
+      totalCents: 1_400_000,
+      paidCents: 1_400_000,
+      paymentMethod: 'transfer',
+      bankName: 'Bank of Abyssinia',
+      paidOnOrder: true,
+      soldBy: 'Mrs. Ejiro Season',
+      soldByRole: 'owner',
+      deliveryDate: daysAgoIso(10, 12).slice(0, 10),
+      createdAt: daysAgoIso(11, 9),
+      prepMinutes: 240,
+      sourceLocation: 'home_bakery',
+      slaMinutes: 240,
+      deliveredAt: daysAgoIso(10, 13),
+    },
+    {
+      id: 'ord-010',
+      reference: 'POS-2395',
+      kind: 'regular',
+      status: 'fulfilled',
+      kitchenStatus: 'delivered',
+      customerName: 'Walk-in customer',
+      lines: [orderLine(products[5], 4, 4), orderLine(products[6], 3, 3)],
+      subtotalCents: 995_000,
+      discountPercent: 0,
+      discountCents: 0,
+      totalCents: 995_000,
+      paidCents: 995_000,
+      paymentMethod: 'transfer',
+      bankName: 'Dashen Bank',
+      paidOnOrder: true,
+      soldBy: 'Ngozi (Café)',
+      soldByRole: 'cafe',
+      createdAt: daysAgoIso(14, 15),
+      prepMinutes: 0,
+      sourceLocation: 'cafe',
+      slaMinutes: 0,
+      deliveredAt: daysAgoIso(14, 15),
+    },
   ];
 
   const requests: MaterialRequest[] = [
@@ -313,12 +475,23 @@ export function createInitialLedgerState(): BmsLedgerState {
   ];
 
   const payments: PaymentRecord[] = [
-    { id: 'pay-001', type: 'sale_payment', reference: 'POS-2401', customerName: 'Walk-in customer', amount: 1700, method: 'cash', createdAt: now },
-    { id: 'pay-002', type: 'order_deposit', reference: 'KIT-2402', customerName: 'Amina Bello', amount: 950, method: 'mobile_money', createdAt: now },
-    { id: 'pay-003', type: 'order_deposit', reference: 'CORP-2403', customerName: 'Leadway Assurance PLC', amount: 8400, method: 'bank_transfer', createdAt: now },
+    { id: 'pay-001', type: 'sale_payment', reference: 'POS-2401', customerName: 'Walk-in customer', amount: 1700, method: 'cash', rawMethod: 'cash', recordedBy: 'Ngozi (Café)', createdAt: now },
+    { id: 'pay-002', type: 'order_deposit', reference: 'KIT-2402', customerName: 'Amina Bello', amount: 950, method: 'mobile_money', rawMethod: 'telebirr', recordedBy: 'Ngozi (Café)', createdAt: now },
+    { id: 'pay-003', type: 'order_deposit', reference: 'CORP-2403', customerName: 'Leadway Assurance PLC', amount: 8400, method: 'bank_transfer', rawMethod: 'transfer', bankName: 'Commercial Bank of Ethiopia (CBE)', recordedBy: 'Mrs. Ejiro Season', createdAt: now },
+    { id: 'pay-004', type: 'sale_payment', reference: 'POS-2400', customerName: 'Walk-in customer', amount: 9850, method: 'cash', rawMethod: 'cash', recordedBy: 'Ngozi (Café)', createdAt: daysAgoIso(2, 11) },
+    { id: 'pay-005', type: 'sale_payment', reference: 'KIT-2399', customerName: 'Hanna Tadesse', amount: 13200, method: 'cash', rawMethod: 'cash', recordedBy: 'Ngozi (Café)', createdAt: daysAgoIso(3, 14) },
+    { id: 'pay-006', type: 'sale_payment', reference: 'POS-2398', customerName: 'Walk-in customer', amount: 8900, method: 'mobile_money', rawMethod: 'telebirr', recordedBy: 'Ngozi (Café)', createdAt: daysAgoIso(5, 16) },
+    { id: 'pay-007', type: 'order_balance', reference: 'CT-2396', customerName: 'Dawit Mekonnen', amount: 14000, method: 'bank_transfer', rawMethod: 'transfer', bankName: 'Bank of Abyssinia', recordedBy: 'Mrs. Ejiro Season', createdAt: daysAgoIso(11, 9) },
+    { id: 'pay-008', type: 'sale_payment', reference: 'POS-2395', customerName: 'Walk-in customer', amount: 9950, method: 'bank_transfer', rawMethod: 'transfer', bankName: 'Dashen Bank', recordedBy: 'Ngozi (Café)', createdAt: daysAgoIso(14, 15) },
   ];
 
-  const expenses: Expense[] = demoExpenses.map((e) => ({ ...e, amount: Math.round(e.amount / 10) }));
+  const expenses: Expense[] = [
+    { id: 'ex-001', description: 'Fresh strawberries & cream ingredients', category: 'ingredients', amount: 6800, paidTo: 'Fresh Farms Produce', createdAt: today, recordedBy: 'Mrs. Ejiro Season' },
+    { id: 'ex-002', description: 'Delivery transport & generator fuel', category: 'transport', amount: 2400, paidTo: 'Daily Dispatch', createdAt: daysAgoIso(2).slice(0, 10), recordedBy: 'Mrs. Ejiro Season' },
+    { id: 'ex-003', description: 'Cake boxes & tart packaging', category: 'packaging', amount: 4800, paidTo: 'Addis Pack Supplies', createdAt: daysAgoIso(5).slice(0, 10), recordedBy: 'Mrs. Ejiro Season' },
+    { id: 'ex-004', description: 'Electricity & water utilities', category: 'utilities', amount: 5200, paidTo: 'EEU Utility', createdAt: daysAgoIso(11).slice(0, 10), recordedBy: 'Mrs. Ejiro Season' },
+    { id: 'ex-005', description: 'Shop rent & monthly bakery retainer', category: 'rent', amount: 18000, paidTo: 'Bole Property Mgmt', createdAt: daysAgoIso(14).slice(0, 10), recordedBy: 'Mrs. Ejiro Season' },
+  ];
 
   const customers: Customer[] = demoCustomers.map((c) => ({
     ...c,
@@ -371,9 +544,9 @@ export function createInitialLedgerState(): BmsLedgerState {
   ];
 
   const notifications: AdminNotification[] = [
-    { id: 'not-001', department: 'cafe', senderDepartment: 'kitchen', title: 'Refill awaiting receipt', message: 'SH-2401 (24 × Cream Puffs) is ready for Café count confirmation.', targetRoute: '/bms/production', unread: true, createdAt: now },
+    { id: 'not-001', department: 'cafe', senderDepartment: 'kitchen', title: 'Refill awaiting receipt', message: 'SH-2401 (24 × Cream Puffs) is ready for Café count confirmation.', targetRoute: '/bms/pos', unread: true, createdAt: now },
     { id: 'not-002', department: 'kitchen', senderDepartment: 'cafe', title: 'Kitchen order queued', message: 'KIT-2402 (2 × Mocha) is active in preparation.', targetRoute: '/bms/kitchen', unread: true, createdAt: now, urgency: 'urgent' },
-    { id: 'not-003', department: 'owner', senderDepartment: 'kitchen', title: 'Material request pending', message: 'REQ-2401 (Flour & Butter) awaits FIFO issue approval.', targetRoute: '/bms/inventory', unread: true, createdAt: now },
+    { id: 'not-003', department: 'owner', senderDepartment: 'cafe', title: 'Low cake stock at Café', message: 'Mille-feuille (0) and Chocolate Tart (3) need restocking at Café.', targetRoute: '/bms/inventory', unread: true, createdAt: now },
     { id: 'not-004', department: 'cafe', senderDepartment: 'kitchen', title: 'Dispatch arrived', message: 'BLK-2404 (60 × Cream Puffs) dispatched from Home Bakery.', targetRoute: '/bms/pos', unread: true, createdAt: now },
   ];
 
@@ -391,6 +564,144 @@ export function createInitialLedgerState(): BmsLedgerState {
     featuredProductIds: ['vanilla-custard', 'chocolate-custard', 'strawberry-tart', 'cream-puffs'],
     bannerText: 'Accepting December & holiday custom celebration orders — 48 hours notice recommended.',
   };
+
+  const branches: Branch[] = [
+    {
+      id: 'br-hq',
+      name: 'Home Bakery & Central Kitchen',
+      nameAm: 'ዋና ዳቦ ቤት እና ማዕከላዊ ወጥ ቤት',
+      code: 'HQ',
+      type: 'kitchen_hub',
+      address: 'Kazanchis, Addis Ababa',
+      phone: '+251 11 555 0101',
+      managerName: 'Sadiq (Kitchen)',
+      active: true,
+      createdAt: today,
+    },
+    {
+      id: 'br-bole',
+      name: 'Bole Flagship Café',
+      nameAm: 'ቦሌ ዋና ካፌ ቅርንጫፍ',
+      code: 'BOLE',
+      type: 'cafe_branch',
+      address: 'Bole Atlas Road, Addis Ababa',
+      phone: '+251 11 555 0102',
+      managerName: 'Ngozi (Café)',
+      active: true,
+      createdAt: today,
+    },
+  ];
+
+  const branchStocks: Record<string, Record<string, number>> = {
+    'br-bole': Object.fromEntries(
+      products.map((p) => [p.id, finishedStockDefaults[p.id]?.cafeQty ?? 4])
+    ),
+  };
+
+  const staffAttendance: StaffAttendanceMember[] = [
+    {
+      id: 'stf-1',
+      fullName: 'Sadiq Ahmed',
+      roleTitle: 'Head Baker',
+      phone: '+251 911 200 101',
+      branchId: 'br-hq',
+      restDay: 'mon',
+      todayStatus: 'working',
+      lastUpdatedDate: today,
+      active: true,
+    },
+    {
+      id: 'stf-2',
+      fullName: 'Abebe Tadesse',
+      roleTitle: 'Pastry & Torta Baker',
+      phone: '+251 911 200 102',
+      branchId: 'br-hq',
+      restDay: 'tue',
+      todayStatus: 'working',
+      lastUpdatedDate: today,
+      active: true,
+    },
+    {
+      id: 'stf-3',
+      fullName: 'Ngozi Bekele',
+      roleTitle: 'Café Lead Cashier',
+      phone: '+251 911 200 103',
+      branchId: 'br-bole',
+      restDay: 'thu',
+      todayStatus: 'working',
+      lastUpdatedDate: today,
+      active: true,
+    },
+    {
+      id: 'stf-4',
+      fullName: 'Tigist Alemu',
+      roleTitle: 'Counter & Packing Staff',
+      phone: '+251 911 200 104',
+      branchId: 'br-bole',
+      restDay: 'sun',
+      todayStatus: 'working',
+      lastUpdatedDate: today,
+      active: true,
+    },
+    {
+      id: 'stf-5',
+      fullName: 'Dawit Girma',
+      roleTitle: 'Direct Delivery Driver',
+      phone: '+251 911 200 105',
+      branchId: 'br-hq',
+      restDay: 'wed',
+      todayStatus: 'working',
+      lastUpdatedDate: today,
+      active: true,
+    },
+  ];
+
+  const reportReminders: ReportReminder[] = [
+    {
+      id: 'rem-mor-monthly',
+      title: 'Monthly Revenue Ministry Tax Report (VAT / Withholding)',
+      titleAm: 'ወርሃዊ የገቢዎች ሚኒስቴር ሪፖርት (VAT / ታክስ)',
+      cadence: 'monthly',
+      calendarType: 'ethiopian',
+      dueDay: 30,
+      leadDays: 5,
+      authority: 'Ministry of Revenues (MOR)',
+      penaltyNote: 'File before the 30th of every Ethiopian month to avoid late-filing penalties.',
+      completedPeriodKeys: [],
+      active: true,
+      createdAt: today,
+    },
+    {
+      id: 'rem-mor-quarterly',
+      title: '3-Month Quarterly Revenue & Financial Report',
+      titleAm: 'የ3 ወር ሩብ ዓመት የገቢ እና ሂሳብ ሪፖርት',
+      cadence: 'quarterly',
+      calendarType: 'ethiopian',
+      dueDay: 30,
+      dueMonth: 3,
+      leadDays: 7,
+      authority: 'Ministry of Revenues (MOR)',
+      penaltyNote: 'Quarterly declaration every 3 Ethiopian months (Hidar, Yekatit, Ginbot, Nehase).',
+      completedPeriodKeys: [],
+      active: true,
+      createdAt: today,
+    },
+    {
+      id: 'rem-trade-yearly',
+      title: 'Annual Business License & Trade Renewal',
+      titleAm: 'ዓመታዊ የንግድ ፈቃድ እድሳት',
+      cadence: 'yearly',
+      calendarType: 'ethiopian',
+      dueDay: 30,
+      dueMonth: 1,
+      leadDays: 14,
+      authority: 'Trade Bureau',
+      penaltyNote: 'Renew annual license before Meskerem 30.',
+      completedPeriodKeys: [],
+      active: true,
+      createdAt: today,
+    },
+  ];
 
   return {
     products,
@@ -413,45 +724,239 @@ export function createInitialLedgerState(): BmsLedgerState {
     notifications,
     activities,
     movements,
+    staffAttendance,
+    reportReminders,
+    branches,
+    activeBranchId: 'all',
+    branchStocks,
+    dailyTargetEtb: 60000,
+    lastBackupAt: undefined,
   };
 }
 
 let cachedState: BmsLedgerState | null = null;
 const listeners = new Set<(state: BmsLedgerState) => void>();
 
+function normalizeHandoverBatchLinks(state: BmsLedgerState): BmsLedgerState {
+  const claimedBatchIds = new Set(
+    state.handovers.map((h) => h.batchId).filter((id): id is string => Boolean(id))
+  );
+  const nextBatches = state.batches.map((b) => ({ ...b }));
+  const nextHandovers = state.handovers.map((h) => {
+    if (h.batchId || (h.status !== 'ready_for_shop' && h.status !== 'received_at_shop')) {
+      return h;
+    }
+    const handoverDate = h.producedAt.slice(0, 10);
+    const match = nextBatches.find(
+      (b) =>
+        b.status === 'completed' &&
+        !claimedBatchIds.has(b.id) &&
+        (b.productId === h.productId || b.productName === h.productName) &&
+        b.quantity === h.producedQty &&
+        b.createdAt === handoverDate
+    );
+    if (!match) return h;
+    claimedBatchIds.add(match.id);
+    match.status = 'transferred';
+    return { ...h, batchId: match.id };
+  });
+
+  if (nextHandovers.every((h, idx) => h === state.handovers[idx])) {
+    return state;
+  }
+  return { ...state, batches: nextBatches, handovers: nextHandovers };
+}
+
+function upgradeStoredCatalogAndFeatures(
+  state: BmsLedgerState,
+  seed: BmsLedgerState
+): BmsLedgerState {
+  const existingProductIds = new Set(state.products.map((p) => p.id));
+  const missingProducts = seed.products.filter((p) => !existingProductIds.has(p.id));
+
+  const existingInvIds = new Set(state.inventory.map((i) => i.id));
+  const missingInv = seed.inventory.filter((i) => !existingInvIds.has(i.id));
+
+  const existingRecipeProductIds = new Set(state.recipes.map((r) => r.productId));
+  const missingRecipes = seed.recipes.filter((r) => !existingRecipeProductIds.has(r.productId));
+
+  const branches = state.branches?.length ? state.branches : seed.branches;
+  const activeBranchId = state.activeBranchId ?? 'all';
+  const branchStocks = {
+    ...seed.branchStocks,
+    ...(state.branchStocks ?? {}),
+  };
+
+  if (
+    missingProducts.length === 0 &&
+    missingInv.length === 0 &&
+    missingRecipes.length === 0 &&
+    state.staffAttendance &&
+    state.reportReminders &&
+    state.branches
+  ) {
+    return state;
+  }
+
+  return {
+    ...state,
+    products: [...state.products, ...missingProducts],
+    inventory: [...state.inventory, ...missingInv],
+    recipes: [...state.recipes, ...missingRecipes],
+    staffAttendance: state.staffAttendance ?? seed.staffAttendance,
+    reportReminders: state.reportReminders ?? seed.reportReminders,
+    branches,
+    activeBranchId,
+    branchStocks,
+    dailyTargetEtb: state.dailyTargetEtb ?? seed.dailyTargetEtb,
+    lastBackupAt: state.lastBackupAt,
+  };
+}
+
+function reconcileNotifications(state: BmsLedgerState): BmsLedgerState {
+  const lowCafeExists = state.inventory.some((i) => i.category === 'finished' && i.cafeQty <= 3);
+  const seenUnread = new Set<string>();
+  let changed = false;
+
+  const updated = state.notifications.map((n) => {
+    if (!n.unread) return n;
+    const text = `${n.title} ${n.message}`;
+    let resolve = false;
+
+    // 1. Legacy removed Kitchen material requests
+    if (/REQ-\d+/i.test(text) || /material request/i.test(text)) {
+      resolve = true;
+    }
+
+    // 2. Shop handovers SH-...
+    const shMatch = text.match(/SH-\d+/i);
+    if (shMatch) {
+      const sh = state.handovers.find((h) => h.reference.toUpperCase() === shMatch[0].toUpperCase());
+      if (!sh || sh.status === 'received_at_shop') {
+        resolve = true;
+      } else if (sh.status === 'ready_for_shop' && /requested/i.test(n.title)) {
+        resolve = true;
+      }
+    }
+
+    // 3. Orders POS / KIT / CORP / BLK / CT / GOV
+    const ordMatch = text.match(/(?:POS|KIT|CORP|BLK|CT|GOV)-\d+/i);
+    if (ordMatch) {
+      const ord = state.orders.find((o) => o.reference.toUpperCase() === ordMatch[0].toUpperCase());
+      if (!ord || ord.status === 'fulfilled' || ord.status === 'cancelled' || ord.kitchenStatus === 'delivered') {
+        resolve = true;
+      } else if (
+        (ord.kitchenStatus === 'dispatched_to_shop' || ord.kitchenStatus === 'received_at_shop') &&
+        /queued|confirmed for prep/i.test(n.title)
+      ) {
+        resolve = true;
+      } else if (ord.kitchenStatus === 'received_at_shop' && /dispatched/i.test(n.title)) {
+        resolve = true;
+      }
+    }
+
+    // 4. Low stock notification once Café shelf is replenished
+    if (/low.*stock/i.test(n.title) && !lowCafeExists) {
+      resolve = true;
+    }
+
+    // 5. Deduplicate repeated identical unread notifications
+    const dedupeKey = `${n.department}|${n.title}|${n.message}`;
+    if (seenUnread.has(dedupeKey)) {
+      resolve = true;
+    } else if (!resolve) {
+      seenUnread.add(dedupeKey);
+    }
+
+    if (resolve) {
+      changed = true;
+      return { ...n, unread: false };
+    }
+    return n;
+  });
+
+  // Cap read history to 25 most recent while keeping all active unread items
+  const unreadList = updated.filter((n) => n.unread);
+  const readList = updated.filter((n) => !n.unread).slice(0, 25);
+  const bounded = [...unreadList, ...readList];
+
+  if (!changed && bounded.length === state.notifications.length) return state;
+  return { ...state, notifications: bounded };
+}
+
+function parseStoredState(raw: string | null): BmsLedgerState {
+  const seed = createInitialLedgerState();
+  if (!raw) return seed;
+  try {
+    const parsed = JSON.parse(raw) as Partial<BmsLedgerState>;
+    const merged: BmsLedgerState = {
+      ...seed,
+      ...parsed,
+      websiteSettings: { ...seed.websiteSettings, ...(parsed.websiteSettings ?? {}) },
+    };
+    return reconcileNotifications(
+      normalizeHandoverBatchLinks(upgradeStoredCatalogAndFeatures(merged, seed))
+    );
+  } catch {
+    return seed;
+  }
+}
+
+let syncAttached = false;
+function attachCrossTabSync(): void {
+  if (syncAttached || typeof window === 'undefined') return;
+  syncAttached = true;
+
+  window.addEventListener('storage', (event) => {
+    if (event.key !== STORAGE_KEY) return;
+    const next = parseStoredState(event.newValue);
+    cachedState = next;
+    listeners.forEach((fn) => fn(next));
+  });
+
+  if (typeof BroadcastChannel !== 'undefined') {
+    const channel = new BroadcastChannel('season-cake-bms-sync');
+    channel.addEventListener('message', () => {
+      const next = parseStoredState(window.localStorage.getItem(STORAGE_KEY));
+      cachedState = next;
+      listeners.forEach((fn) => fn(next));
+    });
+  }
+}
+
 export function readLedgerState(): BmsLedgerState {
+  attachCrossTabSync();
   if (cachedState) return cachedState;
   if (typeof window === 'undefined') {
     cachedState = createInitialLedgerState();
     return cachedState;
   }
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      const seed = createInitialLedgerState();
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(seed));
-      cachedState = seed;
-      return seed;
-    }
-    const parsed = JSON.parse(raw) as Partial<BmsLedgerState>;
+  const raw = window.localStorage.getItem(STORAGE_KEY);
+  if (!raw) {
     const seed = createInitialLedgerState();
-    cachedState = {
-      ...seed,
-      ...parsed,
-      websiteSettings: { ...seed.websiteSettings, ...(parsed.websiteSettings ?? {}) },
-    };
-    return cachedState;
-  } catch {
-    cachedState = createInitialLedgerState();
-    return cachedState;
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(seed));
+    } catch {
+      // ignore quota edge cases
+    }
+    cachedState = seed;
+    return seed;
   }
+  cachedState = parseStoredState(raw);
+  return cachedState;
 }
 
-export function writeLedgerState(next: BmsLedgerState): void {
+export function writeLedgerState(rawNext: BmsLedgerState): void {
+  const next = reconcileNotifications(rawNext);
   cachedState = next;
   if (typeof window !== 'undefined') {
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      if (typeof BroadcastChannel !== 'undefined') {
+        const channel = new BroadcastChannel('season-cake-bms-sync');
+        channel.postMessage({ ts: Date.now() });
+        channel.close();
+      }
     } catch {
       // ignore quota edge cases
     }

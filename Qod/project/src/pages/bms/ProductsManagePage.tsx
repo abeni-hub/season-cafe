@@ -13,7 +13,6 @@ interface ProductDraft {
   nameAm: string;
   description: string;
   price: string;
-  costPerUnit: string;
   prepMinutes: string;
   category: Product['category'];
   available: boolean;
@@ -25,7 +24,6 @@ const emptyDraft: ProductDraft = {
   nameAm: '',
   description: '',
   price: '900',
-  costPerUnit: '350',
   prepMinutes: '45',
   category: 'custard',
   available: true,
@@ -58,7 +56,6 @@ export function ProductsManagePage() {
       nameAm: p.nameAm ?? '',
       description: p.description,
       price: String(p.price),
-      costPerUnit: String(p.costPerUnit),
       prepMinutes: String(p.prepMinutes ?? 45),
       category: p.category,
       available: p.available,
@@ -69,7 +66,6 @@ export function ProductsManagePage() {
 
   const saveProduct = () => {
     const price = Number(draft.price);
-    const costPerUnit = Number(draft.costPerUnit);
     const prepMinutes = Number(draft.prepMinutes);
     if (!draft.name.trim() || !Number.isFinite(price) || price <= 0) {
       toast.push('Product name and positive selling price are required.', 'error');
@@ -82,7 +78,7 @@ export function ProductsManagePage() {
         nameAm: draft.nameAm.trim() || draft.name.trim(),
         description: draft.description.trim(),
         price,
-        costPerUnit: Number.isFinite(costPerUnit) ? costPerUnit : editing.costPerUnit,
+        costPerUnit: editing.costPerUnit,
         prepMinutes: Number.isFinite(prepMinutes) ? prepMinutes : 45,
         category: draft.category,
         available: draft.available,
@@ -95,7 +91,7 @@ export function ProductsManagePage() {
         nameAm: draft.nameAm.trim() || draft.name.trim(),
         description: draft.description.trim() || 'Freshly baked House patisserie.',
         price,
-        costPerUnit: Number.isFinite(costPerUnit) ? costPerUnit : 350,
+        costPerUnit: Math.max(100, Math.round(price * 0.4)),
         prepMinutes: Number.isFinite(prepMinutes) ? prepMinutes : 45,
         category: draft.category,
         available: draft.available,
@@ -123,15 +119,13 @@ export function ProductsManagePage() {
 
       <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
         {products.map((p) => {
-          const marginPct =
-            p.price > 0 ? Math.round(((p.price - p.costPerUnit) / p.price) * 100) : 0;
           const homeStock = availableProductStock(p.id, 'home_bakery');
           const cafeStock = availableProductStock(p.id, 'cafe');
 
           return (
             <Card key={p.id} className="overflow-hidden flex flex-col">
-              <div className="aspect-[16/10] bg-beige-100">
-                <ProductArt product={p} className="w-full h-full object-cover" />
+              <div className="h-44 w-full shrink-0 overflow-hidden bg-beige-100">
+                <ProductArt product={p} className="h-full w-full" />
               </div>
               <div className="p-5 flex-1 flex flex-col justify-between">
                 <div>
@@ -147,23 +141,15 @@ export function ProductsManagePage() {
                     {p.description}
                   </p>
 
-                  <div className="grid grid-cols-2 gap-3 mt-4">
-                    <div className="rounded-lg bg-beige-100/80 px-3 py-2.5">
-                      <p className="text-[11px] text-charcoal-muted">Price</p>
-                      <p className="font-semibold text-sm text-charcoal mt-0.5">
-                        {formatEtb(p.price)}
-                      </p>
-                    </div>
-                    <div className="rounded-lg bg-beige-100/80 px-3 py-2.5">
-                      <p className="text-[11px] text-charcoal-muted">Cost / unit</p>
-                      <p className="font-semibold text-sm text-charcoal mt-0.5">
-                        {formatEtb(p.costPerUnit)}
-                      </p>
-                    </div>
+                  <div className="rounded-lg bg-beige-100/80 px-3.5 py-2.5 mt-4 flex items-center justify-between">
+                    <span className="text-xs text-charcoal-muted">Price</span>
+                    <span className="font-semibold text-sm text-charcoal">
+                      {formatEtb(p.price)}
+                    </span>
                   </div>
 
                   <p className="mt-3 text-xs text-charcoal-muted">
-                    Margin {marginPct}% · {p.prepMinutes ?? 45}m prep ·{' '}
+                    {p.prepMinutes ?? 45}m prep ·{' '}
                     {p.visibleOnWebsite ? 'Shown on website' : 'Hidden on website'}
                   </p>
                   <p className="mt-1 text-[11px] text-charcoal-soft">
@@ -278,21 +264,16 @@ export function ProductsManagePage() {
             value={draft.price}
             onChange={(e) => setDraft({ ...draft, price: e.target.value })}
           />
-          <Input
-            label={`Cost / Unit (${t('currency.code')})`}
-            type="number"
-            min="0"
-            value={draft.costPerUnit}
-            onChange={(e) => setDraft({ ...draft, costPerUnit: e.target.value })}
-          />
           <Select
             label="Category"
             value={draft.category}
             onChange={(e) => setDraft({ ...draft, category: e.target.value as Product['category'] })}
           >
-            <option value="custard">Custard</option>
-            <option value="pastry">Pastry</option>
-            <option value="tart">Tart</option>
+            <option value="custard">{t('cat.custard')}</option>
+            <option value="pastry">{t('cat.pastry')}</option>
+            <option value="tart">{t('cat.tart')}</option>
+            <option value="torta">{t('cat.torta')}</option>
+            <option value="fasting">{t('cat.fasting')}</option>
           </Select>
           <Input
             label={`Prep SLA (${t('pos.prepTime')})`}

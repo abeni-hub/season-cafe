@@ -28,7 +28,13 @@ export type RegularProductId =
   | 'mille-feuille'
   | 'cream-puffs'
   | 'strawberry-tart'
-  | 'chocolate-tart';
+  | 'chocolate-tart'
+  | 'torta-butter-cream'
+  | 'torta-chocolate'
+  | 'torta-custard'
+  | 'torta-mille-feuille'
+  | 'fasting-carrot'
+  | 'fasting-chocolate';
 
 export interface Product {
   id: RegularProductId | string;
@@ -41,7 +47,7 @@ export interface Product {
   imageUrl?: string;
   available: boolean;
   visibleOnWebsite: boolean;
-  category: 'custard' | 'pastry' | 'tart';
+  category: 'custard' | 'pastry' | 'tart' | 'torta' | 'fasting';
 }
 
 export type CustomOrderType = 'custom_cake' | 'corporate' | 'government' | 'bulk';
@@ -233,6 +239,9 @@ export interface PaymentRecord {
   customerName?: string;
   amount: number; // signed: refunds negative
   method: SalePaymentMethod;
+  rawMethod?: AdminPaymentMethod;
+  bankName?: string;
+  recordedBy?: string;
   createdAt: string;
 }
 
@@ -287,6 +296,7 @@ export interface AdminUser {
   fullName: string;
   email: string;
   role: AdminRole;
+  branchId?: string;
   active: boolean;
   preferredLanguage: AdminLanguage;
   grantedPermissions: AdminPermission[];
@@ -314,6 +324,8 @@ export interface AdminOrder {
   kind: AdminOrderKind;
   status: AdminOrderStatus;
   kitchenStatus?: KitchenOrderStatus;
+  fulfillmentChannel?: 'via_shop' | 'direct_kitchen';
+  branchId?: string;
   customerName: string;
   customerId?: string;
   lines: AdminOrderLine[];
@@ -323,7 +335,10 @@ export interface AdminOrder {
   totalCents: number;
   paidCents: number;
   paymentMethod?: AdminPaymentMethod;
+  bankName?: string;
   paidOnOrder?: boolean;
+  soldBy?: string;
+  soldByRole?: AdminRole;
   deliveryDate?: string;
   deliveryAddress?: string;
   notes?: string;
@@ -467,6 +482,34 @@ export interface PriceHistoryEntry {
   changedAt: string;
 }
 
+export const ETHIOPIAN_BANKS = [
+  'Commercial Bank of Ethiopia (CBE)',
+  'Bank of Abyssinia',
+  'Awash Bank',
+  'Dashen Bank',
+  'Zemen Bank',
+  'Nib International Bank',
+  'Cooperative Bank of Oromia (COOP)',
+  'Hibret Bank',
+  'Wegagen Bank',
+  'Abay Bank',
+  'Bunna Bank',
+  'Oromia Bank',
+  'Berhan Bank',
+  'Enat Bank',
+  'Lion International Bank',
+  'Other Bank',
+] as const;
+
+export function getOrderPaymentStatus(order: {
+  totalCents: number;
+  paidCents: number;
+}): 'unpaid' | 'partial' | 'paid' {
+  if (order.totalCents <= 0 || order.paidCents >= order.totalCents) return 'paid';
+  if (order.paidCents > 0) return 'partial';
+  return 'unpaid';
+}
+
 export interface WebsiteSettings {
   heroTitle: string;
   heroSubtitle: string;
@@ -474,5 +517,49 @@ export interface WebsiteSettings {
   homeBakeryNote: string;
   featuredProductIds: string[];
   bannerText: string;
+}
+
+export type WeekdayKey = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
+
+export interface StaffAttendanceMember {
+  id: string;
+  fullName: string;
+  roleTitle: string;
+  phone?: string;
+  branchId?: string;
+  restDay: WeekdayKey;
+  todayStatus: 'working' | 'rest_day' | 'absent';
+  lastUpdatedDate: string;
+  active: boolean;
+}
+
+export interface ReportReminder {
+  id: string;
+  title: string;
+  titleAm?: string;
+  cadence: 'monthly' | 'quarterly' | 'yearly' | 'once';
+  calendarType: 'ethiopian' | 'gregorian';
+  dueDay: number;
+  dueMonth?: number;
+  oneTimeDate?: string;
+  leadDays: number;
+  authority?: string;
+  penaltyNote?: string;
+  completedPeriodKeys: string[];
+  active: boolean;
+  createdAt: string;
+}
+
+export interface Branch {
+  id: string;
+  name: string;
+  nameAm?: string;
+  code: string;
+  type: 'kitchen_hub' | 'cafe_branch' | 'combined';
+  address: string;
+  phone?: string;
+  managerName?: string;
+  active: boolean;
+  createdAt: string;
 }
 
