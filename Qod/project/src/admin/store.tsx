@@ -70,20 +70,33 @@ export function selectRoleSafeOrders(
   assignedBranchId?: string,
   activeBranchId = 'all'
 ): AdminOrder[] {
-  const branchOrders = selectBranchOrders(orders, activeBranchId, role === 'owner' ? undefined : assignedBranchId);
+  const branchOrders = selectBranchOrders(
+    orders,
+    activeBranchId,
+    role === 'owner' ? undefined : assignedBranchId
+  );
   if (role !== 'kitchen') return branchOrders;
 
-  return branchOrders.map((order) => ({
-    ...order,
-    totalCents: 0,
-    paidCents: 0,
-    subtotalCents: 0,
-    discountCents: 0,
-    paymentMethod: undefined,
-    bankName: undefined,
-    soldBy: undefined,
-    soldByRole: undefined,
-  }));
+  return branchOrders
+    .filter((order) => !order.reference.startsWith('POS-'))
+    .map((order) => ({
+      ...order,
+      lines: order.lines.map((line) => ({
+        ...line,
+        unitPriceCents: 0,
+      })),
+      subtotalCents: 0,
+      discountPercent: 0,
+      discountCents: 0,
+      totalCents: 0,
+      paidCents: 0,
+      paymentMethod: undefined,
+      bankName: undefined,
+      paidOnOrder: undefined,
+      soldBy: undefined,
+      soldByRole: undefined,
+      deliveryAddress: undefined,
+    }));
 }
 
 const SOUND_PREF_KEY = 'season-cake-sound-enabled';
@@ -468,7 +481,12 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
     () => ({
       products: state.products,
       priceHistory: state.priceHistory,
-      orders: state.orders,
+      orders: selectRoleSafeOrders(
+        state.orders,
+        senderRole,
+        currentUser?.branchId,
+        state.activeBranchId
+      ),
       inventory: state.inventory,
       fifoBatches: state.fifoBatches,
       recipes: state.recipes,
@@ -480,7 +498,7 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
       transfers: state.transfers,
       customers: state.customers,
       expenses: state.expenses,
-      payments: state.payments,
+      payments: senderRole === 'kitchen' ? [] : state.payments,
       inquiries: state.inquiries,
       websiteSettings: state.websiteSettings,
       notifications: state.notifications,
@@ -2300,7 +2318,7 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
         setState(fresh);
       },
     }),
-    [state, actor, senderRole, soundEnabled, setSoundEnabled, maybeChime, availableProductStock]
+    [state, actor, senderRole, currentUser?.branchId, soundEnabled, setSoundEnabled, maybeChime, availableProductStock]
   );
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
