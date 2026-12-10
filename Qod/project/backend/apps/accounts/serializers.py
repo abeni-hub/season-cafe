@@ -1,8 +1,8 @@
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
-from apps.accounts.models import User
-from apps.accounts.rbac import validate_permission_list
+from apps.accounts.models import AttendanceStatus, StaffProfile, User, Weekday
+from apps.accounts.rbac import UserRole, validate_permission_list
 from apps.branches.models import Branch
 from apps.core.models import AuditLog
 
@@ -228,3 +228,89 @@ class AuditLogSerializer(serializers.ModelSerializer):
             "created_at",
         )
         read_only_fields = fields
+
+
+class UserBranchAssignmentSerializer(serializers.Serializer):
+    branch_id = serializers.PrimaryKeyRelatedField(
+        queryset=Branch.objects.filter(is_active=True),
+        source="branch",
+        required=False,
+        allow_null=True,
+    )
+    authorized_branch_ids = serializers.PrimaryKeyRelatedField(
+        queryset=Branch.objects.filter(is_active=True),
+        source="authorized_branches",
+        many=True,
+        required=False,
+    )
+    role = serializers.ChoiceField(choices=UserRole.choices, required=False)
+    all_branches_access = serializers.BooleanField(required=False)
+
+
+class StaffProfileSerializer(serializers.ModelSerializer):
+    branch = BranchSummarySerializer(read_only=True)
+    branch_id = serializers.UUIDField(read_only=True)
+    user_id = serializers.UUIDField(read_only=True, allow_null=True)
+    role_display = serializers.CharField(source="get_role_display", read_only=True)
+
+    class Meta:
+        model = StaffProfile
+        fields = (
+            "id",
+            "user_id",
+            "branch",
+            "branch_id",
+            "full_name",
+            "role",
+            "role_display",
+            "role_title",
+            "phone",
+            "rest_day",
+            "today_status",
+            "last_updated_date",
+            "is_active",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = fields
+
+
+class StaffProfileWriteSerializer(serializers.ModelSerializer):
+    branch_id = serializers.PrimaryKeyRelatedField(
+        queryset=Branch.objects.filter(is_active=True),
+        source="branch",
+    )
+    user_id = serializers.PrimaryKeyRelatedField(
+        queryset=User.objects.all(),
+        source="user",
+        required=False,
+        allow_null=True,
+    )
+
+    class Meta:
+        model = StaffProfile
+        fields = (
+            "user_id",
+            "branch_id",
+            "full_name",
+            "role",
+            "role_title",
+            "phone",
+            "rest_day",
+            "today_status",
+            "is_active",
+        )
+
+    def validate_user_id(self, value: User | None) -> User | None:
+        if value is not None:
+            qs = StaffProfile.objects.filter(user=value)
+            if self.instance is not None:
+                qs = qs.exclude(pk=self.instance.pk)
+            if qs.exists():
+                raise serializers.ValidationError("This user already has a staff profile.")
+        return value
+
+
+class StaffAttendanceSerializer(serializers.Serializer):
+    today_status = serializers.ChoiceField(choices=AttendanceStatus.choices)
+    rest_day = serializers.ChoiceField(choices=Weekday.choices, required=False)

@@ -61,3 +61,16 @@ class AuditLog(UUIDModel):
     def __str__(self) -> str:
         actor_label = self.actor_email or self.actor_name or "system"
         return f"{self.action} by {actor_label}"
+
+
+class SequenceCounter(models.Model):
+    """Atomic sequence generator for collision-free ERP document references."""
+
+    prefix = models.CharField(max_length=16, primary_key=True)
+    last_value = models.PositiveBigIntegerField(default=2400)
+
+    class Meta:
+        ordering = ("prefix",)
+
+    def __str__(self) -> str:
+        return f"{self.prefix}: {self.last_value}"

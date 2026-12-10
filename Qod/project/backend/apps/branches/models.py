@@ -1,3 +1,7 @@
+from decimal import Decimal
+
+from django.conf import settings
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
 from apps.core.models import TimestampedModel, UUIDModel
@@ -23,6 +27,13 @@ class Branch(UUIDModel, TimestampedModel):
     address = models.CharField(max_length=255, blank=True)
     phone = models.CharField(max_length=40, blank=True)
     manager_name = models.CharField(max_length=120, blank=True)
+    manager = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="managed_branches",
+    )
     is_active = models.BooleanField(default=True, db_index=True)
 
     class Meta:
@@ -31,3 +42,50 @@ class Branch(UUIDModel, TimestampedModel):
 
     def __str__(self) -> str:
         return f"{self.code} — {self.name}"
+
+
+class BranchOperationalSettings(UUIDModel, TimestampedModel):
+    """Per-branch operational rules, targets, and inventory policy flags."""
+
+    branch = models.OneToOneField(
+        Branch,
+        on_delete=models.CASCADE,
+        related_name="operational_settings",
+    )
+    daily_target_etb = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=Decimal("60000.00"),
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
+    minimum_deposit_percent = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal("50.00"),
+        validators=[MinValueValidator(Decimal("0.00")), MaxValueValidator(Decimal("100.00"))],
+    )
+    max_staff_discount_percent = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal("10.00"),
+        validators=[MinValueValidator(Decimal("0.00")), MaxValueValidator(Decimal("100.00"))],
+    )
+    allow_negative_stock = models.BooleanField(default=False)
+    default_low_stock_threshold = models.DecimalField(
+        max_digits=12,
+        decimal_places=3,
+        default=Decimal("5.000"),
+        validators=[MinValueValidator(Decimal("0.000"))],
+    )
+    operating_hours = models.CharField(
+        max_length=120,
+        blank=True,
+        default="Daily · 7:30 AM – 8:30 PM",
+    )
+    notes = models.TextField(blank=True)
+
+    class Meta:
+        verbose_name_plural = "branch operational settings"
+
+    def __str__(self) -> str:
+        return f"Settings ({self.branch.code})"

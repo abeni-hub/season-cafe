@@ -1,7 +1,7 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 
-from apps.accounts.models import PasswordResetToken, User
+from apps.accounts.models import PasswordResetToken, StaffProfile, User
 
 
 @admin.register(User)
@@ -34,3 +34,10 @@ class UserAdmin(BaseUserAdmin):
 class PasswordResetTokenAdmin(admin.ModelAdmin):
     list_display = ("user", "expires_at", "used_at", "created_at")
     readonly_fields = ("user", "token_hash", "expires_at", "used_at", "created_at")
+
+
+@admin.register(StaffProfile)
+class StaffProfileAdmin(admin.ModelAdmin):
+    list_display = ("full_name", "role", "role_title", "branch", "rest_day", "today_status", "is_active")
+    list_filter = ("branch", "role", "today_status", "is_active")
+    search_fields = ("full_name", "role_title", "phone")

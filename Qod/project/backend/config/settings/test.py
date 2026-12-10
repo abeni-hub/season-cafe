@@ -23,4 +23,10 @@ PASSWORD_HASHERS = [
 REST_FRAMEWORK = {
     **REST_FRAMEWORK,
     "DEFAULT_THROTTLE_CLASSES": [],
+    "DEFAULT_THROTTLE_RATES": {
+        "anon": "10000/min",
+        "user": "10000/min",
+        "login": "10000/min",
+        "password_reset": "10000/min",
+    },
 }

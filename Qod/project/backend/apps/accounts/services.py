@@ -20,7 +20,7 @@ from rest_framework_simplejwt.token_blacklist.models import (
 )
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from apps.accounts.models import PasswordResetToken, User
+from apps.accounts.models import PasswordResetToken, StaffProfile, User
 from apps.accounts.rbac import UserRole, user_has_permission
 from apps.core.audit import record_audit_log
 from apps.core.exceptions import DomainError
@@ -360,9 +360,11 @@ def _assert_actor_can_manage_target(
                         "Cannot authorize a branch outside your own authorized branches."
                     )
         if target is not None:
-            target_branches = target.get_authorized_branch_ids()
+            target_branches = set(target.authorized_branches.values_list("id", flat=True))
+            if target.branch_id:
+                target_branches.add(target.branch_id)
             actor_branches = actor.get_authorized_branch_ids()
-            if target_branches and not target_branches.issubset(actor_branches):
+            if target.all_branches_access or not target_branches or not target_branches.issubset(actor_branches):
                 raise PermissionDenied("Target user belongs to a branch outside your authorization.")
 
 
@@ -608,4 +610,189 @@ def delete_erp_user(
             branch_id=target_branch_id,
             request=request,
             metadata={"email": target_email},
+        )
+
+
+def assign_user_branch_and_role(
+    *,
+    actor: User,
+    target: User,
+    validated_data: dict[str, Any],
+    request: HttpRequest | None = None,
+) -> User:
+    """Assign branch scope and role to an ERP user atomically."""
+    update_payload = dict(validated_data)
+    with transaction.atomic():
+        locked = User.objects.select_for_update().get(pk=target.pk)
+        next_role = update_payload.get("role", locked.role)
+        if next_role != UserRole.OWNER and "all_branches_access" not in update_payload:
+            update_payload["all_branches_access"] = False
+        next_all_branches = update_payload.get("all_branches_access", locked.all_branches_access)
+        next_branch = update_payload.get("branch", locked.branch)
+        authorized_branches = update_payload.pop("authorized_branches", None)
+
+        _assert_actor_can_manage_target(
+            actor=actor,
+            target=locked,
+            requested_role=next_role,
+            requested_all_branches=next_all_branches,
+            requested_branch_id=next_branch.id if next_branch else None,
+            requested_authorized_branch_ids=(
+                [b.id for b in authorized_branches] if authorized_branches is not None else None
+            ),
+        )
+        if next_role != UserRole.OWNER:
+            _assert_not_last_active_owner(locked)
+
+        for field, value in update_payload.items():
+            setattr(locked, field, value)
+        locked.full_clean(exclude=["password"])
+        locked.save()
+        if authorized_branches is not None:
+            locked.authorized_branches.set(authorized_branches)
+
+        record_audit_log(
+            action="user.branch_assigned",
+            actor=actor,
+            target_type="user",
+            target_id=str(locked.id),
+            branch_id=locked.branch_id,
+            request=request,
+            metadata={
+                "role": locked.role,
+                "branch_id": str(locked.branch_id) if locked.branch_id else None,
+                "all_branches_access": locked.all_branches_access,
+            },
+        )
+        return locked
+
+
+def _assert_staff_branch_access(actor: User, branch_id: Any) -> None:
+    if not actor.has_global_branch_access and not actor.can_access_branch(branch_id):
+        raise PermissionDenied("Cannot manage staff profiles outside your authorized branches.")
+
+
+def create_staff_profile(
+    *,
+    actor: User,
+    validated_data: dict[str, Any],
+    request: HttpRequest | None = None,
+) -> StaffProfile:
+    """Create a branch-scoped staff profile inside a database transaction."""
+    branch = validated_data["branch"]
+    _assert_staff_branch_access(actor, branch.id)
+    linked_user = validated_data.get("user")
+    if linked_user and not linked_user.can_access_branch(branch.id) and not linked_user.has_global_branch_access:
+        raise DomainError(
+            "Linked user account does not have access to this branch.",
+            code="user_branch_mismatch",
+        )
+
+    with transaction.atomic():
+        profile = StaffProfile.objects.create(
+            **validated_data,
+            last_updated_date=timezone.localdate(),
+        )
+        record_audit_log(
+            action="staff_profile.created",
+            actor=actor,
+            target_type="staff_profile",
+            target_id=str(profile.id),
+            branch=branch,
+            request=request,
+            metadata={"full_name": profile.full_name, "role": profile.role},
+        )
+        return profile
+
+
+def update_staff_profile(
+    *,
+    actor: User,
+    profile: StaffProfile,
+    validated_data: dict[str, Any],
+    request: HttpRequest | None = None,
+) -> StaffProfile:
+    """Update a staff profile while enforcing branch isolation."""
+    _assert_staff_branch_access(actor, profile.branch_id)
+    next_branch = validated_data.get("branch", profile.branch)
+    _assert_staff_branch_access(actor, next_branch.id)
+    next_user = validated_data.get("user", profile.user)
+    if next_user and not next_user.can_access_branch(next_branch.id) and not next_user.has_global_branch_access:
+        raise DomainError(
+            "Linked user account does not have access to this branch.",
+            code="user_branch_mismatch",
+        )
+
+    with transaction.atomic():
+        locked = StaffProfile.objects.select_for_update().get(pk=profile.pk)
+        for field, value in validated_data.items():
+            setattr(locked, field, value)
+        locked.last_updated_date = timezone.localdate()
+        locked.save()
+
+        record_audit_log(
+            action="staff_profile.updated",
+            actor=actor,
+            target_type="staff_profile",
+            target_id=str(locked.id),
+            branch=locked.branch,
+            request=request,
+            metadata={"full_name": locked.full_name, "role": locked.role},
+        )
+        return locked
+
+
+def update_staff_attendance(
+    *,
+    actor: User,
+    profile: StaffProfile,
+    today_status: str,
+    rest_day: str | None = None,
+    request: HttpRequest | None = None,
+) -> StaffProfile:
+    """Record daily attendance or weekly rest-day update for a branch staff member."""
+    _assert_staff_branch_access(actor, profile.branch_id)
+    with transaction.atomic():
+        locked = StaffProfile.objects.select_for_update().get(pk=profile.pk)
+        locked.today_status = today_status
+        if rest_day:
+            locked.rest_day = rest_day
+        locked.last_updated_date = timezone.localdate()
+        locked.save(update_fields=["today_status", "rest_day", "last_updated_date", "updated_at"])
+
+        record_audit_log(
+            action="staff_profile.attendance_updated",
+            actor=actor,
+            target_type="staff_profile",
+            target_id=str(locked.id),
+            branch=locked.branch,
+            request=request,
+            metadata={"today_status": locked.today_status, "rest_day": locked.rest_day},
+        )
+        return locked
+
+
+def delete_staff_profile(
+    *,
+    actor: User,
+    profile: StaffProfile,
+    request: HttpRequest | None = None,
+) -> None:
+    """Remove a staff profile after checking branch isolation."""
+    _assert_staff_branch_access(actor, profile.branch_id)
+    with transaction.atomic():
+        locked = StaffProfile.objects.select_for_update().get(pk=profile.pk)
+        profile_id = str(locked.id)
+        full_name = locked.full_name
+        branch_id = locked.branch_id
+        locked.delete()
+
+        record_audit_log(
+            action="staff_profile.deleted",
+            actor=actor,
+            target_type="staff_profile",
+            target_id=profile_id,
+            branch_id=branch_id,
+            request=request,
+            metadata={"full_name": full_name},
         )

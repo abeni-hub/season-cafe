@@ -3,6 +3,7 @@ from typing import Any, ClassVar
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
 from django.contrib.auth.models import PermissionsMixin
 from django.db import models
+from django.utils import timezone
 
 from apps.accounts.rbac import (
     UserRole,
@@ -183,3 +184,63 @@ class PasswordResetToken(UUIDModel):
 
     def __str__(self) -> str:
         return f"PasswordResetToken(user={self.user_id}, used={self.used_at is not None})"
+
+
+class Weekday(models.TextChoices):
+    MONDAY = "mon", "Monday"
+    TUESDAY = "tue", "Tuesday"
+    WEDNESDAY = "wed", "Wednesday"
+    THURSDAY = "thu", "Thursday"
+    FRIDAY = "fri", "Friday"
+    SATURDAY = "sat", "Saturday"
+    SUNDAY = "sun", "Sunday"
+
+
+class AttendanceStatus(models.TextChoices):
+    WORKING = "working", "Working"
+    REST_DAY = "rest_day", "Rest Day"
+    ABSENT = "absent", "Absent"
+
+
+class StaffProfile(UUIDModel, TimestampedModel):
+    """Operational staff profile, branch assignment, and weekly rest schedule."""
+
+    user = models.OneToOneField(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="staff_profile",
+    )
+    branch = models.ForeignKey(
+        "branches.Branch",
+        on_delete=models.PROTECT,
+        related_name="staff_profiles",
+    )
+    full_name = models.CharField(max_length=150)
+    role = models.CharField(
+        max_length=32,
+        choices=UserRole.choices,
+        default=UserRole.CASHIER,
+        db_index=True,
+    )
+    role_title = models.CharField(max_length=80)
+    phone = models.CharField(max_length=40, blank=True)
+    rest_day = models.CharField(
+        max_length=3,
+        choices=Weekday.choices,
+        default=Weekday.MONDAY,
+    )
+    today_status = models.CharField(
+        max_length=16,
+        choices=AttendanceStatus.choices,
+        default=AttendanceStatus.WORKING,
+    )
+    last_updated_date = models.DateField(default=timezone.localdate)
+    is_active = models.BooleanField(default=True, db_index=True)
+
+    class Meta:
+        ordering = ("full_name",)
+
+    def __str__(self) -> str:
+        return f"{self.full_name} ({self.role_title} · {self.branch.code})"
