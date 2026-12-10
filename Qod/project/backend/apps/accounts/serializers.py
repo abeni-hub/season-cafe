@@ -1,0 +1,230 @@
+from django.core.exceptions import ValidationError as DjangoValidationError
+from rest_framework import serializers
+
+from apps.accounts.models import User
+from apps.accounts.rbac import validate_permission_list
+from apps.branches.models import Branch
+from apps.core.models import AuditLog
+
+
+class BranchSummarySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Branch
+        fields = ("id", "code", "name", "name_am", "branch_type", "is_active")
+        read_only_fields = fields
+
+
+class UserSerializer(serializers.ModelSerializer):
+    role_display = serializers.CharField(source="get_role_display", read_only=True)
+    branch = BranchSummarySerializer(read_only=True)
+    branch_id = serializers.UUIDField(read_only=True, allow_null=True)
+    authorized_branches = BranchSummarySerializer(many=True, read_only=True)
+    has_global_branch_access = serializers.BooleanField(read_only=True)
+    effective_permissions = serializers.SerializerMethodField()
+
+    class Meta:
+        model = User
+        fields = (
+            "id",
+            "email",
+            "full_name",
+            "role",
+            "role_display",
+            "branch",
+            "branch_id",
+            "authorized_branches",
+            "all_branches_access",
+            "has_global_branch_access",
+            "preferred_language",
+            "granted_permissions",
+            "revoked_permissions",
+            "effective_permissions",
+            "is_active",
+            "last_login",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = fields
+
+    def get_effective_permissions(self, obj: User) -> list[str]:
+        return obj.get_effective_permissions()
+
+
+class _PermissionValidationMixin:
+    def validate_granted_permissions(self, value: list[str]) -> list[str]:
+        try:
+            return validate_permission_list(value, field_name="granted_permissions")
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(exc.messages) from exc
+
+    def validate_revoked_permissions(self, value: list[str]) -> list[str]:
+        try:
+            return validate_permission_list(value, field_name="revoked_permissions")
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(exc.messages) from exc
+
+
+class UserCreateSerializer(_PermissionValidationMixin, serializers.ModelSerializer):
+    password = serializers.CharField(write_only=True, min_length=8, style={"input_type": "password"})
+    branch_id = serializers.PrimaryKeyRelatedField(
+        queryset=Branch.objects.filter(is_active=True),
+        source="branch",
+        required=False,
+        allow_null=True,
+    )
+    authorized_branch_ids = serializers.PrimaryKeyRelatedField(
+        queryset=Branch.objects.filter(is_active=True),
+        source="authorized_branches",
+        many=True,
+        required=False,
+    )
+    all_branches_access = serializers.BooleanField(required=False, allow_null=True, default=None)
+
+    class Meta:
+        model = User
+        fields = (
+            "email",
+            "full_name",
+            "password",
+            "role",
+            "branch_id",
+            "authorized_branch_ids",
+            "all_branches_access",
+            "preferred_language",
+            "granted_permissions",
+            "revoked_permissions",
+            "is_active",
+        )
+
+    def validate_email(self, value: str) -> str:
+        normalized = value.strip().lower()
+        if User.objects.filter(email=normalized).exists():
+            raise serializers.ValidationError("A user with this email already exists.")
+        return normalized
+
+
+class UserUpdateSerializer(_PermissionValidationMixin, serializers.ModelSerializer):
+    password = serializers.CharField(
+        write_only=True,
+        min_length=8,
+        required=False,
+        allow_blank=False,
+        style={"input_type": "password"},
+    )
+    branch_id = serializers.PrimaryKeyRelatedField(
+        queryset=Branch.objects.filter(is_active=True),
+        source="branch",
+        required=False,
+        allow_null=True,
+    )
+    authorized_branch_ids = serializers.PrimaryKeyRelatedField(
+        queryset=Branch.objects.filter(is_active=True),
+        source="authorized_branches",
+        many=True,
+        required=False,
+    )
+
+    class Meta:
+        model = User
+        fields = (
+            "email",
+            "full_name",
+            "password",
+            "role",
+            "branch_id",
+            "authorized_branch_ids",
+            "all_branches_access",
+            "preferred_language",
+            "granted_permissions",
+            "revoked_permissions",
+            "is_active",
+        )
+
+    def validate_email(self, value: str) -> str:
+        normalized = value.strip().lower()
+        qs = User.objects.filter(email=normalized)
+        if self.instance is not None:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError("A user with this email already exists.")
+        return normalized
+
+
+class SelfProfileUpdateSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = User
+        fields = ("full_name", "preferred_language")
+
+
+class LoginSerializer(serializers.Serializer):
+    email = serializers.EmailField()
+    password = serializers.CharField(write_only=True, trim_whitespace=False)
+
+
+class LoginResponseSerializer(serializers.Serializer):
+    access = serializers.CharField()
+    refresh = serializers.CharField()
+    user = UserSerializer()
+
+
+class TokenRefreshSerializer(serializers.Serializer):
+    refresh = serializers.CharField()
+
+
+class LogoutSerializer(serializers.Serializer):
+    refresh = serializers.CharField(required=False, allow_blank=False)
+    all_sessions = serializers.BooleanField(required=False, default=False)
+
+
+class PasswordChangeSerializer(serializers.Serializer):
+    current_password = serializers.CharField(write_only=True, trim_whitespace=False)
+    new_password = serializers.CharField(write_only=True, min_length=8, trim_whitespace=False)
+    confirm_password = serializers.CharField(write_only=True, min_length=8, trim_whitespace=False)
+
+    def validate(self, attrs: dict) -> dict:
+        if attrs["new_password"] != attrs["confirm_password"]:
+            raise serializers.ValidationError({"confirm_password": "Passwords do not match."})
+        return attrs
+
+
+class PasswordResetRequestSerializer(serializers.Serializer):
+    email = serializers.EmailField()
+
+
+class PasswordResetConfirmSerializer(serializers.Serializer):
+    token = serializers.CharField(write_only=True)
+    new_password = serializers.CharField(write_only=True, min_length=8, trim_whitespace=False)
+    confirm_password = serializers.CharField(write_only=True, min_length=8, trim_whitespace=False)
+
+    def validate(self, attrs: dict) -> dict:
+        if attrs["new_password"] != attrs["confirm_password"]:
+            raise serializers.ValidationError({"confirm_password": "Passwords do not match."})
+        return attrs
+
+
+class PermissionCatalogSerializer(serializers.Serializer):
+    permissions = serializers.ListField(child=serializers.CharField())
+    roles = serializers.ListField(child=serializers.DictField())
+    role_defaults = serializers.DictField(child=serializers.ListField(child=serializers.CharField()))
+
+
+class AuditLogSerializer(serializers.ModelSerializer):
+    actor_id = serializers.UUIDField(read_only=True, allow_null=True)
+    branch_id = serializers.UUIDField(read_only=True, allow_null=True)
+
+    class Meta:
+        model = AuditLog
+        fields = (
+            "id",
+            "actor_id",
+            "actor_email",
+            "actor_name",
+            "action",
+            "target_type",
+            "target_id",
+            "branch_id",
+            "ip_address",
+            "metadata",
+            "created_at",
+        )
+        read_only_fields = fields

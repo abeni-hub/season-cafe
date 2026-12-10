@@ -41,11 +41,17 @@ def test_cors_headers_allow_vite_frontend_and_block_unknown_origin():
 
 
 def test_drf_and_timezone_configuration():
+    from rest_framework_simplejwt.authentication import JWTAuthentication
+
+    from apps.accounts.authentication import ActiveUserJWTAuthentication
+
     assert settings.TIME_ZONE == "Africa/Addis_Ababa"
     assert settings.USE_TZ is True
+    assert settings.AUTH_USER_MODEL == "accounts.User"
     assert settings.REST_FRAMEWORK["EXCEPTION_HANDLER"] == "apps.core.exceptions.custom_exception_handler"
     assert settings.REST_FRAMEWORK["COERCE_DECIMAL_TO_STRING"] is True
-    assert "rest_framework_simplejwt.authentication.JWTAuthentication" in settings.REST_FRAMEWORK["DEFAULT_AUTHENTICATION_CLASSES"]
+    assert "apps.accounts.authentication.ActiveUserJWTAuthentication" in settings.REST_FRAMEWORK["DEFAULT_AUTHENTICATION_CLASSES"]
+    assert issubclass(ActiveUserJWTAuthentication, JWTAuthentication)
     assert "rest_framework.permissions.IsAuthenticated" in settings.REST_FRAMEWORK["DEFAULT_PERMISSION_CLASSES"]
 
 

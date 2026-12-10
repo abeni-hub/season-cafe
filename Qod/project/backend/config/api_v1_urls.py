@@ -9,6 +9,7 @@ from rest_framework.permissions import AllowAny
 
 urlpatterns = [
     path("", include("apps.core.urls")),
+    path("auth/", include("apps.accounts.auth_urls")),
     path("accounts/", include("apps.accounts.urls")),
     path("branches/", include("apps.branches.urls")),
     path("catalog/", include("apps.catalog.urls")),
