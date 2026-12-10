@@ -78,6 +78,8 @@ def _normalize_settings_payload(data: dict[str, Any]) -> dict[str, Any]:
         normalized["minimum_deposit_percent"] = quantize_etb(normalized["minimum_deposit_percent"])
     if "max_staff_discount_percent" in normalized:
         normalized["max_staff_discount_percent"] = quantize_etb(normalized["max_staff_discount_percent"])
+    if "tax_rate_percent" in normalized:
+        normalized["tax_rate_percent"] = quantize_etb(normalized["tax_rate_percent"])
     if "default_low_stock_threshold" in normalized:
         normalized["default_low_stock_threshold"] = quantize_qty(
             normalized["default_low_stock_threshold"]

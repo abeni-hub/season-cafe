@@ -17,6 +17,8 @@ class BranchOperationalSettingsSerializer(serializers.ModelSerializer):
             "daily_target_etb",
             "minimum_deposit_percent",
             "max_staff_discount_percent",
+            "tax_rate_percent",
+            "prices_include_tax",
             "allow_negative_stock",
             "default_low_stock_threshold",
             "operating_hours",

@@ -1,3 +1,5 @@
+import os
+
 from .base import *
 from .base import DATABASES, REST_FRAMEWORK, env_bool
 
@@ -9,10 +11,17 @@ ENABLE_API_DOCS = True
 EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"
 
 if not env_bool("USE_POSTGRES_FOR_TESTS", False):
+    _sqlite_name = os.environ.get("TEST_SQLITE_PATH", ":memory:")
+    _sqlite_options = (
+        {"transaction_mode": "IMMEDIATE", "timeout": 20}
+        if _sqlite_name != ":memory:"
+        else {}
+    )
     DATABASES = {
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
-            "NAME": ":memory:",
+            "NAME": _sqlite_name,
+            "OPTIONS": _sqlite_options,
         }
     }
 

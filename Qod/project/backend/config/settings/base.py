@@ -197,6 +197,13 @@ SPECTACULAR_SETTINGS = {
     "SERVE_INCLUDE_SCHEMA": False,
     "COMPONENT_SPLIT_REQUEST": True,
     "SCHEMA_PATH_PREFIX": r"/api/v1",
+    "ENUM_NAME_OVERRIDES": {
+        "PaymentMethodEnum": "apps.finance.models.PaymentMethod.choices",
+        "OrderStatusEnum": "apps.orders.models.OrderStatus.choices",
+        "InitialOrderStatusEnum": "apps.orders.models.INITIAL_ORDER_STATUS_CHOICES",
+        "SaleStatusEnum": "apps.orders.models.SaleStatus.choices",
+        "ProductionStatusEnum": "apps.production.models.ProductionStatus.choices",
+    },
 }
 
 CORS_ALLOWED_ORIGINS = env_list("CORS_ALLOWED_ORIGINS", [])

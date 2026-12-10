@@ -70,6 +70,13 @@ class BranchOperationalSettings(UUIDModel, TimestampedModel):
         default=Decimal("10.00"),
         validators=[MinValueValidator(Decimal("0.00")), MaxValueValidator(Decimal("100.00"))],
     )
+    tax_rate_percent = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        validators=[MinValueValidator(Decimal("0.00")), MaxValueValidator(Decimal("100.00"))],
+    )
+    prices_include_tax = models.BooleanField(default=False)
     allow_negative_stock = models.BooleanField(default=False)
     default_low_stock_threshold = models.DecimalField(
         max_digits=12,
