@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   ArrowRightLeft,
@@ -10,9 +10,11 @@ import {
   Printer,
   Receipt,
   RefreshCw,
+  Search,
   Store,
   Trash2,
   Truck,
+  X,
 } from 'lucide-react';
 import { PageHeader, DemoBanner, dateTimeLabel } from '@/components/bms/shared';
 import { Button, Card, Select, Badge, Modal, Input, Tabs, useToast } from '@/components/ui';
@@ -31,11 +33,13 @@ export function PosPage() {
   const { currentUser, hasPermission } = useAdminAuth();
   const {
     products,
+    customers,
     orders,
     handovers,
     activeBranchId,
     availableProductStock,
     createSale,
+    recordOrderPayment,
     advanceKitchen,
     confirmShopReceipt,
     requestShopRefill,
@@ -60,7 +64,13 @@ export function PosPage() {
   );
   const [deliveryAddress, setDeliveryAddress] = useState('');
   const [cart, setCart] = useState<CartLine[]>([]);
+  const [productSearch, setProductSearch] = useState('');
+  const [mobileCartOpen, setMobileCartOpen] = useState(false);
+  const mobileCartDialogRef = useRef<HTMLDivElement>(null);
+  const mobileCartTriggerRef = useRef<HTMLButtonElement>(null);
+  const wasMobileCartOpen = useRef(false);
   const [customerName, setCustomerName] = useState('');
+  const [customerId, setCustomerId] = useState('');
   const [discountPercent, setDiscountPercent] = useState(0);
   const [paymentMethod, setPaymentMethod] = useState<AdminPaymentMethod>('cash');
   const [bankName, setBankName] = useState<string>(ETHIOPIAN_BANKS[0]);
@@ -68,6 +78,10 @@ export function PosPage() {
   const [kitchenDepositEtb, setKitchenDepositEtb] = useState('');
   const [cashTendered, setCashTendered] = useState('');
   const [receipt, setReceipt] = useState<AdminOrder | null>(null);
+  const [deliveryPaymentOrder, setDeliveryPaymentOrder] = useState<AdminOrder | null>(null);
+  const [deliveryPaymentAmount, setDeliveryPaymentAmount] = useState('');
+  const [deliveryPaymentMethod, setDeliveryPaymentMethod] = useState<AdminPaymentMethod>('cash');
+  const [deliveryPaymentBank, setDeliveryPaymentBank] = useState<string>(ETHIOPIAN_BANKS[0]);
 
   // Refill modal state
   const [refillTarget, setRefillTarget] = useState<Product | null>(null);
@@ -75,11 +89,32 @@ export function PosPage() {
   const [refillNote, setRefillNote] = useState('');
   const [confirmCounts, setConfirmCounts] = useState<Record<string, string>>({});
 
+  useEffect(() => {
+    if (!mobileCartOpen) {
+      if (wasMobileCartOpen.current && !receipt) mobileCartTriggerRef.current?.focus();
+      wasMobileCartOpen.current = false;
+      return;
+    }
+    wasMobileCartOpen.current = true;
+    const previousOverflow = document.body.style.overflow;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMobileCartOpen(false);
+    };
+    document.body.style.overflow = 'hidden';
+    mobileCartDialogRef.current?.querySelector<HTMLElement>('[aria-label="Close cart"]')?.focus();
+    window.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [mobileCartOpen, receipt]);
+
   const isOwner = currentUser?.role === 'owner';
   const canTransfer = hasPermission('transfers.manage') || hasPermission('inventory.manage');
   const canReceive = hasPermission('orders.receive_dispatch');
   const canConfirmHandover = hasPermission('handover.confirm') || canReceive;
   const canDeliver = hasPermission('orders.deliver');
+  const canRecordPayment = hasPermission('payments.manage');
 
   const cafeBranchId =
     currentUser?.branchId && currentUser.branchId !== 'br-hq'
@@ -102,10 +137,30 @@ export function PosPage() {
       }, 0),
     [cart, products]
   );
+  const categories = useMemo(
+    () => [...new Set(products.map((product) => product.category))].sort(),
+    [products]
+  );
+  const filteredProducts = products.filter((product) => {
+    const query = productSearch.trim().toLocaleLowerCase();
+    return (
+      (catFilter === 'all' || product.category === catFilter) &&
+      (!query ||
+        productName(product).toLocaleLowerCase().includes(query) ||
+        product.name.toLocaleLowerCase().includes(query))
+    );
+  });
+  const cartItemCount = cart.reduce((total, item) => total + item.quantity, 0);
+  const cartItemLabel = cartItemCount === 1 ? t('pos.itemInCart') : t('pos.itemsInCart');
 
   const effectiveDiscount = isOwner ? discountPercent : Math.min(10, discountPercent);
   const discountCents = Math.round((subtotalCents * effectiveDiscount) / 100);
   const totalCents = Math.max(0, subtotalCents - discountCents);
+  const depositValueCents = Math.round(Number(kitchenDepositEtb || 0) * 100);
+  const invalidKitchenDeposit =
+    mode === 'kitchen' &&
+    kitchenPayMode === 'partial' &&
+    (!Number.isFinite(depositValueCents) || depositValueCents <= 0 || depositValueCents > totalCents);
 
   const allAvailableInShop = useMemo(() => {
     if (mode !== 'kitchen' || splitMode !== 'rest' || cart.length === 0) return false;
@@ -121,17 +176,17 @@ export function PosPage() {
       : kitchenPayMode === 'full'
         ? totalCents
         : kitchenPayMode === 'partial'
-          ? Math.min(totalCents, Math.max(0, Math.round(Number(kitchenDepositEtb || 0) * 100)))
+          ? Math.min(totalCents, Math.max(0, depositValueCents))
           : 0;
 
-  const cashValueCents = Number(cashTendered || 0) * 100;
+  const cashValueCents = Math.round(Number(cashTendered || 0) * 100);
   const requiresImmediateCashValidation =
     paymentMethod === 'cash' && (mode === 'shelf' || kitchenPayMode !== 'pickup');
   const cashShortfall =
     requiresImmediateCashValidation &&
     cashTendered.trim() !== '' &&
-    (Number.isNaN(cashValueCents) || cashValueCents < chargeNowCents);
-  const cashValid = !cashShortfall;
+    (!Number.isFinite(cashValueCents) || cashValueCents < chargeNowCents);
+  const cashValid = !cashShortfall && !invalidKitchenDeposit;
 
   const addToCart = (productId: string) => {
     const product = products.find((p) => p.id === productId);
@@ -207,8 +262,10 @@ export function PosPage() {
   };
 
   const submitSale = () => {
+    const selectedCustomer = customers.find((customer) => customer.id === customerId);
     const res = createSale({
-      customerName: customerName.trim() || 'Walk-in customer',
+      customerName: (selectedCustomer?.name ?? customerName.trim()) || 'Walk-in customer',
+      customerId: selectedCustomer?.id,
       cart,
       location,
       branchId: saleBranchId,
@@ -219,7 +276,7 @@ export function PosPage() {
       deliveryDate: mode === 'kitchen' && scheduled ? deliveryDate : undefined,
       deliveryAddress: mode === 'kitchen' && scheduled ? deliveryAddress : undefined,
       paidOnOrder: mode === 'shelf' ? true : kitchenPayMode !== 'pickup',
-      depositCents: mode === 'kitchen' && kitchenPayMode === 'partial' ? chargeNowCents : undefined,
+      depositCents: mode === 'kitchen' && kitchenPayMode === 'partial' ? depositValueCents : undefined,
       paymentMethod,
       bankName: paymentMethod === 'transfer' ? bankName : undefined,
     });
@@ -232,16 +289,53 @@ export function PosPage() {
     setReceipt(res.order);
     setCart([]);
     setCustomerName('');
+    setCustomerId('');
     setCashTendered('');
     setKitchenDepositEtb('');
     setDiscountPercent(0);
     setDirectKitchen(false);
+    setMobileCartOpen(false);
     toast.push(
       mode === 'shelf'
         ? `${res.order.reference} completed`
         : `${res.order.reference} queued in Kitchen`,
       'success'
     );
+  };
+
+  const openDeliveryPayment = (order: AdminOrder) => {
+    setDeliveryPaymentOrder(order);
+    setDeliveryPaymentAmount(
+      (Math.max(0, order.totalCents - order.paidCents) / 100).toFixed(2)
+    );
+    setDeliveryPaymentMethod(order.paymentMethod ?? 'cash');
+    setDeliveryPaymentBank(order.bankName ?? ETHIOPIAN_BANKS[0]);
+  };
+
+  const submitDeliveryPayment = () => {
+    if (!deliveryPaymentOrder) return;
+    const amount = Number(deliveryPaymentAmount);
+    const balanceCents = Math.max(
+      0,
+      deliveryPaymentOrder.totalCents - deliveryPaymentOrder.paidCents
+    );
+    if (!Number.isFinite(amount) || amount <= 0 || Math.round(amount * 100) > balanceCents) {
+      toast.push(t('pos.invalidPayment'), 'error');
+      return;
+    }
+    const result = recordOrderPayment(deliveryPaymentOrder.id, {
+      amountCents: Math.round(amount * 100),
+      method: deliveryPaymentMethod,
+      bankName: deliveryPaymentMethod === 'transfer' ? deliveryPaymentBank : undefined,
+      type: 'order_balance',
+    });
+    if (!result.ok) {
+      toast.push(result.error, 'error');
+      return;
+    }
+    toast.push(t('pos.paymentRecorded'), 'success');
+    setDeliveryPaymentOrder(null);
+    setDeliveryPaymentAmount('');
   };
 
   const openRefillModal = (product: Product) => {
@@ -339,12 +433,15 @@ export function PosPage() {
             { id: 'dispatches', label: `${t('pos.dispatches')} (${pendingDispatchCount})` },
           ]}
           active={activeTab}
-          onChange={setActiveTab}
+          onChange={(tab) => {
+            setActiveTab(tab);
+            setMobileCartOpen(false);
+          }}
         />
       </div>
 
       {activeTab === 'sale' ? (
-        <div className="grid lg:grid-cols-[1fr_360px] gap-6 items-start">
+        <div className="grid lg:grid-cols-[1fr_360px] gap-6 items-start pb-20 lg:pb-0">
           <div>
             {/* Regular products bar + Location dropdown + Mode switcher */}
             <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
@@ -472,13 +569,28 @@ export function PosPage() {
               </div>
             )}
 
+            <div className="relative mb-3">
+              <Search
+                aria-hidden="true"
+                className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-charcoal-muted"
+              />
+              <Input
+                aria-label={t('pos.searchProducts')}
+                placeholder={t('pos.searchProducts')}
+                value={productSearch}
+                onChange={(event) => setProductSearch(event.target.value)}
+                className="pl-10"
+              />
+            </div>
+
             {/* Product Category Pills */}
             <div className="flex flex-wrap gap-1.5 mb-4">
-              {(['all', 'custard', 'pastry', 'tart', 'torta', 'fasting'] as const).map((cat) => (
+              {(['all', ...categories] as const).map((cat) => (
                 <button
                   key={cat}
                   type="button"
                   onClick={() => setCatFilter(cat)}
+                  aria-pressed={catFilter === cat}
                   className={`px-3 py-1 rounded-full text-xs font-semibold border transition-colors ${
                     catFilter === cat
                       ? 'bg-green-900 text-cream-100 border-green-900'
@@ -492,9 +604,7 @@ export function PosPage() {
 
             {/* Product Grid */}
             <div className="grid sm:grid-cols-2 md:grid-cols-3 gap-4">
-              {products
-                .filter((p) => catFilter === 'all' || p.category === catFilter)
-                .map((p) => {
+              {filteredProducts.map((p) => {
                 const shelfStock = stockAtSelected(p.id);
                 const otherStock = stockAtOther(p.id);
                 const inCartQty = cart.find((c) => c.productId === p.id)?.quantity ?? 0;
@@ -503,23 +613,10 @@ export function PosPage() {
                   mode === 'shelf' && (isShelfOut || inCartQty >= shelfStock);
 
                 return (
-                  <div
+                  <article
                     key={p.id}
-                    role="button"
-                    tabIndex={cardDisabled ? -1 : 0}
-                    onClick={() => {
-                      if (!cardDisabled) addToCart(p.id);
-                    }}
-                    onKeyDown={(e) => {
-                      if (!cardDisabled && (e.key === 'Enter' || e.key === ' ')) {
-                        e.preventDefault();
-                        addToCart(p.id);
-                      }
-                    }}
-                    className={`text-left rounded-card bg-white border border-beige-200 overflow-hidden shadow-soft transition-all ${
-                      cardDisabled
-                        ? 'opacity-75 cursor-default'
-                        : 'cursor-pointer hover:border-green-600 hover:shadow-md active:scale-[0.99]'
+                    className={`rounded-card bg-white border border-beige-200 overflow-hidden shadow-soft transition-colors ${
+                      cardDisabled ? 'opacity-75' : 'hover:border-green-600'
                     }`}
                   >
                     <div className="relative h-36 w-full shrink-0 overflow-hidden bg-beige-100">
@@ -527,11 +624,11 @@ export function PosPage() {
                       <div className="absolute top-2 right-2">
                         {isShelfOut ? (
                           <Badge tone={mode === 'kitchen' ? 'info' : 'danger'}>
-                            {mode === 'kitchen' ? 'Kitchen Prep' : t('pos.outOfStock')}
+                            {mode === 'kitchen' ? t('pos.kitchenPrep') : t('pos.outOfStock')}
                           </Badge>
                         ) : (
                           <Badge tone="success">
-                            {t('pos.inShop')}: {shelfStock}
+                            {t(`location.${location}`)}: {shelfStock}
                           </Badge>
                         )}
                       </div>
@@ -541,9 +638,11 @@ export function PosPage() {
                         {productName(p)}
                       </p>
                       <div className="mt-1 flex items-center justify-between text-xs text-charcoal-muted">
-                        <span>
-                          {p.prepMinutes ?? 45} {t('pos.prepTime')}
-                        </span>
+                        {mode === 'kitchen' && (
+                          <span>
+                            {p.prepMinutes ?? 45} {t('pos.prepTime')}
+                          </span>
+                        )}
                         {otherStock > 0 && isShelfOut && (
                           <span className="text-[11px] text-amber-700 font-medium">
                             {location === 'cafe' ? t('location.home_bakery') : t('location.cafe')}: {otherStock}
@@ -557,30 +656,79 @@ export function PosPage() {
                         {mode === 'shelf' && isShelfOut && location === 'cafe' ? (
                           <button
                             type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openRefillModal(p);
-                            }}
+                            aria-label={`${t('pos.requestRefill')} ${productName(p)}`}
+                            onClick={() => openRefillModal(p)}
                             className="inline-flex items-center gap-1 rounded-full bg-green-50 border border-green-300 px-2.5 py-1 text-[11px] font-semibold text-green-900 hover:bg-green-100 transition-colors"
                           >
                             <RefreshCw className="w-3 h-3" />
                             {t('pos.requestRefill')}
                           </button>
                         ) : (
-                          <span className="text-xs font-semibold text-green-800">
-                            {inCartQty > 0 ? `+ Add (${inCartQty})` : '+ Add'}
-                          </span>
+                          <button
+                            type="button"
+                            aria-label={`${t('pos.addToCart')} ${productName(p)}`}
+                            disabled={cardDisabled}
+                            onClick={() => addToCart(p.id)}
+                            className="rounded-full border border-green-800 px-3 py-1.5 text-xs font-semibold text-green-900 transition-colors hover:bg-green-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-green-800 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {inCartQty > 0
+                              ? `${t('pos.addToCart')} (${inCartQty})`
+                              : t('pos.addToCart')}
+                          </button>
                         )}
                       </div>
                     </div>
-                  </div>
+                  </article>
                 );
               })}
+              {filteredProducts.length === 0 && (
+                <p className="col-span-full rounded-xl border border-dashed border-beige-300 bg-white p-8 text-center text-sm text-charcoal-muted">
+                  {t('pos.noProducts')}
+                </p>
+              )}
             </div>
           </div>
 
           {/* Current sale panel */}
-          <Card className="p-5 lg:sticky lg:top-16 lg:max-h-[calc(100vh-5rem)] lg:overflow-y-auto thin-scroll space-y-4">
+          {mobileCartOpen && (
+            <button
+              type="button"
+              aria-label={t('pos.closeCart')}
+              onClick={() => setMobileCartOpen(false)}
+              className="fixed inset-0 z-[70] bg-charcoal/50 lg:hidden"
+            />
+          )}
+          <div
+            role={mobileCartOpen ? 'dialog' : undefined}
+            aria-modal={mobileCartOpen ? true : undefined}
+            aria-label={mobileCartOpen ? t('pos.cart') : undefined}
+            ref={mobileCartDialogRef}
+            onKeyDown={(event) => {
+              if (!mobileCartOpen || event.key !== 'Tab') return;
+              const focusable = Array.from(
+                event.currentTarget.querySelectorAll<HTMLElement>(
+                  'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled])'
+                )
+              ).filter((element) => element.offsetWidth > 0 || element.offsetHeight > 0);
+              const first = focusable[0];
+              const last = focusable[focusable.length - 1];
+              if (!first || !last) return;
+              if (event.shiftKey && document.activeElement === first) {
+                event.preventDefault();
+                last.focus();
+              } else if (!event.shiftKey && document.activeElement === last) {
+                event.preventDefault();
+                first.focus();
+              }
+            }}
+            className={
+              mobileCartOpen
+                ? 'fixed inset-x-0 bottom-0 z-[71] lg:static'
+                : 'hidden lg:sticky lg:top-16 lg:block'
+            }
+          >
+          <Card className={`flex max-h-[calc(100vh-7rem)] flex-col overflow-hidden p-5 ${mobileCartOpen ? 'max-h-[90dvh] rounded-b-none' : ''}`}>
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto thin-scroll">
             <div className="flex items-start justify-between border-b border-beige-200 pb-3">
               <div>
                 <h2 className="font-display text-lg font-semibold text-charcoal">
@@ -597,6 +745,16 @@ export function PosPage() {
                   className="text-xs text-charcoal-muted hover:text-terra-600 inline-flex items-center gap-1"
                 >
                   <Trash2 className="w-3.5 h-3.5" /> Clear
+                </button>
+              )}
+              {mobileCartOpen && (
+                <button
+                  type="button"
+                  aria-label={t('pos.closeCart')}
+                  onClick={() => setMobileCartOpen(false)}
+                  className="rounded-full p-1.5 text-charcoal-muted hover:bg-beige-100"
+                >
+                  <X className="h-4 w-4" />
                 </button>
               )}
             </div>
@@ -641,7 +799,7 @@ export function PosPage() {
                         type="button"
                         onClick={() => updateCartQty(line.productId, -1)}
                         className="w-7 h-7 rounded-full border border-beige-300 bg-white flex items-center justify-center"
-                        aria-label="Decrease quantity"
+                        aria-label={`${t('pos.decreaseQuantity')} ${productName(p)}`}
                       >
                         <Minus className="w-3 h-3" />
                       </button>
@@ -651,7 +809,7 @@ export function PosPage() {
                         disabled={mode === 'shelf' && line.quantity >= shelfStock}
                         onClick={() => updateCartQty(line.productId, 1)}
                         className="w-7 h-7 rounded-full border border-beige-300 bg-white flex items-center justify-center disabled:opacity-40"
-                        aria-label="Increase quantity"
+                        aria-label={`${t('pos.increaseQuantity')} ${productName(p)}`}
                       >
                         <Plus className="w-3 h-3" />
                       </button>
@@ -661,12 +819,29 @@ export function PosPage() {
               </div>
             )}
 
-            <Input
+            <Select
               label={t('pos.customer')}
-              placeholder={t('pos.walkIn')}
-              value={customerName}
-              onChange={(e) => setCustomerName(e.target.value)}
-            />
+              value={customerId}
+              onChange={(event) => {
+                setCustomerId(event.target.value);
+                setCustomerName('');
+              }}
+            >
+              <option value="">{t('pos.walkIn')}</option>
+              {customers.map((customer) => (
+                <option key={customer.id} value={customer.id}>
+                  {customer.name}{customer.organizationName ? ` · ${customer.organizationName}` : ''}
+                </option>
+              ))}
+            </Select>
+            {!customerId && (
+              <Input
+                label={t('pos.customerName')}
+                placeholder={t('pos.walkIn')}
+                value={customerName}
+                onChange={(event) => setCustomerName(event.target.value)}
+              />
+            )}
 
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-charcoal-muted mb-2">
@@ -698,7 +873,7 @@ export function PosPage() {
                     )
                   }
                   disabled={!isOwner && discountPercent > 10}
-                  aria-label="Custom discount percent"
+                  aria-label={t('pos.customDiscount')}
                   className="h-9 rounded-lg border border-beige-300 px-2 text-xs text-center bg-white"
                 />
               </div>
@@ -763,11 +938,13 @@ export function PosPage() {
                     <Input
                       label={`Initial Deposit (${t('currency.code')})`}
                       type="number"
-                      min="0"
+                      min="0.01"
+                      step="0.01"
                       max={Math.round(totalCents / 100)}
                       placeholder={String(Math.round(totalCents / 200))}
                       value={kitchenDepositEtb}
                       onChange={(e) => setKitchenDepositEtb(e.target.value)}
+                      error={invalidKitchenDeposit ? t('pos.invalidDeposit') : undefined}
                     />
                     <div className="flex justify-between text-xs pt-1">
                       <span className="text-charcoal-muted">Remaining Balance Left:</span>
@@ -786,6 +963,7 @@ export function PosPage() {
                   label={`${t('pos.cashTendered')} (${t('currency.code')}) — optional`}
                   type="number"
                   min="0"
+                  step="0.01"
                   placeholder={`Exact (${Math.round(chargeNowCents / 100)})`}
                   value={cashTendered}
                   onChange={(e) => setCashTendered(e.target.value)}
@@ -802,33 +980,58 @@ export function PosPage() {
                 )}
               </div>
             )}
-
-            <div className="border-t border-beige-200 pt-3 space-y-1.5 text-sm">
-              <div className="flex justify-between text-charcoal-muted">
-                <span>{t('pos.subtotal')}</span>
-                <span>{formatMoney(subtotalCents)}</span>
-              </div>
-              <div className="flex justify-between text-charcoal-muted">
-                <span>Discount ({effectiveDiscount}%)</span>
-                <span>−{formatMoney(discountCents)}</span>
-              </div>
-              <div className="flex justify-between font-display text-lg font-semibold text-charcoal pt-1 border-t border-beige-100">
-                <span>{t('pos.total')}</span>
-                <span>{formatMoney(totalCents)}</span>
-              </div>
             </div>
 
-            <Button
-              size="lg"
-              className="w-full"
-              disabled={!cart.length || !cashValid || allAvailableInShop}
-              onClick={submitSale}
-            >
-              {mode === 'shelf'
-                ? `${t('pos.confirm')} · ${formatMoney(totalCents)}`
-                : `${t('pos.sendKitchen')} · ${formatMoney(totalCents)}`}
-            </Button>
+            <div className="shrink-0 bg-white pt-3">
+              <div className="border-t border-beige-200 pt-3 space-y-1.5 text-sm">
+                <div className="flex justify-between text-charcoal-muted">
+                  <span>{t('pos.subtotal')}</span>
+                  <span>{formatMoney(subtotalCents)}</span>
+                </div>
+                <div className="flex justify-between text-charcoal-muted">
+                  <span>Discount ({effectiveDiscount}%)</span>
+                  <span>−{formatMoney(discountCents)}</span>
+                </div>
+                <div className="flex justify-between font-display text-lg font-semibold text-charcoal pt-1 border-t border-beige-100">
+                  <span>{t('pos.total')}</span>
+                  <span>{formatMoney(totalCents)}</span>
+                </div>
+              </div>
+
+              <Button
+                size="lg"
+                className="mt-3 w-full"
+                disabled={!cart.length || !cashValid || allAvailableInShop}
+                onClick={submitSale}
+              >
+                {mode === 'shelf'
+                  ? `${t('pos.confirm')} · ${formatMoney(totalCents)}`
+                  : `${t('pos.sendKitchen')} · ${formatMoney(totalCents)}`}
+              </Button>
+            </div>
           </Card>
+          </div>
+            <div
+              aria-hidden={mobileCartOpen}
+              className={`fixed inset-x-0 bottom-0 z-30 border-t border-beige-200 bg-white p-3 shadow-lift lg:hidden ${
+                mobileCartOpen ? 'invisible pointer-events-none' : ''
+              }`}
+            >
+              <button
+                ref={mobileCartTriggerRef}
+                type="button"
+                onClick={() => setMobileCartOpen(true)}
+                aria-label={`${t('pos.cart')}: ${cartItemCount} ${cartItemLabel}, ${formatMoney(totalCents)}`}
+                className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl bg-green-900 px-4 py-2 text-left text-cream-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-green-800"
+              >
+                <span className="text-sm font-semibold">
+                  {t('pos.cart')} · {cartItemCount} {cartItemLabel}
+                </span>
+                <span className="whitespace-nowrap font-display text-base font-semibold">
+                  {formatMoney(totalCents)}
+                </span>
+              </button>
+            </div>
         </div>
       ) : (
         <div className="space-y-6">
@@ -873,8 +1076,16 @@ export function PosPage() {
                         <Button
                           size="sm"
                           onClick={() => {
-                            const qty = Number(countVal || 0);
-                            confirmShopReceipt(h.id, qty);
+                            if (!countVal.trim()) {
+                              toast.push(t('pos.receiptQtyInvalid'), 'error');
+                              return;
+                            }
+                            const qty = Number(countVal);
+                            const result = confirmShopReceipt(h.id, qty);
+                            if (!result.ok) {
+                              toast.push(t(result.error), 'error');
+                              return;
+                            }
                             toast.push(
                               `${h.reference} confirmed — ${qty} × ${h.productName} added to Café shelf`,
                               'success'
@@ -910,8 +1121,9 @@ export function PosPage() {
                     <Button
                       size="sm"
                       onClick={() => {
-                        confirmShopReceipt(order.id);
-                        toast.push(`${order.reference} received at Café`, 'success');
+                        const result = confirmShopReceipt(order.id);
+                        if (!result.ok) toast.push(t(result.error), 'error');
+                        else toast.push(`${order.reference} received at Café`, 'success');
                       }}
                     >
                       {t('pos.confirmReceipt')}
@@ -942,7 +1154,8 @@ export function PosPage() {
                         size="sm"
                         onClick={() => {
                           const res = dispatchShopHandover(h.id, false);
-                          if (res.ok) toast.push(`${h.reference} dispatched to Café`, 'success');
+                          if (!res.ok) toast.push(res.error, 'error');
+                          else toast.push(`${h.reference} dispatched to Café`, 'success');
                         }}
                       >
                         Send from Home Stock
@@ -967,33 +1180,51 @@ export function PosPage() {
               Orders already received at Café counter — mark delivered once handed to the customer.
             </p>
             <div className="space-y-3">
-              {readyForDelivery.map((order) => (
-                <div
-                  key={order.id}
-                  className="flex flex-wrap items-center gap-3 rounded-xl border border-beige-200 bg-cream-50 p-4"
-                >
-                  <div className="flex-1">
-                    <p className="font-medium text-charcoal">
-                      {order.reference} · {order.customerName}
-                    </p>
-                    <p className="text-xs text-charcoal-muted mt-0.5">
-                      {formatMoney(order.totalCents)} · {t(`status.${order.kitchenStatus}`)}
-                    </p>
+              {readyForDelivery.map((order) => {
+                const balanceCents = Math.max(0, order.totalCents - order.paidCents);
+                return (
+                  <div
+                    key={order.id}
+                    className="flex flex-wrap items-center gap-3 rounded-xl border border-beige-200 bg-cream-50 p-4"
+                  >
+                    <div className="flex-1">
+                      <p className="font-medium text-charcoal">
+                        {order.reference} · {order.customerName}
+                      </p>
+                      <p className="text-xs text-charcoal-muted mt-0.5">
+                        {formatMoney(order.totalCents)} · {t(`status.${order.kitchenStatus}`)}
+                      </p>
+                      {balanceCents > 0 && (
+                        <p className="text-xs font-medium text-terra-600 mt-0.5">
+                          {t('orders.balanceDue')}: {formatMoney(balanceCents)}
+                        </p>
+                      )}
+                    </div>
+                    {canDeliver && balanceCents > 0 && canRecordPayment && (
+                      <Button
+                        size="sm"
+                        icon={<Receipt className="w-4 h-4" />}
+                        onClick={() => openDeliveryPayment(order)}
+                      >
+                        {t('orders.recordPaymentAction')}
+                      </Button>
+                    )}
+                    {canDeliver && balanceCents === 0 && (
+                      <Button
+                        size="sm"
+                        icon={<CheckCircle2 className="w-4 h-4" />}
+                        onClick={() => {
+                          const result = advanceKitchen(order.id, 'delivered');
+                          if (!result.ok) toast.push(result.error, 'error');
+                          else toast.push(`${order.reference} handed to customer`, 'success');
+                        }}
+                      >
+                        {t('pos.markDelivered')}
+                      </Button>
+                    )}
                   </div>
-                  {canDeliver && (
-                    <Button
-                      size="sm"
-                      icon={<CheckCircle2 className="w-4 h-4" />}
-                      onClick={() => {
-                        advanceKitchen(order.id, 'delivered');
-                        toast.push(`${order.reference} handed to customer`, 'success');
-                      }}
-                    >
-                      {t('pos.markDelivered')}
-                    </Button>
-                  )}
-                </div>
-              ))}
+                );
+              })}
               {readyForDelivery.length === 0 && (
                 <p className="text-sm text-charcoal-muted">No customer pickups pending.</p>
               )}
@@ -1001,6 +1232,65 @@ export function PosPage() {
           </Card>
         </div>
       )}
+
+      <Modal
+        open={Boolean(deliveryPaymentOrder)}
+        onClose={() => setDeliveryPaymentOrder(null)}
+        title={t('orders.recordPaymentAction')}
+        subtitle={
+          deliveryPaymentOrder
+            ? `${deliveryPaymentOrder.reference} · ${t('orders.balanceDue')} ${formatMoney(
+                Math.max(0, deliveryPaymentOrder.totalCents - deliveryPaymentOrder.paidCents)
+              )}`
+            : undefined
+        }
+        size="sm"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setDeliveryPaymentOrder(null)}>
+              {t('action.cancel')}
+            </Button>
+            <Button onClick={submitDeliveryPayment}>{t('action.save')}</Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <Input
+            label={t('pos.paymentAmount')}
+            type="number"
+            min="0.01"
+            step="0.01"
+            value={deliveryPaymentAmount}
+            onChange={(event) => setDeliveryPaymentAmount(event.target.value)}
+          />
+          <Select
+            label={t('pos.paymentMethod')}
+            value={deliveryPaymentMethod}
+            onChange={(event) =>
+              setDeliveryPaymentMethod(event.target.value as AdminPaymentMethod)
+            }
+          >
+            {paymentMethods.map((method) => (
+              <option key={method} value={method}>
+                {t(`payment.${method}`)}
+              </option>
+            ))}
+          </Select>
+          {deliveryPaymentMethod === 'transfer' && (
+            <Select
+              label={t('pos.bankName')}
+              value={deliveryPaymentBank}
+              onChange={(event) => setDeliveryPaymentBank(event.target.value)}
+            >
+              {ETHIOPIAN_BANKS.map((bank) => (
+                <option key={bank} value={bank}>
+                  {bank}
+                </option>
+              ))}
+            </Select>
+          )}
+        </div>
+      </Modal>
 
       {/* Printable Receipt Modal (Portaled to document.body cleanly!) */}
       <Modal

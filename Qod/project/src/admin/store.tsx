@@ -222,7 +222,7 @@ interface StoreValue {
   requestShopRefill: (input: { productId: string; quantity: number; note?: string }) => SaleResult;
   dispatchShopHandover: (handoverId: string, bakeFresh?: boolean) => ActionResult;
   submitHandover: (input: { productId: string; producedQty: number; consumeRecipe: boolean; batchId?: string }) => SaleResult;
-  confirmShopReceipt: (id: string, confirmedQty?: number, note?: string) => void;
+  confirmShopReceipt: (id: string, confirmedQty?: number, note?: string) => ActionResult;
   createMaterialRequest: (lines: MaterialRequestLine[], reason?: string) => MaterialRequest;
   decideRequest: (id: string, decision: 'issued' | 'declined', note?: string) => ActionResult;
   adjustInventory: (id: string, location: InventoryLocation, delta: number, reason: string, reasonCode?: AdminMovementReason) => void;
@@ -317,49 +317,55 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
     [soundEnabled]
   );
 
-  const pushActivity = (
-    draft: BmsLedgerState,
-    action: string,
-    target: string,
-    actorName = actor
-  ): BmsLedgerState => ({
-    ...draft,
-    activities: [
-      {
-        id: `act-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-        actor: actorName,
-        action,
-        target,
-        createdAt: new Date().toISOString(),
-      },
-      ...draft.activities,
-    ].slice(0, 250),
-  });
+  const pushActivity = useCallback(
+    (
+      draft: BmsLedgerState,
+      action: string,
+      target: string,
+      actorName = actor
+    ): BmsLedgerState => ({
+      ...draft,
+      activities: [
+        {
+          id: `act-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          actor: actorName,
+          action,
+          target,
+          createdAt: new Date().toISOString(),
+        },
+        ...draft.activities,
+      ].slice(0, 250),
+    }),
+    [actor]
+  );
 
-  const pushNotif = (
-    draft: BmsLedgerState,
-    department: AdminRole,
-    title: string,
-    message: string,
-    targetRoute: string,
-    urgency: 'normal' | 'urgent' = 'normal'
-  ): BmsLedgerState => ({
-    ...draft,
-    notifications: [
-      {
-        id: `not-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-        department,
-        senderDepartment: senderRole,
-        title,
-        message,
-        targetRoute,
-        unread: true,
-        createdAt: new Date().toISOString(),
-        urgency,
-      },
-      ...draft.notifications,
-    ].slice(0, 80),
-  });
+  const pushNotif = useCallback(
+    (
+      draft: BmsLedgerState,
+      department: AdminRole,
+      title: string,
+      message: string,
+      targetRoute: string,
+      urgency: 'normal' | 'urgent' = 'normal'
+    ): BmsLedgerState => ({
+      ...draft,
+      notifications: [
+        {
+          id: `not-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          department,
+          senderDepartment: senderRole,
+          title,
+          message,
+          targetRoute,
+          unread: true,
+          createdAt: new Date().toISOString(),
+          urgency,
+        },
+        ...draft.notifications,
+      ].slice(0, 80),
+    }),
+    [senderRole]
+  );
 
   const availableProductStock = useCallback(
     (productId: string, location: InventoryLocation, branchId?: string) => {
@@ -377,67 +383,70 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
     [state.activeBranchId, state.branchStocks, state.inventory]
   );
 
-  const runCompleteBatch = (
-    draft: BmsLedgerState,
-    productId: string,
-    batchQty: number,
-    consumeRecipe: boolean
-  ): { ok: true; state: BmsLedgerState; product: Product; batch: ProductionBatch } | { ok: false; error: string } => {
-    const product = draft.products.find((p) => p.id === productId);
-    if (!product || batchQty <= 0) return { ok: false, error: 'Enter a valid batch quantity.' };
+  const runCompleteBatch = useCallback(
+    (
+      draft: BmsLedgerState,
+      productId: string,
+      batchQty: number,
+      consumeRecipe: boolean
+    ): { ok: true; state: BmsLedgerState; product: Product; batch: ProductionBatch } | { ok: false; error: string } => {
+      const product = draft.products.find((p) => p.id === productId);
+      if (!product || batchQty <= 0) return { ok: false, error: 'Enter a valid batch quantity.' };
 
-    let next = draft;
-    if (consumeRecipe) {
-      const recipe = next.recipes.find((r) => r.productId === productId);
-      if (recipe && recipe.yieldUnits > 0) {
-        const scale = batchQty / recipe.yieldUnits;
-        for (const line of recipe.lines) {
-          const item = next.inventory.find((i) => i.id === line.itemId);
-          if (!item || item.homeQty <= 0) continue;
-          const needed = Math.min(item.homeQty, Number((line.quantity * scale).toFixed(2)));
-          if (needed > 0) {
-            next = applyFifoConsumption(next, {
-              itemId: line.itemId,
-              location: 'home_bakery',
-              quantity: needed,
-              reason: 'production_consumption',
-              note: `Batch output for ${product.name}`,
-            }).state;
+      let next = draft;
+      if (consumeRecipe) {
+        const recipe = next.recipes.find((r) => r.productId === productId);
+        if (recipe && recipe.yieldUnits > 0) {
+          const scale = batchQty / recipe.yieldUnits;
+          for (const line of recipe.lines) {
+            const item = next.inventory.find((i) => i.id === line.itemId);
+            if (!item || item.homeQty <= 0) continue;
+            const needed = Math.min(item.homeQty, Number((line.quantity * scale).toFixed(2)));
+            if (needed > 0) {
+              next = applyFifoConsumption(next, {
+                itemId: line.itemId,
+                location: 'home_bakery',
+                quantity: needed,
+                reason: 'production_consumption',
+                note: `Batch output for ${product.name}`,
+              }).state;
+            }
           }
         }
       }
-    }
 
-    const ref = `PB-${210 + next.batches.length}`;
-    next = applyFifoAddition(next, {
-      itemId: `fin-${product.id}`,
-      location: 'home_bakery',
-      quantity: batchQty,
-      unitCostCents: product.costPerUnit * 100,
-      sourceRef: ref,
-      reason: 'production_output',
-      note: `${batchQty} × ${product.name} baked`,
-    });
+      const ref = `PB-${210 + next.batches.length}`;
+      next = applyFifoAddition(next, {
+        itemId: `fin-${product.id}`,
+        location: 'home_bakery',
+        quantity: batchQty,
+        unitCostCents: product.costPerUnit * 100,
+        sourceRef: ref,
+        reason: 'production_output',
+        note: `${batchQty} × ${product.name} baked`,
+      });
 
-    const newBatch: ProductionBatch = {
-      id: `pb-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-      reference: ref,
-      productId: product.id,
-      productName: product.name,
-      quantity: batchQty,
-      status: 'completed',
-      assignedStaff: actor,
-      targetLocation: 'home_bakery',
-      ingredientsConsumed: consumeRecipe,
-      finishedGoodsRecorded: true,
-      wastage: 0,
-      createdAt: new Date().toISOString().slice(0, 10),
-    };
+      const newBatch: ProductionBatch = {
+        id: `pb-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        reference: ref,
+        productId: product.id,
+        productName: product.name,
+        quantity: batchQty,
+        status: 'completed',
+        assignedStaff: actor,
+        targetLocation: 'home_bakery',
+        ingredientsConsumed: consumeRecipe,
+        finishedGoodsRecorded: true,
+        wastage: 0,
+        createdAt: new Date().toISOString().slice(0, 10),
+      };
 
-    next = { ...next, batches: [newBatch, ...next.batches] };
-    next = pushActivity(next, 'logged production batch', `${ref}: ${batchQty} × ${product.name}`);
-    return { ok: true, state: next, product, batch: newBatch };
-  };
+      next = { ...next, batches: [newBatch, ...next.batches] };
+      next = pushActivity(next, 'logged production batch', `${ref}: ${batchQty} × ${product.name}`);
+      return { ok: true, state: next, product, batch: newBatch };
+    },
+    [actor, pushActivity]
+  );
 
   const reconcileCompletedBatches = (
     draft: BmsLedgerState,
@@ -528,6 +537,27 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
 
       createSale: (input) => {
         if (!input.cart.length) return { ok: false, error: 'Cart is empty.' };
+        if (input.discountPercent !== undefined && !Number.isFinite(input.discountPercent)) {
+          return { ok: false, error: 'Discount must be a valid percentage.' };
+        }
+        if (
+          input.depositCents !== undefined &&
+          (!Number.isSafeInteger(input.depositCents) || input.depositCents <= 0)
+        ) {
+          return { ok: false, error: 'Deposit must be a positive whole number of cents.' };
+        }
+        const quantities = new Map<string, number>();
+        for (const entry of input.cart) {
+          if (!Number.isSafeInteger(entry.quantity) || entry.quantity <= 0) {
+            return { ok: false, error: 'Product quantities must be positive whole numbers.' };
+          }
+          const quantity = (quantities.get(entry.productId) ?? 0) + entry.quantity;
+          if (!Number.isSafeInteger(quantity)) {
+            return { ok: false, error: 'Product quantity is too large.' };
+          }
+          quantities.set(entry.productId, quantity);
+        }
+        const saleCart = [...quantities].map(([productId, quantity]) => ({ productId, quantity }));
         const rawDiscount = Math.max(0, Math.min(100, input.discountPercent ?? 0));
         const appliedDiscount = senderRole === 'owner' ? rawDiscount : Math.min(10, rawDiscount);
 
@@ -540,7 +570,7 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
               : prev.activeBranchId !== 'all' ? prev.activeBranchId : 'br-bole');
           const stockLocation: InventoryLocation = branchId === 'br-hq' ? 'home_bakery' : 'cafe';
           const lines: AdminOrderLine[] = [];
-          for (const entry of input.cart) {
+          for (const entry of saleCart) {
             const product = prev.products.find((p) => p.id === entry.productId);
             if (!product) continue;
             const finItem = prev.inventory.find((i) => i.id === `fin-${product.id}`);
@@ -588,6 +618,10 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
           const subtotalCents = lines.reduce((sum, l) => sum + l.quantity * l.unitPriceCents, 0);
           const discountCents = Math.round((subtotalCents * appliedDiscount) / 100);
           const totalCents = Math.max(0, subtotalCents - discountCents);
+          if (input.mode === 'kitchen' && input.depositCents !== undefined && input.depositCents > totalCents) {
+            result = { ok: false, error: 'Deposit cannot exceed the order total.' };
+            return prev;
+          }
           const prepMinutes =
             input.mode === 'shelf'
               ? 0
@@ -1427,14 +1461,29 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
 
       confirmShopReceipt: (id, confirmedQty, note) => {
         const now = new Date().toISOString();
+        let outcome: ActionResult = { ok: false, error: 'pos.receiptNotFound' };
+        if (
+          confirmedQty !== undefined &&
+          (!Number.isSafeInteger(confirmedQty) || confirmedQty < 0)
+        ) {
+          return { ok: false, error: 'pos.receiptQtyInvalid' };
+        }
         updateLedgerState((prev) => {
           const handover = prev.handovers.find((h) => h.id === id);
           if (handover) {
-            const safeQty = typeof confirmedQty === 'number' && !Number.isNaN(confirmedQty) ? Math.max(0, confirmedQty) : handover.producedQty;
+            if (handover.status !== 'ready_for_shop') {
+              outcome = { ok: false, error: 'pos.receiptHandoverNotReady' };
+              return prev;
+            }
+            const safeQty = confirmedQty ?? handover.producedQty;
             const variance = safeQty - handover.producedQty;
             const product = prev.products.find(
               (p) => p.id === handover.productId || p.name === handover.productName
             );
+            if (!product) {
+              outcome = { ok: false, error: 'pos.receiptProductNotFound' };
+              return prev;
+            }
             let next: BmsLedgerState = {
               ...prev,
               handovers: prev.handovers.map((h) =>
@@ -1479,6 +1528,7 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
               variance !== 0 ? 'urgent' : 'normal'
             );
             if (variance !== 0) maybeChime('urgent');
+            outcome = { ok: true };
             return pushActivity(
               next,
               'confirmed shop handover',
@@ -1488,6 +1538,10 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
 
           const order = prev.orders.find((o) => o.id === id);
           if (order) {
+            if (order.kitchenStatus !== 'dispatched_to_shop') {
+              outcome = { ok: false, error: 'pos.receiptOrderNotDispatched' };
+              return prev;
+            }
             let next: BmsLedgerState = {
               ...prev,
               orders: prev.orders.map((o) =>
@@ -1501,11 +1555,13 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
               `${order.reference} received at Café counter.`,
               '/bms/orders'
             );
+            outcome = { ok: true };
             return pushActivity(next, 'confirmed order dispatch at shop', order.reference);
           }
 
           return prev;
         });
+        return outcome;
       },
 
       createMaterialRequest: (lines, reason) => {
@@ -2452,7 +2508,19 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
         setState(fresh);
       },
     }),
-    [state, actor, senderRole, currentUser?.branchId, soundEnabled, setSoundEnabled, maybeChime, availableProductStock]
+    [
+      state,
+      actor,
+      senderRole,
+      currentUser?.branchId,
+      soundEnabled,
+      setSoundEnabled,
+      maybeChime,
+      availableProductStock,
+      pushActivity,
+      pushNotif,
+      runCompleteBatch,
+    ]
   );
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

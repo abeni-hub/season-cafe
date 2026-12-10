@@ -4,8 +4,6 @@ import {
   ResponsiveContainer,
   AreaChart,
   Area,
-  BarChart,
-  Bar,
   XAxis,
   YAxis,
   CartesianGrid,
@@ -18,6 +16,7 @@ import {
   BellRing,
   Boxes,
   Calendar,
+  CakeSlice,
   CheckCircle2,
   ChefHat,
   ClipboardList,
@@ -36,6 +35,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { PageHeader, StatCard, dateLabel, dateTimeLabel } from '@/components/bms/shared';
+import { ProductArt } from '@/components/shared/ProductArt';
 import { Badge, Button, Card, CardHeader, Input, Modal, Select, Tabs, useToast } from '@/components/ui';
 import { orderRemainingMinutes, orderUrgency, selectRoleSafeOrders, useAdminStore } from '@/admin/store';
 import { useAdminAuth } from '@/admin/auth';
@@ -44,6 +44,35 @@ import { computeReminderDue } from '@/utils/ethiopianCalendar';
 import { getOrderPaymentStatus, type AdminOrder, type WeekdayKey } from '@/types';
 
 type DashboardFocusRole = 'owner' | 'cafe' | 'kitchen' | 'inventory';
+
+const BUSINESS_TIME_ZONE = 'Africa/Addis_Ababa';
+const businessDateFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: BUSINESS_TIME_ZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+const businessHourFormatter = new Intl.DateTimeFormat('en-GB', {
+  timeZone: BUSINESS_TIME_ZONE,
+  hour: '2-digit',
+  hourCycle: 'h23',
+});
+
+const businessDateKey = (date: Date) => {
+  const parts = businessDateFormatter.formatToParts(date);
+  const part = (type: 'year' | 'month' | 'day') =>
+    parts.find((item) => item.type === type)?.value ?? '';
+  return `${part('year')}-${part('month')}-${part('day')}`;
+};
+
+const businessDayAtOffset = (date: Date, offset: number) => {
+  const [year, month, day] = businessDateKey(date).split('-').map(Number);
+  const adjustedDate = new Date(Date.UTC(year, month - 1, day + offset));
+  return new Date(`${businessDateKey(adjustedDate)}T00:00:00+03:00`);
+};
+
+const businessHour = (date: Date) =>
+  Number(businessHourFormatter.format(date));
 
 export function DashboardPage() {
   const {
@@ -58,6 +87,8 @@ export function DashboardPage() {
     activities,
     reportReminders,
     staffAttendance,
+    branches,
+    branchStocks,
     activeBranchId,
     dailyTargetEtb,
     setDailyTargetEtb,
@@ -69,6 +100,8 @@ export function DashboardPage() {
 
   const authRole = currentUser?.role ?? 'cafe';
   const isOwner = authRole === 'owner';
+  const scopedBranchId =
+    authRole === 'owner' ? activeBranchId : currentUser?.branchId ?? activeBranchId;
 
   const defaultFocus: DashboardFocusRole =
     authRole === 'kitchen'
@@ -81,6 +114,8 @@ export function DashboardPage() {
 
   const [roleView, setRoleView] = useState<DashboardFocusRole>(defaultFocus);
   const activeRole: DashboardFocusRole = isOwner ? roleView : defaultFocus;
+  const canViewFinancials =
+    hasPermission('finance.view') && (authRole !== 'owner' || activeRole === 'owner');
 
   const [tab, setTab] = useState('overview');
   const [trendMode, setTrendMode] = useState<'hour' | '7d' | '30d'>('hour');
@@ -125,30 +160,41 @@ export function DashboardPage() {
   const [targetInput, setTargetInput] = useState(String(dailyTargetEtb || 60000));
 
   const nowMs = Date.now();
-  const todayStr = new Date(nowMs).toISOString().slice(0, 10);
-  const yesterdayStr = new Date(nowMs - 86_400_000).toISOString().slice(0, 10);
-  const startOfTodayMs = new Date(`${todayStr}T00:00:00`).getTime();
-  const weekStartMs = startOfTodayMs - 6 * 86_400_000;
-  const monthStartMs = startOfTodayMs - 29 * 86_400_000;
+  const currentDate = new Date(nowMs);
+  const todayStr = businessDateKey(currentDate);
+  const yesterdayStr = businessDateKey(businessDayAtOffset(currentDate, -1));
+  const weekStartMs = businessDayAtOffset(currentDate, -6).getTime();
+  const monthStartMs = businessDayAtOffset(currentDate, -29).getTime();
+
+  const branchMatchedOrders = useMemo(
+    () => selectRoleSafeOrders(orders, authRole, currentUser?.branchId, activeBranchId),
+    [orders, authRole, currentUser?.branchId, activeBranchId]
+  );
+  const scopedPayments = useMemo(() => {
+    if (scopedBranchId === 'all') return payments;
+    const branchOrderReferences = new Set(branchMatchedOrders.map((order) => order.reference));
+    return payments.filter((payment) => branchOrderReferences.has(payment.reference));
+  }, [payments, branchMatchedOrders, scopedBranchId]);
 
   const metrics = useMemo(() => {
-    const branchMatchedOrders = selectRoleSafeOrders(
-      orders,
-      authRole,
-      currentUser?.branchId,
-      activeBranchId
-    );
     const activeOrders = branchMatchedOrders.filter((o) => o.status !== 'cancelled');
     const customerOrders = activeOrders.filter((o) => !o.reference.startsWith('POS-'));
     const parseTs = (iso: string) => new Date(iso).getTime();
+    const isToday = (iso: string) => businessDateKey(new Date(iso)) === todayStr;
+    const isSince = (iso: string, startMs: number) => {
+      const timestamp = parseTs(iso);
+      return timestamp >= startMs && timestamp <= nowMs;
+    };
 
-    const todayPayments = payments.filter((p) => p.createdAt.slice(0, 10) === todayStr);
-    const yesterdayPayments = payments.filter((p) => p.createdAt.slice(0, 10) === yesterdayStr);
-    const weekPayments = payments.filter((p) => parseTs(p.createdAt) >= weekStartMs);
-    const monthPayments = payments.filter((p) => parseTs(p.createdAt) >= monthStartMs);
+    const todayPayments = scopedPayments.filter((p) => isToday(p.createdAt));
+    const yesterdayPayments = scopedPayments.filter(
+      (p) => businessDateKey(new Date(p.createdAt)) === yesterdayStr
+    );
+    const weekPayments = scopedPayments.filter((p) => isSince(p.createdAt, weekStartMs));
+    const monthPayments = scopedPayments.filter((p) => isSince(p.createdAt, monthStartMs));
 
-    const sumPaymentsCents = (list: typeof payments) =>
-      Math.max(0, list.reduce((s, p) => s + p.amount, 0) * 100);
+    const sumPaymentsCents = (list: typeof scopedPayments) =>
+      Math.round(list.reduce((s, p) => s + p.amount, 0) * 100);
 
     const todayEarningsCents = sumPaymentsCents(todayPayments);
     const yesterdayEarningsCents = sumPaymentsCents(yesterdayPayments);
@@ -162,9 +208,11 @@ export function DashboardPage() {
           ? 100
           : 0;
 
-    const todaySalesOrders = activeOrders.filter((o) => o.createdAt.slice(0, 10) === todayStr);
-    const weekSalesOrders = activeOrders.filter((o) => parseTs(o.createdAt) >= weekStartMs);
-    const monthSalesOrders = activeOrders.filter((o) => parseTs(o.createdAt) >= monthStartMs);
+    const todayOrdersCount = activeOrders.filter((o) => isToday(o.createdAt)).length;
+    const completedOrders = activeOrders.filter((o) => o.status === 'fulfilled');
+    const todaySalesOrders = completedOrders.filter((o) => isToday(o.createdAt));
+    const weekSalesOrders = completedOrders.filter((o) => isSince(o.createdAt, weekStartMs));
+    const monthSalesOrders = completedOrders.filter((o) => isSince(o.createdAt, monthStartMs));
 
     const unpaidBalanceCents = customerOrders.reduce(
       (s, o) => s + Math.max(0, o.totalCents - o.paidCents),
@@ -175,15 +223,53 @@ export function DashboardPage() {
     ).length;
 
     const cakeItems = inventory.filter((i) => i.category === 'finished');
-    const totalCafeStock = cakeItems.reduce((s, i) => s + i.cafeQty, 0);
-    const totalHomeStock = cakeItems.reduce((s, i) => s + i.homeQty, 0);
-    const inStockCafeCount = cakeItems.filter((i) => i.cafeQty > 0).length;
+    const visibleStockBranches = branches.filter(
+      (branch) => branch.active && (scopedBranchId === 'all' || branch.id === scopedBranchId)
+    );
+    const finishedStockEntries = cakeItems.flatMap((item) =>
+      visibleStockBranches.map((branch) => {
+        const productId = item.id.replace(/^fin-/, '');
+        const branchStock = branchStocks[branch.id]?.[productId];
+        return {
+          item,
+          branchId: branch.id,
+          branchType: branch.type,
+          quantity:
+            typeof branchStock === 'number'
+              ? branchStock
+              : branch.type === 'kitchen_hub'
+                ? item.homeQty
+                : item.cafeQty,
+        };
+      })
+    );
+    const totalCafeStock = finishedStockEntries
+      .filter((entry) => entry.branchType === 'cafe_branch')
+      .reduce((sum, entry) => sum + entry.quantity, 0);
+    const totalHomeStock = finishedStockEntries
+      .filter((entry) => entry.branchType === 'kitchen_hub')
+      .reduce((sum, entry) => sum + entry.quantity, 0);
+    const totalVisibleFinishedStock = finishedStockEntries.reduce(
+      (sum, entry) => sum + entry.quantity,
+      0
+    );
+    const inStockProductCount = new Set(
+      finishedStockEntries.filter((entry) => entry.quantity > 0).map((entry) => entry.item.id)
+    ).size;
     const availabilityPct =
-      cakeItems.length > 0 ? Math.round((inStockCafeCount / cakeItems.length) * 100) : 0;
+      cakeItems.length > 0 ? Math.round((inStockProductCount / cakeItems.length) * 100) : 0;
 
-    const lowCafeCakes = cakeItems.filter((i) => i.cafeQty <= 3);
-    const lowRawItems = rawItems.filter((i) => i.homeQty <= i.reorderLevel);
-    const lowStockTotal = lowCafeCakes.length + lowRawItems.length;
+    const lowFinishedStock = finishedStockEntries.filter((entry) => entry.quantity <= 3);
+    const outOfStockFinished = lowFinishedStock.filter((entry) => entry.quantity <= 0);
+    const lowRawItems = rawItems.filter(
+      (i) => i.category === 'raw' && i.homeQty <= i.reorderLevel
+    );
+    const lowStockTotal =
+      new Set(lowFinishedStock.map((entry) => entry.item.id)).size + lowRawItems.length;
+    const outOfStockProductCount = new Set(
+      outOfStockFinished.map((entry) => entry.item.id)
+    ).size;
+    const restockingAlertCount = lowFinishedStock.length + lowRawItems.length;
 
     const queueOrders = activeOrders.filter(
       (o) =>
@@ -207,7 +293,7 @@ export function DashboardPage() {
     const pendingConfirmCount = readyHandovers.length + arrivingDispatches.length;
 
     const todayWeekdayKeys: WeekdayKey[] = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
-    const todayKey = todayWeekdayKeys[new Date(nowMs).getDay()];
+    const todayKey = todayWeekdayKeys[new Date(`${todayStr}T12:00:00+03:00`).getDay()];
     const dayOffTodayStaff = staffAttendance.filter(
       (m) => m.active && (m.restDay === todayKey || m.todayStatus === 'rest_day')
     );
@@ -230,22 +316,29 @@ export function DashboardPage() {
 
     return {
       customerOrders,
+      totalOrders: activeOrders.length,
+      pendingOrdersCount: activeOrders.filter((o) => o.status !== 'fulfilled').length,
+      completedOrdersCount: completedOrders.length,
+      todayOrdersCount,
       todayEarningsCents,
       yesterdayEarningsCents,
       vsYesterdayPct,
       weeklyEarningsCents,
       monthlyEarningsCents,
-      todaySalesCount: todaySalesOrders.length,
       unpaidBalanceCents,
       balanceDueOrdersCount,
       cakeItems,
       totalCafeStock,
       totalHomeStock,
-      inStockCafeCount,
+      totalVisibleFinishedStock,
+      inStockProductCount,
       availabilityPct,
-      lowCafeCakes,
+      lowFinishedStock,
+      outOfStockFinished,
+      outOfStockProductCount,
       lowRawItems,
       lowStockTotal,
+      restockingAlertCount,
       queueOrders,
       newKitchenOrders,
       delayedOrders,
@@ -259,33 +352,49 @@ export function DashboardPage() {
       weekSalesOrders,
       monthSalesOrders,
     };
-  }, [orders, activeBranchId, payments, inventory, rawItems, handovers, staffAttendance, reportReminders, todayStr, yesterdayStr, weekStartMs, monthStartMs, nowMs, authRole, currentUser?.branchId]);
+  }, [
+    branchMatchedOrders,
+    scopedPayments,
+    inventory,
+    rawItems,
+    handovers,
+    staffAttendance,
+    reportReminders,
+    branches,
+    branchStocks,
+    scopedBranchId,
+    todayStr,
+    yesterdayStr,
+    weekStartMs,
+    monthStartMs,
+    nowMs,
+  ]);
 
   // 7-day sparkline series inside Today's Earnings card
   const earningsSparkline = useMemo(() => {
     const pts: { day: string; amount: number }[] = [];
     for (let offset = 6; offset >= 0; offset -= 1) {
-      const iso = new Date(nowMs - offset * 86_400_000).toISOString().slice(0, 10);
-      const rev = Math.max(
-        0,
-        payments.filter((p) => p.createdAt.slice(0, 10) === iso).reduce((s, p) => s + p.amount, 0)
-      );
+      const iso = businessDateKey(businessDayAtOffset(new Date(nowMs), -offset));
+      const rev = scopedPayments
+        .filter((p) => businessDateKey(new Date(p.createdAt)) === iso)
+        .reduce((s, p) => s + p.amount, 0);
       pts.push({ day: iso.slice(5), amount: Math.round(rev) });
     }
     return pts;
-  }, [payments, nowMs]);
+  }, [scopedPayments, nowMs]);
 
   // Sales Trend Chart Data: Today by hour / 7 days / 30 days
   const salesTrendSeries = useMemo(() => {
     if (trendMode === 'hour') {
       const buckets: { label: string; revenue: number }[] = [];
-      for (let hr = 7; hr <= 21; hr += 1) {
-        const rev = Math.max(
-          0,
-          payments
-            .filter((p) => p.createdAt.slice(0, 10) === todayStr && new Date(p.createdAt).getHours() === hr)
-            .reduce((s, p) => s + p.amount, 0)
-        );
+      for (let hr = 0; hr < 24; hr += 1) {
+        const rev = scopedPayments
+          .filter(
+            (p) =>
+              businessDateKey(new Date(p.createdAt)) === todayStr &&
+              businessHour(new Date(p.createdAt)) === hr
+          )
+          .reduce((s, p) => s + p.amount, 0);
         buckets.push({ label: `${String(hr).padStart(2, '0')}:00`, revenue: Math.round(rev) });
       }
       return buckets;
@@ -294,37 +403,64 @@ export function DashboardPage() {
     const numDays = trendMode === '7d' ? 7 : 30;
     const days: { label: string; revenue: number }[] = [];
     for (let offset = numDays - 1; offset >= 0; offset -= 1) {
-      const d = new Date(nowMs - offset * 86_400_000);
-      const iso = d.toISOString().slice(0, 10);
+      const d = businessDayAtOffset(new Date(nowMs), -offset);
+      const iso = businessDateKey(d);
       const label =
         trendMode === '7d'
           ? offset === 0
             ? t('dashboard.period.today')
-            : d.toLocaleDateString(language === 'am' ? 'am-ET' : 'en-GB', { weekday: 'short' })
-          : `${d.getMonth() + 1}/${d.getDate()}`;
-      const rev = Math.max(
-        0,
-        payments.filter((p) => p.createdAt.slice(0, 10) === iso).reduce((s, p) => s + p.amount, 0)
-      );
+            : d.toLocaleDateString(language === 'am' ? 'am-ET' : 'en-GB', {
+                weekday: 'short',
+                timeZone: BUSINESS_TIME_ZONE,
+              })
+          : `${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))}`;
+      const rev = scopedPayments
+        .filter((p) => businessDateKey(new Date(p.createdAt)) === iso)
+        .reduce((s, p) => s + p.amount, 0);
       days.push({ label, revenue: Math.round(rev) });
     }
     return days;
-  }, [trendMode, payments, todayStr, nowMs, t, language]);
+  }, [trendMode, scopedPayments, todayStr, nowMs, t, language]);
 
   const topRankingFor = useCallback(
     (list: AdminOrder[]) => {
-      const counts = new Map<string, { name: string; units: number; revenueCents: number }>();
+      const counts = new Map<
+        string,
+        { productId?: string; name: string; units: number; revenueCents: number }
+      >();
       for (const ord of list) {
+        const itemsTotalCents = ord.lines.reduce(
+          (sum, line) => sum + line.quantity * line.unitPriceCents,
+          0
+        );
+        const discountCents = Math.min(
+          itemsTotalCents,
+          Math.max(
+            0,
+            ord.discountCents ??
+              Math.round(itemsTotalCents * ((ord.discountPercent ?? 0) / 100))
+          )
+        );
+        const netRevenueRatio =
+          itemsTotalCents > 0 ? (itemsTotalCents - discountCents) / itemsTotalCents : 0;
         for (const line of ord.lines) {
           if (line.productId === 'custom-spec' || line.productId === 'custom-inquiry') continue;
           const p = products.find((item) => item.id === line.productId);
           const label = p ? productName(p) : line.productName;
-          const key = p?.id ?? line.productName;
-          const prev = counts.get(key) ?? { name: label, units: 0, revenueCents: 0 };
+          const key = line.productId || line.productName;
+          const prev = counts.get(key) ?? {
+            productId: p?.id,
+            name: label,
+            units: 0,
+            revenueCents: 0,
+          };
           counts.set(key, {
+            productId: prev.productId,
             name: label,
             units: prev.units + line.quantity,
-            revenueCents: prev.revenueCents + line.quantity * line.unitPriceCents,
+            revenueCents:
+              prev.revenueCents +
+              Math.round(line.quantity * line.unitPriceCents * netRevenueRatio),
           });
         }
       }
@@ -338,16 +474,39 @@ export function DashboardPage() {
   const topMonth = useMemo(() => topRankingFor(metrics.monthSalesOrders), [topRankingFor, metrics.monthSalesOrders]);
 
   const activeTopList = (topPeriod === 'today' ? topToday : topPeriod === 'week' ? topWeek : topMonth).slice(0, 5);
-  const maxTopUnits = activeTopList[0]?.units || 1;
+  const maxTopUnits = Math.max(1, ...activeTopList.map((item) => item.units));
 
   const uniqueActors = useMemo(
     () => Array.from(new Set(activities.map((a) => a.actor))),
     [activities]
   );
 
+  const visibleActivities = useMemo(() => {
+    if (canViewFinancials) return activities;
+    const currencyLabels = [...new Set([t('currency.code'), 'ETB', 'ብር'])]
+      .map((label) => label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      .join('|');
+    const moneyPattern = new RegExp(
+      `(?:(?:${currencyLabels})\\s*|[$€£]\\s*)-?\\d[\\d,]*(?:\\.\\d+)?|-?\\d[\\d,]*(?:\\.\\d+)?\\s*(?:${currencyLabels})`,
+      'gi'
+    );
+    const redact = (value: string) =>
+      value
+        .replace(moneyPattern, '')
+        .replace(/\(\s*\)/g, '')
+        .replace(/\s+\)/g, ')')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+    return activities.map((activity) => ({
+      ...activity,
+      action: redact(activity.action),
+      target: redact(activity.target),
+    }));
+  }, [activities, canViewFinancials, t]);
+
   const filteredActivities = useMemo(() => {
     const q = actQuery.trim().toLowerCase();
-    return activities.filter((a) => {
+    return visibleActivities.filter((a) => {
       if (actActor !== 'all' && a.actor !== actActor) return false;
       if (!q) return true;
       return (
@@ -356,7 +515,7 @@ export function DashboardPage() {
         a.target.toLowerCase().includes(q)
       );
     });
-  }, [activities, actQuery, actActor]);
+  }, [visibleActivities, actQuery, actActor]);
 
   const handleWithdrawSubmit = () => {
     const qty = Number(wdQty);
@@ -382,8 +541,19 @@ export function DashboardPage() {
   };
 
   const todayEarningsEtb = Math.round(metrics.todayEarningsCents / 100);
+  const activeStockBranch = branches.find((branch) => branch.id === scopedBranchId);
+  const activeStockBranchLabel =
+    language === 'am' && activeStockBranch?.nameAm
+      ? activeStockBranch.nameAm
+      : activeStockBranch?.name;
+  const stockSummary =
+    scopedBranchId === 'all'
+      ? `${metrics.totalCafeStock} ${t('location.cafe')} · ${metrics.totalHomeStock} ${t('dashboard.kpi.inHome')}`
+      : activeStockBranchLabel ?? t('dashboard.kpi.productsAvailable');
   const targetPct =
-    dailyTargetEtb > 0 ? Math.min(100, Math.round((todayEarningsEtb / dailyTargetEtb) * 100)) : 0;
+    dailyTargetEtb > 0
+      ? Math.max(0, Math.min(100, Math.round((todayEarningsEtb / dailyTargetEtb) * 100)))
+      : 0;
 
   type AttentionSeverity = 'critical' | 'warning' | 'info';
   interface AttentionItem {
@@ -437,27 +607,38 @@ export function DashboardPage() {
       return matched ? productName(matched) : fallbackName;
     };
 
-    const outOfCafe = metrics.lowCafeCakes.filter((i) => i.cafeQty <= 0);
-    const lowRemainingCafe = metrics.lowCafeCakes.filter((i) => i.cafeQty > 0);
-    if (outOfCafe.length > 0) {
+    const outOfStockProductCount = new Set(
+      metrics.outOfStockFinished.map((entry) => entry.item.id)
+    ).size;
+    if (outOfStockProductCount > 0) {
       list.push({
-        id: 'out-of-stock-cafe',
+        id: 'out-of-stock-products',
         severity: 'critical',
-        title: `${t('dashboard.alerts.outOfStockCafe')} (${outOfCafe.length})`,
-        detail: outOfCafe.map((i) => resolveDisplayName(undefined, i.name)).slice(0, 4).join(', '),
+        title: `${t('dashboard.alerts.outOfStockProducts')} (${outOfStockProductCount})`,
+        detail: metrics.outOfStockFinished
+          .map((entry) => {
+            const branch = branches.find((item) => item.id === entry.branchId);
+            const branchName =
+              language === 'am' && branch?.nameAm ? branch.nameAm : branch?.name;
+            const name = resolveDisplayName(entry.item.id.replace(/^fin-/, ''), entry.item.name);
+            return branchName ? `${name} (${branchName})` : name;
+          })
+          .slice(0, 4)
+          .join(', '),
         route: '/bms/inventory',
         actionLabel: t('dashboard.restock'),
       });
     }
 
-    const remainingLowCount = lowRemainingCafe.length + metrics.lowRawItems.length;
+    const lowRemainingFinished = metrics.lowFinishedStock.filter((entry) => entry.quantity > 0);
+    const remainingLowCount = lowRemainingFinished.length + metrics.lowRawItems.length;
     if (remainingLowCount > 0) {
       list.push({
         id: 'low-stock-items',
         severity: 'warning',
         title: `${t('dashboard.alerts.lowStock')} (${remainingLowCount})`,
-        detail: `${lowRemainingCafe.length} ${t('location.cafe')} · ${metrics.lowRawItems.length} ${t('cat.raw')}`,
-        route: lowRemainingCafe.length > 0 ? '/bms/inventory' : '/bms/recipes',
+        detail: `${lowRemainingFinished.length} ${t('dashboard.kpi.finishedGoods')} · ${metrics.lowRawItems.length} ${t('dashboard.kpi.criticalIngredients')}`,
+        route: '/bms/inventory',
         actionLabel: t('dashboard.restock'),
       });
     }
@@ -512,7 +693,8 @@ export function DashboardPage() {
     activeRole,
     metrics.dueComplianceReminders,
     metrics.delayedOrders,
-    metrics.lowCafeCakes,
+    metrics.lowFinishedStock,
+    metrics.outOfStockFinished,
     metrics.lowRawItems,
     metrics.newKitchenOrders,
     metrics.requestedHandovers,
@@ -522,6 +704,7 @@ export function DashboardPage() {
     language,
     productName,
     products,
+    branches,
     t,
   ]);
 
@@ -543,6 +726,7 @@ export function DashboardPage() {
                   key={rv}
                   type="button"
                   onClick={() => setRoleView(rv)}
+                  aria-pressed={activeRole === rv}
                   className={`px-3 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-green-700 ${
                     activeRole === rv
                       ? 'bg-green-900 text-cream-100'
@@ -573,10 +757,10 @@ export function DashboardPage() {
       {tab === 'overview' ? (
         <div className="space-y-6">
           {/* a) Hero Row: 3 Large Cards */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-12 gap-4 items-stretch">
             {/* Hero 1 (largest): Today's Earnings (ETB) with vs yesterday %, sparkline, & optional daily target bar */}
-            {hasPermission('finance.view') && (
-            <Card className="lg:col-span-6 p-5 flex flex-col justify-between gap-3">
+            {canViewFinancials && (
+            <Card className="md:col-span-2 xl:col-span-6 p-5 flex flex-col justify-between gap-3">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
                   <p className="text-xs font-semibold uppercase tracking-wider text-charcoal-muted flex items-center gap-1.5">
@@ -603,11 +787,32 @@ export function DashboardPage() {
                       {t('dashboard.kpi.vsYesterday')}
                     </span>
                   </div>
-                  <p className="mt-1 text-xs text-charcoal-muted">
-                    {metrics.todaySalesCount} {t('dashboard.kpi.todayTx')} ·{' '}
-                    {t('dashboard.fin.weeklySales')}: <strong>{formatMoney(metrics.weeklyEarningsCents)}</strong> ·{' '}
-                    {t('dashboard.fin.monthlySales')}: <strong>{formatMoney(metrics.monthlyEarningsCents)}</strong>
-                  </p>
+                  <div className="mt-3 grid grid-cols-3 gap-2 border-t border-beige-100 pt-2">
+                    <div className="min-w-0">
+                      <p className="text-[11px] leading-snug text-charcoal-muted">
+                        {t('dashboard.kpi.ordersToday')}
+                      </p>
+                      <p className="mt-1 text-xs font-semibold tabular-nums text-charcoal">
+                        {metrics.todayOrdersCount}
+                      </p>
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[11px] leading-snug text-charcoal-muted">
+                        {t('dashboard.fin.weeklySales')}
+                      </p>
+                      <p className="mt-1 whitespace-nowrap text-xs font-semibold tabular-nums text-charcoal">
+                        {formatMoney(metrics.weeklyEarningsCents)}
+                      </p>
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[11px] leading-snug text-charcoal-muted">
+                        {t('dashboard.fin.monthlySales')}
+                      </p>
+                      <p className="mt-1 whitespace-nowrap text-xs font-semibold tabular-nums text-charcoal">
+                        {formatMoney(metrics.monthlyEarningsCents)}
+                      </p>
+                    </div>
+                  </div>
                 </div>
 
                 {/* Compact 7d Sparkline */}
@@ -667,7 +872,7 @@ export function DashboardPage() {
             )}
 
             {/* Hero 2: Orders + Unpaid Balance Due */}
-            <Card className="lg:col-span-3 p-5 flex flex-col justify-between">
+            <Card className={`${canViewFinancials ? 'xl:col-span-3' : 'md:col-span-1 xl:col-span-6'} p-5 flex flex-col justify-between`}>
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-xs font-semibold uppercase tracking-wider text-charcoal-muted">
@@ -676,19 +881,20 @@ export function DashboardPage() {
                   <ClipboardList className="w-4 h-4 text-charcoal-muted" />
                 </div>
                 <p className="mt-2 font-display text-3xl font-bold text-charcoal">
-                  {metrics.customerOrders.length}
+                  {metrics.totalOrders}
                 </p>
-                <p className="mt-1.5 text-sm font-medium text-charcoal-soft">
-                  {metrics.customerOrders.length} {t('dashboard.kpi.orders').toLowerCase()}
-                  {hasPermission('finance.view') && (
-                    <>
-                      {' '}·{' '}
-                      <span className={metrics.unpaidBalanceCents > 0 ? 'text-terra-600 font-semibold' : 'text-green-800'}>
-                        {formatMoney(metrics.unpaidBalanceCents)} {t('dashboard.kpi.balanceDueSuffix')}
-                      </span>
-                    </>
-                  )}
+                <p className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-xs font-medium text-charcoal-soft">
+                  <span>{metrics.pendingOrdersCount} {t('dashboard.kpi.pendingOrders')}</span>
+                  <span>{metrics.completedOrdersCount} {t('dashboard.kpi.completedOrders')}</span>
                 </p>
+                {canViewFinancials && (
+                  <div className={`mt-1 space-y-0.5 text-xs font-medium ${metrics.unpaidBalanceCents > 0 ? 'text-terra-600' : 'text-green-800'}`}>
+                    <p>{metrics.balanceDueOrdersCount} {t('dashboard.kpi.ordersOwing')}</p>
+                    <p className="tabular-nums">
+                      {formatMoney(metrics.unpaidBalanceCents)} {t('dashboard.kpi.balanceDueSuffix')}
+                    </p>
+                  </div>
+                )}
               </div>
               <Link
                 to="/bms/orders"
@@ -699,7 +905,7 @@ export function DashboardPage() {
             </Card>
 
             {/* Hero 3: Low Stock + "View items" link (single authoritative KPI location) */}
-            <Card className="lg:col-span-3 p-5 flex flex-col justify-between">
+            <Card className={`${canViewFinancials ? 'xl:col-span-3' : 'md:col-span-1 xl:col-span-6'} p-5 flex flex-col justify-between`}>
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-xs font-semibold uppercase tracking-wider text-charcoal-muted">
@@ -717,14 +923,15 @@ export function DashboardPage() {
                   {metrics.lowStockTotal}
                 </p>
                 <p className="mt-1.5 text-xs text-charcoal-muted">
-                  {metrics.lowCafeCakes.length} {t('location.cafe')} · {metrics.lowRawItems.length} {t('cat.raw')}
+                  {metrics.outOfStockProductCount} {t('dashboard.kpi.outOfStockProducts')} ·{' '}
+                  {metrics.lowRawItems.length} {t('dashboard.kpi.criticalIngredients')}
                 </p>
               </div>
               <Link
-                to={metrics.lowCafeCakes.length > 0 ? '/bms/inventory' : '/bms/recipes'}
+                to="/bms/inventory"
                 className="mt-4 pt-3 border-t border-beige-100 text-xs font-semibold text-green-800 hover:underline inline-flex items-center gap-1"
               >
-                {t('dashboard.kpi.viewItems')} <ArrowRight className="w-3.5 h-3.5" />
+                {t('dashboard.kpi.restockingAlerts')} ({metrics.restockingAlertCount}) <ArrowRight className="w-3.5 h-3.5" />
               </Link>
             </Card>
           </div>
@@ -782,13 +989,17 @@ export function DashboardPage() {
           </Card>
 
           {/* c) Two Columns: Left = Sales Trend (Today by hour / 7d / 30d), Right = Top 5 Selling Products Today */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <Card className="lg:col-span-7 p-5 min-w-0">
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+            {canViewFinancials && <Card className="xl:col-span-7 p-5 min-w-0">
               <CardHeader
                 title={t('dashboard.fin.incomeVsExp')}
                 subtitle={t('dashboard.fin.chartSubtitle')}
                 action={
-                  <div className="inline-flex rounded-full border border-beige-300 bg-cream-50 p-0.5 text-[11px]">
+                  <div
+                    role="group"
+                    aria-label={t('dashboard.fin.chartPeriod')}
+                    className="inline-flex rounded-full border border-beige-300 bg-cream-50 p-0.5 text-[11px]"
+                  >
                     {(
                       [
                         { id: 'hour', label: t('dashboard.fin.byHour') },
@@ -800,6 +1011,7 @@ export function DashboardPage() {
                         key={opt.id}
                         type="button"
                         onClick={() => setTrendMode(opt.id)}
+                        aria-pressed={trendMode === opt.id}
                         className={`px-2.5 py-0.5 rounded-full font-semibold whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-green-700 ${
                           trendMode === opt.id ? 'bg-green-900 text-cream-100' : 'text-charcoal-soft'
                         }`}
@@ -810,38 +1022,66 @@ export function DashboardPage() {
                   </div>
                 }
               />
-              <div className="h-64 mt-2">
+              <div className="h-56 sm:h-64 mt-2 min-w-0">
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={salesTrendSeries} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
+                  <AreaChart data={salesTrendSeries} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#EDE7DA" vertical={false} />
                     <XAxis
                       dataKey="label"
                       tick={{ fontSize: 10, fill: '#6B6F67' }}
-                      interval={trendMode === 'hour' ? 1 : trendMode === '30d' ? 4 : 0}
+                      interval={trendMode === 'hour' ? 3 : trendMode === '30d' ? 4 : 0}
                     />
-                    <YAxis tick={{ fontSize: 11, fill: '#6B6F67' }} />
+                    <YAxis
+                      width={82}
+                      tick={{ fontSize: 10, fill: '#6B6F67' }}
+                      tickFormatter={(value: number) =>
+                        `${t('currency.code')} ${new Intl.NumberFormat(language === 'am' ? 'am-ET' : 'en-ET', {
+                          notation: 'compact',
+                          maximumFractionDigits: 1,
+                        }).format(value)}`
+                      }
+                    />
                     <Tooltip
                       contentStyle={{ borderRadius: 12, border: '1px solid #DED5C6', fontSize: 12 }}
                       formatter={(value) => [formatEtb(Number(value)), t('dashboard.fin.revenue')]}
                     />
-                    <Bar dataKey="revenue" fill="#274233" radius={[5, 5, 0, 0]} />
-                  </BarChart>
+                    <defs>
+                      <linearGradient id="salesTrendFill" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#42634D" stopOpacity={0.24} />
+                        <stop offset="100%" stopColor="#42634D" stopOpacity={0.02} />
+                      </linearGradient>
+                    </defs>
+                    <Area
+                      type="monotone"
+                      dataKey="revenue"
+                      stroke="#2C4434"
+                      strokeWidth={2.5}
+                      fill="url(#salesTrendFill)"
+                      activeDot={{ r: 4, strokeWidth: 0 }}
+                      isAnimationActive={false}
+                    />
+                  </AreaChart>
                 </ResponsiveContainer>
               </div>
-            </Card>
+            </Card>}
 
-            <Card className="lg:col-span-5 p-5 min-w-0 flex flex-col justify-between">
+            <Card className={`${canViewFinancials ? 'xl:col-span-5' : 'xl:col-span-12'} p-5 min-w-0 flex flex-col justify-between`}>
               <div>
                 <CardHeader
                   title={topPeriod === 'today' ? t('dashboard.topFiveToday') : t('dashboard.topSold')}
-                  subtitle={t('dashboard.topSoldSub')}
+                  subtitle={t(canViewFinancials ? 'dashboard.topSoldSub' : 'dashboard.topSoldSubUnits')}
                   action={
-                    <div className="inline-flex rounded-full border border-beige-300 bg-cream-50 p-0.5 text-[11px]">
+                    <div
+                      role="group"
+                      aria-label={t('dashboard.topSoldPeriod')}
+                      className="inline-flex rounded-full border border-beige-300 bg-cream-50 p-0.5 text-[11px]"
+                    >
                       {(['today', 'week', 'month'] as const).map((p) => (
                         <button
                           key={p}
                           type="button"
                           onClick={() => setTopPeriod(p)}
+                          aria-pressed={topPeriod === p}
                           className={`px-2 py-0.5 rounded-full font-semibold whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-green-700 ${
                             topPeriod === p ? 'bg-green-900 text-cream-100' : 'text-charcoal-soft'
                           }`}
@@ -861,22 +1101,41 @@ export function DashboardPage() {
                   <div className="mt-3 space-y-3">
                     {activeTopList.map((item, idx) => {
                       const pct = Math.max(8, Math.round((item.units / maxTopUnits) * 100));
+                      const product = products.find((candidate) => candidate.id === item.productId);
                       return (
-                        <div key={item.name} className="space-y-1">
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="font-semibold text-charcoal truncate min-w-0">
-                              #{idx + 1} {item.name}
-                            </span>
-                            <span className="text-green-800 font-semibold whitespace-nowrap shrink-0">
-                              {item.units} ×
-                              {hasPermission('finance.view') && ` · ${formatMoney(item.revenueCents)}`}
-                            </span>
+                        <div key={item.productId ?? item.name} className="grid grid-cols-[1.75rem_2.75rem_minmax(0,1fr)_auto] items-center gap-2.5">
+                          <span className="font-display text-sm text-charcoal-muted text-center">
+                            {String(idx + 1).padStart(2, '0')}
+                          </span>
+                          <div className="h-11 w-11 overflow-hidden rounded-lg bg-cream-100">
+                            {product ? (
+                              <ProductArt product={product} className="h-full w-full" />
+                            ) : (
+                              <div className="flex h-full w-full items-center justify-center text-green-800">
+                                <CakeSlice className="h-5 w-5" aria-hidden="true" />
+                              </div>
+                            )}
                           </div>
-                          <div className="h-2 w-full rounded-full bg-beige-100 overflow-hidden">
-                            <div
-                              className={`h-full rounded-full ${idx === 0 ? 'bg-green-900' : 'bg-terra-500'}`}
-                              style={{ width: `${pct}%` }}
-                            />
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-semibold text-charcoal" title={item.name}>
+                              {item.name}
+                            </p>
+                            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-beige-100">
+                              <div
+                                className={`h-full rounded-full ${idx === 0 ? 'bg-green-900' : 'bg-green-500'}`}
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <p className="whitespace-nowrap text-xs font-semibold tabular-nums text-charcoal">
+                              {item.units} {t('dashboard.kpi.units')}
+                            </p>
+                            {canViewFinancials && (
+                              <p className="mt-1 whitespace-nowrap text-[11px] tabular-nums text-charcoal-muted">
+                                {formatMoney(item.revenueCents)}
+                              </p>
+                            )}
                           </div>
                         </div>
                       );
@@ -885,11 +1144,13 @@ export function DashboardPage() {
                 )}
               </div>
 
-              <div className="pt-3 mt-4 border-t border-beige-100 flex justify-end">
-                <Link to="/bms/reports" className="text-xs font-medium text-green-800 hover:underline inline-flex items-center gap-1">
-                  {t('nav.reports')} <ArrowRight className="w-3.5 h-3.5" />
-                </Link>
-              </div>
+              {hasPermission('reports.view') && (authRole !== 'owner' || activeRole === 'owner') && (
+                <div className="pt-3 mt-4 border-t border-beige-100 flex justify-end">
+                  <Link to="/bms/reports" className="text-xs font-medium text-green-800 hover:underline inline-flex items-center gap-1">
+                    {t('nav.reports')} <ArrowRight className="w-3.5 h-3.5" />
+                  </Link>
+                </div>
+              )}
             </Card>
           </div>
 
@@ -1008,9 +1269,9 @@ export function DashboardPage() {
           {/* e) Secondary Smaller KPI Row: Total Shop Stock, Orders in Kitchen, Stock Availability */}
           <div className="grid sm:grid-cols-3 gap-4">
             <StatCard
-              label={t('dashboard.kpi.shopStock')}
-              value={`${metrics.totalCafeStock} ${t('dashboard.kpi.itemsUnit')}`}
-              sub={`${t('dashboard.kpi.shopStockExplain')} · ${metrics.totalHomeStock} ${t('dashboard.kpi.inHome')}`}
+              label={t('dashboard.kpi.finishedStock')}
+              value={`${metrics.totalVisibleFinishedStock} ${t('dashboard.kpi.itemsUnit')}`}
+              sub={stockSummary}
               icon={<Store className="w-4 h-4" />}
             />
 
@@ -1049,9 +1310,9 @@ export function DashboardPage() {
                   metrics.availabilityPct >= 75 ? 'text-green-700' : 'text-gold-500'
                 }`}
               >
-                {metrics.inStockCafeCount}/{metrics.cakeItems.length} ({metrics.availabilityPct}%)
+                {metrics.inStockProductCount}/{metrics.cakeItems.length} ({metrics.availabilityPct}%)
               </p>
-              <p className="mt-1 text-xs text-charcoal-muted">{t('dashboard.kpi.cakesAtCafe')}</p>
+              <p className="mt-1 text-xs text-charcoal-muted">{t('dashboard.kpi.productsAvailable')}</p>
               {availTipOpen && (
                 <div
                   id="stock-availability-tooltip"
@@ -1089,7 +1350,7 @@ export function DashboardPage() {
                         </p>
                         <p className="text-xs text-charcoal-muted">{o.deliveryDate ?? o.createdAt.slice(0, 10)}</p>
                       </div>
-                      {hasPermission('finance.view') && <Badge
+                      {canViewFinancials && <Badge
                         tone={
                           getOrderPaymentStatus(o) === 'paid'
                             ? 'success'
@@ -1104,7 +1365,7 @@ export function DashboardPage() {
                   ))}
                 </div>
               </Card>
-              {hasPermission('finance.view') && (
+              {canViewFinancials && (
               <Card className="p-5">
                 <CardHeader
                   title={t('finance.tab.sales')}
@@ -1306,7 +1567,7 @@ export function DashboardPage() {
                           </p>
                         </div>
                       </div>
-                      {hasPermission('finance.view') && (
+                      {canViewFinancials && (
                         <div className="text-right shrink-0">
                           <p className="text-sm font-semibold text-charcoal">{formatMoney(o.totalCents)}</p>
                           <Badge tone={getOrderPaymentStatus(o) === 'paid' ? 'success' : getOrderPaymentStatus(o) === 'partial' ? 'warning' : 'danger'}>

@@ -139,8 +139,9 @@ export function BmsOrderDetailPage() {
                 variant="secondary"
                 icon={<Truck className="w-4 h-4" />}
                 onClick={() => {
-                  confirmShopReceipt(order.id);
-                  toast.push(t('pos.confirmReceipt'), 'success');
+                  const result = confirmShopReceipt(order.id);
+                  if (!result.ok) toast.push(t(result.error), 'error');
+                  else toast.push(t('pos.confirmReceipt'), 'success');
                 }}
               >
                 {t('orders.receiveDispatch')}
