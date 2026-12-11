@@ -366,6 +366,8 @@ export interface AdminOrder {
   kitchenStatus?: KitchenOrderStatus;
   fulfillmentChannel?: 'via_shop' | 'direct_kitchen';
   branchId?: string;
+  productionBranchId?: string;
+  assignedStaffName?: string;
   customerName: string;
   customerId?: string;
   lines: AdminOrderLine[];

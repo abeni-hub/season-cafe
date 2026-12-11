@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowDown, ArrowUp, ClipboardList, Layers, MoreHorizontal, Plus, Printer, Receipt, Search, Trash2, X } from 'lucide-react';
-import { PageHeader, DemoBanner, dateLabel, dateTimeLabel } from '@/components/bms/shared';
+import { PageHeader, dateLabel, dateTimeLabel } from '@/components/bms/shared';
 import { Badge, Button, Card, DataTable, EmptyState, Input, Modal, Select, Tabs, Textarea, useToast } from '@/components/ui';
 import { paymentMethods, selectRoleSafeOrders, useAdminStore } from '@/admin/store';
 import { useAdminAuth } from '@/admin/auth';
@@ -142,7 +142,7 @@ function DateRangeFilter({
 }
 
 export function OrdersPage() {
-  const { orders, products, activeBranchId, createCustomOrder, advanceOrder, advanceKitchen, recordOrderPayment, cancelOrder, minimumDepositPercent } =
+  const { orders, customers, products, activeBranchId, createBackendOrder, transitionBackendOrder, progressBackendKitchen, payBackendOrder, cancelBackendOrder, ordersLoading, ordersError, reloadOrders, minimumDepositPercent } =
     useAdminStore();
   const { currentUser, hasPermission } = useAdminAuth();
   const { t, formatMoney, productName, language } = useI18n();
@@ -211,6 +211,8 @@ export function OrdersPage() {
   const [draftAddress, setDraftAddress] = useState('');
   const [draftConfirmNow, setDraftConfirmNow] = useState(true);
   const [draftDirectKitchen, setDraftDirectKitchen] = useState(false);
+  const [creatingOrder, setCreatingOrder] = useState(false);
+  const orderCreateKey = useRef<string | null>(null);
 
   const canCreate = hasPermission('orders.create');
   const canManage = hasPermission('orders.manage');
@@ -403,26 +405,23 @@ export function OrdersPage() {
     }
   };
 
-  const submitQuickPayment = () => {
+  const submitQuickPayment = async () => {
     if (!paymentOrder) return;
     const amount = Number(paymentAmount);
     if (!Number.isFinite(amount) || amount <= 0) {
       toast.push('Enter a positive payment amount.', 'error');
       return;
     }
-    const result = recordOrderPayment(paymentOrder.id, {
-      amountCents: Math.round(amount * 100),
+    try {
+    await payBackendOrder(paymentOrder.id, {
+      amountEtb: amount,
       method: paymentMethod,
       bankName: paymentMethod === 'transfer' ? paymentBank : undefined,
-      type: 'order_balance',
     });
-    if (!result.ok) {
-      toast.push(result.error, 'error');
-      return;
-    }
     toast.push(`Payment recorded for ${paymentOrder.reference}`, 'success');
     setPaymentOrderId(null);
     setPaymentAmount('');
+    } catch { toast.push('Payment failed. The order balance was not changed.', 'error'); }
   };
 
   const requestDelivery = (orderId: string) => {
@@ -435,9 +434,7 @@ export function OrdersPage() {
       setOverrideReason('');
       return;
     }
-    const result = advanceKitchen(orderId, 'delivered');
-    if (!result.ok) toast.push(result.error, 'error');
-    else toast.push(`${order.reference} marked delivered`, 'success');
+    void progressBackendKitchen(orderId, 'delivered').then(() => toast.push(`${order.reference} marked delivered`, 'success')).catch(() => toast.push('Delivery update failed.', 'error'));
   };
 
   const requestStatusChange = (orderId: string, nextStatus: AdminOrderStatus) => {
@@ -455,9 +452,7 @@ export function OrdersPage() {
       setOverrideReason('');
       return;
     }
-    const res = advanceOrder(orderId, nextStatus);
-    if (!res.ok) toast.push(res.error, 'error');
-    else toast.push(`${order.reference} → ${t(`status.${displayStatus(nextStatus)}`)}`, 'success');
+    void transitionBackendOrder(orderId, nextStatus).then(() => toast.push(`${order.reference} → ${t(`status.${displayStatus(nextStatus)}`)}`, 'success')).catch(() => toast.push('Order status update failed. The backend rejected or could not save this transition.', 'error'));
   };
 
   const openPayment = (order: (typeof branchFilteredOrders)[number]) => {
@@ -466,12 +461,7 @@ export function OrdersPage() {
   };
 
   const handleCancelOrder = (order: (typeof branchFilteredOrders)[number]) => {
-    const result = cancelOrder(order.id);
-    if (!result.ok) {
-      toast.push(result.error, 'error');
-      return;
-    }
-    toast.push(`${order.reference} cancelled and stock restored.`, 'info');
+    void cancelBackendOrder(order.id, 'Cancelled by authorized staff').then(() => toast.push(`${order.reference} cancelled.`, 'info')).catch(() => toast.push('Order cancellation failed.', 'error'));
   };
 
   const primaryActionFor = (order: (typeof branchFilteredOrders)[number]) => {
@@ -512,16 +502,13 @@ export function OrdersPage() {
       return;
     }
     const order = customerOrders.find((item) => item.id === overrideOrderId);
-    const res = overrideViaKitchen
-      ? advanceKitchen(overrideOrderId, overrideStatus === 'fulfilled' ? 'delivered' : 'ready', overrideReason.trim())
-      : advanceOrder(overrideOrderId, overrideStatus, overrideReason.trim());
-    if (!res.ok) {
-      toast.push(res.error, 'error');
-      return;
-    }
-    toast.push(`${order?.reference ?? 'Order'} status updated with override`, 'success');
-    setOverrideOrderId(null);
-    setOverrideReason('');
+    const request = overrideViaKitchen
+      ? progressBackendKitchen(overrideOrderId, overrideStatus === 'fulfilled' ? 'delivered' : 'ready', overrideReason.trim())
+      : transitionBackendOrder(overrideOrderId, overrideStatus, overrideReason.trim());
+    void request.then(() => {
+      toast.push(`${order?.reference ?? 'Order'} status updated with override`, 'success');
+      setOverrideOrderId(null); setOverrideReason('');
+    }).catch(() => toast.push('Status override failed. The backend did not confirm the change.', 'error'));
   };
 
   const handleLineProductChange = (lineId: string, selectedProductId: string) => {
@@ -581,7 +568,7 @@ export function OrdersPage() {
     0
   );
 
-  const handleCreate = () => {
+  const handleCreate = async () => {
     const resolvedName = draftCustomerName.trim();
     const validLines = draftLines.filter(
       (l) => l.description.trim().length > 0 && Number(l.quantity) > 0
@@ -598,35 +585,31 @@ export function OrdersPage() {
           ? 'bulk'
           : 'custom';
 
-    const res = createCustomOrder({
-      customerName: resolvedName,
-      type: kind,
-      customType: draftCustomType,
-      description: validLines[0].description,
-      quantity: Math.max(1, Number(validLines[0].quantity || 1)),
-      unitPriceCents: Math.max(0, Math.round(Number(validLines[0].unitPriceEtb || 0) * 100)),
-      lines: validLines.map((l) => ({
-        productId: l.productId,
-        description: l.description.trim(),
-        quantity: Math.max(1, Number(l.quantity || 1)),
-        unitPriceCents: Math.max(0, Math.round(Number(l.unitPriceEtb || 0) * 100)),
-      })),
-      fulfillmentChannel: draftDirectKitchen ? 'direct_kitchen' : 'via_shop',
-      depositCents: Math.max(0, Math.round(Number(draftDepositEtb || 0) * 100)),
-      paymentMethod: draftMethod,
-      bankName: draftMethod === 'transfer' ? draftBankName : undefined,
-      deliveryDate: draftDeliveryDate,
-      deliveryAddress: draftAddress.trim() || undefined,
-      status: draftConfirmNow ? 'confirmed' : 'quoted',
-    });
-
-    if (res.ok) {
+    const branchId = activeBranchId === 'all' ? currentUser?.branchId : activeBranchId;
+    if (!branchId) { toast.push('Select an authorized branch before creating an order.', 'error'); return; }
+    setCreatingOrder(true);
+    try {
+      const customer = customers.find((row) => row.name.toLowerCase() === resolvedName.toLowerCase());
+      const created = await createBackendOrder({
+        branchId, customerId: customer?.id, customerName: resolvedName, customerPhone: customer?.phone,
+        kind, customType: draftCustomType, sourceChannel: 'phone',
+        fulfillmentChannel: draftDirectKitchen ? 'direct_kitchen' : 'via_shop',
+        status: draftConfirmNow ? 'confirmed' : 'quoted', deliveryDate: draftDeliveryDate,
+        deliveryAddress: draftAddress.trim(), idempotencyKey: orderCreateKey.current ?? (orderCreateKey.current = globalThis.crypto.randomUUID()),
+        depositEtb: Number(draftDepositEtb || 0), paymentMethod: draftMethod, bankName: draftMethod === 'transfer' ? draftBankName : undefined,
+        lines: validLines.map((line) => ({
+          ...(line.productId !== 'custom-spec' && line.productId !== 'assorted-variety' ? { productId: line.productId } : {}),
+          description: line.description.trim(), quantity: Number(line.quantity), unitPriceEtb: Number(line.unitPriceEtb),
+        })),
+      });
+      orderCreateKey.current = null;
       setModalOpen(false);
       setDraftCustomerName('');
       setDraftLines([makeLine()]);
       setDraftDirectKitchen(false);
-      toast.push(`${res.order.reference} created`, 'success');
-    }
+      toast.push(`${created.reference} created`, 'success');
+    } catch { toast.push('Order creation failed. Retry safely; the same request key will be reused.', 'error'); }
+    finally { setCreatingOrder(false); }
   };
 
   return (
@@ -641,7 +624,8 @@ export function OrdersPage() {
           )
         }
       />
-      <DemoBanner />
+      {ordersError && <Card className="mb-4 p-4 text-sm text-red-800">{ordersError} <Button size="sm" variant="outline" onClick={() => void reloadOrders()}>Retry</Button></Card>}
+      {ordersLoading && <p className="mb-3 text-sm text-charcoal-muted">Loading orders…</p>}
 
       <div className="mb-6">
         <Tabs
@@ -1328,7 +1312,7 @@ export function OrdersPage() {
             <Button variant="ghost" onClick={() => setModalOpen(false)}>
               {t('action.cancel')}
             </Button>
-            <Button onClick={handleCreate}>{t('action.create')}</Button>
+            <Button disabled={creatingOrder} onClick={() => void handleCreate()}>{creatingOrder ? 'Saving…' : t('action.create')}</Button>
           </>
         }
       >

@@ -1,16 +1,36 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Plus, Search, Users } from 'lucide-react';
-import { PageHeader, DemoBanner } from '@/components/bms/shared';
+import { PageHeader } from '@/components/bms/shared';
 import { Badge, Button, Card, EmptyState, Input, Modal, Select, Textarea, useToast } from '@/components/ui';
 import { useAdminStore } from '@/admin/store';
 import { useI18n } from '@/admin/i18n';
 import type { Customer, CustomerType } from '@/types';
+import { ordersApi } from '@/services/ordersApi';
+import { useAdminAuth } from '@/admin/auth';
 
 export function CustomersPage() {
-  const { customers, orders, createCustomer } = useAdminStore();
+  const { activeBranchId } = useAdminStore();
+  const { hasPermission } = useAdminAuth();
   const { t, formatEtb, formatMoney } = useI18n();
   const toast = useToast();
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [orders, setOrders] = useState<import('@/types').AdminOrder[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const canManage = hasPermission('customers.manage');
+
+  const reload = async () => {
+    setLoading(true); setError(null);
+    try {
+      const [customerRows, orderRows] = await Promise.all([ordersApi.listCustomers({ is_active: 'true' }), ordersApi.listOrders()]);
+      setCustomers(customerRows); setOrders(orderRows);
+    } catch { setCustomers([]); setOrders([]); setError('Customer data could not be loaded from the server.'); }
+    finally { setLoading(false); }
+  };
+  useEffect(() => { void reload(); }, [activeBranchId]);
 
   const [query, setQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | CustomerType>('all');
@@ -38,29 +58,25 @@ export function CustomersPage() {
     });
   }, [customers, query, typeFilter]);
 
-  const handleCreate = () => {
+  const handleCreate = async () => {
     if (!name.trim()) {
       toast.push('Customer name is required.', 'error');
       return;
     }
-    const created = createCustomer({
-      name: name.trim(),
-      type,
-      organizationName: orgName.trim() || undefined,
-      phone: phone.trim() || undefined,
-      email: email.trim() || undefined,
-      address: address.trim() || undefined,
-      notes: notes.trim() || undefined,
-    });
-    setAddOpen(false);
-    setName('');
-    setOrgName('');
-    setPhone('');
-    setEmail('');
-    setAddress('');
-    setNotes('');
-    setSelected(created);
-    toast.push(`${created.name} added`, 'success');
+    setSaving(true);
+    try {
+      const input = { name: name.trim(), customerType: type, organizationName: orgName.trim(), phone: phone.trim(), email: email.trim(), address: address.trim(), notes: notes.trim(), ...(!editingId && activeBranchId !== 'all' ? { branchId: activeBranchId } : {}) };
+      const saved = editingId ? await ordersApi.updateCustomer(editingId, input) : await ordersApi.createCustomer(input);
+      setCustomers((prev) => editingId ? prev.map((customer) => customer.id === saved.id ? saved : customer) : [...prev, saved]);
+      setSelected(saved); setAddOpen(false); setEditingId(null);
+      toast.push(editingId ? 'Customer updated.' : `${saved.name} added.`, 'success');
+    } catch { toast.push('Customer save failed. No changes were saved.', 'error'); }
+    finally { setSaving(false); }
+  };
+
+  const openEdit = (customer: Customer) => {
+    setEditingId(customer.id); setName(customer.name); setType(customer.type); setOrgName(customer.organizationName ?? '');
+    setPhone(customer.phone ?? ''); setEmail(customer.email ?? ''); setAddress(customer.address ?? ''); setNotes(customer.notes ?? ''); setAddOpen(true);
   };
 
   const selectedOrders = useMemo(() => {
@@ -78,12 +94,13 @@ export function CustomersPage() {
         title={t('customers.title')}
         subtitle={t('customers.subtitle')}
         actions={
-          <Button icon={<Plus className="w-4 h-4" />} onClick={() => setAddOpen(true)}>
+          <Button disabled={!canManage} icon={<Plus className="w-4 h-4" />} onClick={() => { setEditingId(null); setName(''); setType('individual'); setOrgName(''); setPhone(''); setEmail(''); setAddress(''); setNotes(''); setAddOpen(true); }}>
             Add Customer
           </Button>
         }
       />
-      <DemoBanner />
+      {error && <Card className="mb-4 p-4 text-sm text-red-800">{error} <Button size="sm" variant="outline" onClick={() => void reload()}>Retry</Button></Card>}
+      {loading && <p className="mb-3 text-sm text-charcoal-muted">Loading customers…</p>}
 
       <div className="flex flex-wrap gap-3 mb-5">
         <div className="flex-1 min-w-[220px] relative">
@@ -171,6 +188,7 @@ export function CustomersPage() {
       >
         {selected && (
           <div className="space-y-4">
+            {canManage && <div className="flex justify-end"><Button size="sm" variant="outline" onClick={() => openEdit(selected)}>Edit customer</Button></div>}
             <div className="grid sm:grid-cols-2 gap-3 text-sm rounded-xl bg-beige-100/70 p-4">
               <div>
                 <p className="text-xs text-charcoal-muted">Contact</p>
@@ -235,11 +253,11 @@ export function CustomersPage() {
       <Modal
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add Customer"
+        title={editingId ? 'Edit Customer' : 'Add Customer'}
         footer={
           <>
             <Button variant="ghost" onClick={() => setAddOpen(false)}>{t('action.cancel')}</Button>
-            <Button onClick={handleCreate}>{t('action.save')}</Button>
+            <Button disabled={saving || !canManage} onClick={() => void handleCreate()}>{saving ? 'Saving…' : t('action.save')}</Button>
           </>
         }
       >

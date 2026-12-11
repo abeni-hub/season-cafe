@@ -6,6 +6,7 @@ import { branchesApi } from '@/services/branchesApi';
 import { catalogApi, type CatalogCategory } from '@/services/catalogApi';
 import { inventoryApi, type InventoryMovement, type InventoryStockRow, type InventoryTransfer, type LowStockResult, type RawMaterial } from '@/services/inventoryApi';
 import { purchasingApi, type SupplierPaymentRecord } from '@/services/purchasingApi';
+import { ordersApi, type OrderCreateInput } from '@/services/ordersApi';
 import { extractErrorMessage } from '@/services/http';
 import {
   applyFifoAddition,
@@ -216,6 +217,16 @@ interface StoreValue {
   purchasingLoading: boolean;
   purchasingError: string | null;
   reloadPurchasing: () => Promise<void>;
+  ordersLoading: boolean;
+  ordersError: string | null;
+  reloadOrders: () => Promise<void>;
+  createBackendOrder: (input: OrderCreateInput) => Promise<AdminOrder>;
+  transitionBackendOrder: (id: string, status: AdminOrder['status'], overrideReason?: string) => Promise<AdminOrder>;
+  progressBackendKitchen: (id: string, status: NonNullable<AdminOrder['kitchenStatus']>, overrideReason?: string) => Promise<AdminOrder>;
+  payBackendOrder: (id: string, input: { amountEtb: number; method: AdminPaymentMethod; bankName?: string; transactionType?: 'order_deposit' | 'order_balance' | 'refund'; reason?: string }) => Promise<AdminOrder>;
+  cancelBackendOrder: (id: string, reason: string) => Promise<AdminOrder>;
+  assignBackendProduction: (id: string, data: { branchId?: string; staffId?: string; staffName?: string; note?: string }) => Promise<AdminOrder>;
+  updateBackendOrder: (id: string, patch: { deliveryDate?: string | null; dueAt?: string | null; notes?: string; deliveryAddress?: string; customerPhone?: string }) => Promise<AdminOrder>;
   transfers: StockTransfer[];
   customers: Customer[];
   expenses: Expense[];
@@ -356,6 +367,10 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
   const [supplierPayments, setSupplierPayments] = useState<SupplierPaymentRecord[]>([]);
   const [purchasingLoading, setPurchasingLoading] = useState(false);
   const [purchasingError, setPurchasingError] = useState<string | null>(null);
+  const [apiOrders, setApiOrders] = useState<AdminOrder[]>([]);
+  const [apiCustomers, setApiCustomers] = useState<Customer[]>([]);
+  const [ordersLoading, setOrdersLoading] = useState(false);
+  const [ordersError, setOrdersError] = useState<string | null>(null);
   const [branches, setBranches] = useState<Branch[]>([]);
   const [branchesLoading, setBranchesLoading] = useState(false);
   const [branchesError, setBranchesError] = useState<string | null>(null);
@@ -526,6 +541,23 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
     setPurchasingLoading(false);
   }, [currentUser, hasPermission]);
 
+  const reloadOrders = useCallback(async () => {
+    if (!currentUser) { setApiOrders([]); setApiCustomers([]); setOrdersError(null); return; }
+    setOrdersLoading(true); setOrdersError(null);
+    const canViewOrders = hasPermission('orders.view') || hasPermission('kitchen.view');
+    const canViewCustomers = hasPermission('customers.manage') || hasPermission('pos.use');
+    const [orderResult, customerResult] = await Promise.allSettled([
+      canViewOrders ? ordersApi.listOrders() : Promise.resolve([]),
+      canViewCustomers ? ordersApi.listCustomers({ is_active: 'true' }) : Promise.resolve([]),
+    ]);
+    const errors: string[] = [];
+    if (orderResult.status === 'fulfilled') setApiOrders(orderResult.value);
+    else { setApiOrders([]); errors.push(extractErrorMessage(orderResult.reason, 'Customer orders failed to load.')); }
+    if (customerResult.status === 'fulfilled') setApiCustomers(customerResult.value);
+    else { setApiCustomers([]); errors.push(extractErrorMessage(customerResult.reason, 'Customers failed to load.')); }
+    setOrdersError(errors.length ? errors.join(' ') : null); setOrdersLoading(false);
+  }, [currentUser, hasPermission]);
+
   const reloadStaffProfiles = useCallback(async () => {
     if (!currentUser || !hasPermission('employees.manage')) {
       setStaffAttendance([]);
@@ -551,6 +583,7 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
       setRawMaterials([]); setInventoryStockRows([]); setInventoryMovements([]);
       setInventoryTransfers([]); setLowStock(null); setSuppliers([]);
       setPurchaseOrders([]); setSupplierPayments([]);
+      setApiOrders([]); setApiCustomers([]); setOrdersError(null);
       updateLedgerState((prev) => ({ ...prev, products: [], priceHistory: [] }));
       setProductCategories([]);
       setProductsError(null);
@@ -560,6 +593,7 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
     void reloadProducts();
     void reloadInventory();
     void reloadPurchasing();
+    void reloadOrders();
     if (hasPermission('employees.manage')) {
       void reloadStaffProfiles();
     } else {
@@ -785,9 +819,54 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
       purchasingLoading,
       purchasingError,
       reloadPurchasing,
+      ordersLoading,
+      ordersError,
+      reloadOrders,
+      createBackendOrder: async (input) => {
+        const created = await ordersApi.createOrder(input);
+        setApiOrders((prev) => [created, ...prev.filter((order) => order.id !== created.id)]);
+        void reloadOrders();
+        return created;
+      },
+      transitionBackendOrder: async (id, status, overrideReason) => {
+        const updated = await ordersApi.transitionStatus(id, status, overrideReason);
+        setApiOrders((prev) => prev.map((order) => order.id === id ? updated : order));
+        void reloadOrders();
+        return updated;
+      },
+      progressBackendKitchen: async (id, status, overrideReason) => {
+        const updated = await ordersApi.progressKitchen(id, status, overrideReason);
+        setApiOrders((prev) => prev.map((order) => order.id === id ? updated : order));
+        void reloadOrders();
+        return updated;
+      },
+      payBackendOrder: async (id, input) => {
+        const result = await ordersApi.payOrder(id, input);
+        setApiOrders((prev) => prev.map((order) => order.id === id ? result.order : order));
+        void reloadOrders();
+        return result.order;
+      },
+      cancelBackendOrder: async (id, reason) => {
+        const updated = await ordersApi.cancelOrder(id, reason);
+        setApiOrders((prev) => prev.map((order) => order.id === id ? updated : order));
+        void reloadOrders();
+        return updated;
+      },
+      assignBackendProduction: async (id, data) => {
+        const updated = await ordersApi.assignProduction(id, data);
+        setApiOrders((prev) => prev.map((order) => order.id === id ? updated : order));
+        void reloadOrders();
+        return updated;
+      },
+      updateBackendOrder: async (id, patch) => {
+        const updated = await ordersApi.updateOrder(id, patch);
+        setApiOrders((prev) => prev.map((order) => order.id === id ? updated : order));
+        void reloadOrders();
+        return updated;
+      },
       priceHistory: state.priceHistory,
       orders: selectRoleSafeOrders(
-        state.orders,
+        [...apiOrders, ...state.orders.filter((order) => order.reference.startsWith('POS-'))],
         senderRole,
         currentUser?.branchId,
         activeBranchIdState
@@ -799,7 +878,7 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
       handovers: state.handovers,
       batches: state.batches,
       transfers: state.transfers,
-      customers: state.customers,
+      customers: apiCustomers,
       expenses: state.expenses,
       payments: senderRole === 'kitchen' ? [] : state.payments,
       inquiries: state.inquiries,
@@ -2748,6 +2827,11 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
       purchasingLoading,
       purchasingError,
       reloadPurchasing,
+      apiOrders,
+      apiCustomers,
+      ordersLoading,
+      ordersError,
+      reloadOrders,
       branches,
       branchesLoading,
       branchesError,

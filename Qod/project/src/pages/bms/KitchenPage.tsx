@@ -6,11 +6,13 @@ import {
   Clock3,
   Truck,
 } from 'lucide-react';
-import { PageHeader, DemoBanner, dateTimeLabel } from '@/components/bms/shared';
+import { PageHeader, dateTimeLabel } from '@/components/bms/shared';
 import { Badge, Button, Card, EmptyState, Modal, Textarea, useToast } from '@/components/ui';
 import { orderRemainingMinutes, orderUrgency, selectRoleSafeOrders, useAdminStore } from '@/admin/store';
 import { useAdminAuth } from '@/admin/auth';
 import { useI18n } from '@/admin/i18n';
+import { ordersApi } from '@/services/ordersApi';
+import type { AdminOrder } from '@/types';
 
 export function BmsKitchenPage() {
   const { t, productName } = useI18n();
@@ -19,11 +21,24 @@ export function BmsKitchenPage() {
     orders,
     activeBranchId,
     products,
-    advanceKitchen,
+    progressBackendKitchen,
   } = useAdminStore();
   const toast = useToast();
   const [readyOverrideOrderId, setReadyOverrideOrderId] = useState<string | null>(null);
   const [readyOverrideReason, setReadyOverrideReason] = useState('');
+  const [kitchenQueue, setKitchenQueue] = useState<AdminOrder[]>([]);
+  const [queueError, setQueueError] = useState<string | null>(null);
+  const [queueLoading, setQueueLoading] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    setQueueLoading(true); setQueueError(null);
+    ordersApi.listKitchenQueue(activeBranchId !== 'all' ? activeBranchId : currentUser?.branchId)
+      .then((rows) => { if (active) setKitchenQueue(rows); })
+      .catch(() => { if (active) { setKitchenQueue([]); setQueueError('Kitchen queue could not be loaded from the server.'); } })
+      .finally(() => { if (active) setQueueLoading(false); });
+    return () => { active = false; };
+  }, [activeBranchId, currentUser?.branchId, orders]);
 
   const [, setTick] = useState(0);
 
@@ -41,9 +56,7 @@ export function BmsKitchenPage() {
       setReadyOverrideReason('');
       return;
     }
-    const result = advanceKitchen(orderId, 'ready');
-    if (result.ok) toast.push(`${order?.reference ?? 'Order'} marked Ready. Dispatch it to Café when ready.`, 'success');
-    else toast.push(result.error, 'error');
+    void progressBackendKitchen(orderId, 'ready').then(() => toast.push(`${order?.reference ?? 'Order'} marked Ready. Dispatch it to Café when ready.`, 'success')).catch(() => toast.push('Kitchen status update failed.', 'error'));
   };
 
   const confirmReadyOverride = () => {
@@ -51,18 +64,14 @@ export function BmsKitchenPage() {
       toast.push('Enter a reason for the override.', 'error');
       return;
     }
-    const result = advanceKitchen(readyOverrideOrder.id, 'ready', readyOverrideReason.trim());
-    if (!result.ok) {
-      toast.push(result.error, 'error');
-      return;
-    }
-    toast.push(`${readyOverrideOrder.reference} marked Ready. Dispatch it to Café when ready.`, 'success');
-    setReadyOverrideOrderId(null);
-    setReadyOverrideReason('');
+    void progressBackendKitchen(readyOverrideOrder.id, 'ready', readyOverrideReason.trim()).then(() => {
+      toast.push(`${readyOverrideOrder.reference} marked Ready. Dispatch it to Café when ready.`, 'success');
+      setReadyOverrideOrderId(null); setReadyOverrideReason('');
+    }).catch(() => toast.push('Ready override failed.', 'error'));
   };
 
   const activeQueue = selectRoleSafeOrders(
-    orders,
+    kitchenQueue,
     currentUser?.role ?? 'kitchen',
     currentUser?.branchId,
     activeBranchId
@@ -112,7 +121,8 @@ export function BmsKitchenPage() {
         title={t('kitchen.title')}
         subtitle="Active customer orders sent from POS and bespoke orders to prepare in the Home Bakery kitchen."
       />
-      <DemoBanner />
+      {queueError && <Card className="mb-4 p-4 text-sm text-red-800">{queueError}</Card>}
+      {queueLoading && <p className="mb-3 text-sm text-charcoal-muted">Loading kitchen queue…</p>}
 
       <div className="space-y-4">
         {activeQueue.length === 0 ? (
@@ -185,9 +195,7 @@ export function BmsKitchenPage() {
                         <Button
                           size="sm"
                           onClick={() => {
-                            const res = advanceKitchen(order.id, 'preparing');
-                            if (res.ok) toast.push(`${order.reference} started`, 'success');
-                            else toast.push(res.error, 'error');
+                            void progressBackendKitchen(order.id, 'preparing').then(() => toast.push(`${order.reference} started`, 'success')).catch(() => toast.push('Could not start this order.', 'error'));
                           }}
                         >
                           {t('kitchen.start')}
@@ -206,9 +214,7 @@ export function BmsKitchenPage() {
                           size="sm"
                           icon={<Truck className="w-4 h-4" />}
                           onClick={() => {
-                            const result = advanceKitchen(order.id, 'dispatched_to_shop');
-                            if (result.ok) toast.push(`${order.reference} sent to Café`, 'success');
-                            else toast.push(result.error, 'error');
+                            void progressBackendKitchen(order.id, 'dispatched_to_shop').then(() => toast.push(`${order.reference} sent to Café`, 'success')).catch(() => toast.push('Dispatch failed.', 'error'));
                           }}
                         >
                           {t('kitchen.dispatch')}
@@ -221,9 +227,7 @@ export function BmsKitchenPage() {
                             variant="outline"
                             icon={<Truck className="w-4 h-4" />}
                             onClick={() => {
-                              const result = advanceKitchen(order.id, 'out_for_delivery');
-                              if (result.ok) toast.push(`${order.reference} out direct to customer`, 'success');
-                              else toast.push(result.error, 'error');
+                              void progressBackendKitchen(order.id, 'out_for_delivery').then(() => toast.push(`${order.reference} out direct to customer`, 'success')).catch(() => toast.push('Delivery dispatch failed.', 'error'));
                             }}
                           >
                             {t('kitchen.deliverDirect')}
@@ -231,9 +235,7 @@ export function BmsKitchenPage() {
                           <Button
                             size="sm"
                             onClick={() => {
-                              const res = advanceKitchen(order.id, 'delivered');
-                              if (res.ok) toast.push(`${order.reference} delivered directly to customer`, 'success');
-                              else toast.push(res.error, 'error');
+                              void progressBackendKitchen(order.id, 'delivered').then(() => toast.push(`${order.reference} delivered directly to customer`, 'success')).catch(() => toast.push('Delivery confirmation failed.', 'error'));
                             }}
                           >
                             {t('kitchen.markDirectDelivered')}
@@ -244,9 +246,7 @@ export function BmsKitchenPage() {
                         <Button
                           size="sm"
                           onClick={() => {
-                            const res = advanceKitchen(order.id, 'delivered');
-                            if (res.ok) toast.push(`${order.reference} delivered directly to customer`, 'success');
-                            else toast.push(res.error, 'error');
+                            void progressBackendKitchen(order.id, 'delivered').then(() => toast.push(`${order.reference} delivered directly to customer`, 'success')).catch(() => toast.push('Delivery confirmation failed.', 'error'));
                           }}
                         >
                           {t('kitchen.markDirectDelivered')}

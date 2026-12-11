@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, CheckCircle2, CreditCard, RotateCcw, Truck, XCircle } from 'lucide-react';
 import { PageHeader, dateTimeLabel } from '@/components/bms/shared';
@@ -7,6 +7,7 @@ import { paymentMethods, selectRoleSafeOrders, useAdminStore } from '@/admin/sto
 import { useAdminAuth } from '@/admin/auth';
 import { useI18n } from '@/admin/i18n';
 import { ETHIOPIAN_BANKS, getOrderPaymentStatus, type AdminOrderStatus, type AdminPaymentMethod } from '@/types';
+import { ordersApi } from '@/services/ordersApi';
 
 const nextOrderStatus: Record<AdminOrderStatus, AdminOrderStatus | null> = {
   inquiry: 'quoted',
@@ -25,11 +26,13 @@ export function BmsOrderDetailPage() {
   const {
     orders,
     products,
-    advanceOrder,
-    advanceKitchen,
-    confirmShopReceipt,
-    recordOrderPayment,
-    cancelOrder,
+    transitionBackendOrder,
+    progressBackendKitchen,
+    payBackendOrder,
+    cancelBackendOrder,
+    assignBackendProduction,
+    updateBackendOrder,
+    branches,
     activeBranchId,
     minimumDepositPercent,
   } = useAdminStore();
@@ -50,6 +53,24 @@ export function BmsOrderDetailPage() {
   const [overrideOpen, setOverrideOpen] = useState(false);
   const [overrideStatus, setOverrideStatus] = useState<AdminOrderStatus>('ready');
   const [overrideReason, setOverrideReason] = useState('');
+  const [history, setHistory] = useState<Array<{ id: string; event_type: string; note: string; created_at: string; performed_by_name: string }>>([]);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [productionBranchId, setProductionBranchId] = useState('');
+  const [assignedStaffName, setAssignedStaffName] = useState('');
+  const [assignmentBusy, setAssignmentBusy] = useState(false);
+  const [deadline, setDeadline] = useState('');
+  const [deadlineBusy, setDeadlineBusy] = useState(false);
+
+  useEffect(() => {
+    if (!orderId) return;
+    setHistoryError(null);
+    ordersApi.history(orderId).then(setHistory).catch(() => setHistoryError('Order history could not be loaded.'));
+  }, [orderId, order?.status, order?.kitchenStatus, order?.paidCents]);
+  useEffect(() => {
+    if (order?.productionBranchId) setProductionBranchId(order.productionBranchId);
+    if (order?.assignedStaffName) setAssignedStaffName(order.assignedStaffName);
+    setDeadline(order?.deliveryDate ?? '');
+  }, [order?.productionBranchId, order?.assignedStaffName, order?.deliveryDate]);
 
   if (!order) {
     return (
@@ -71,28 +92,27 @@ export function BmsOrderDetailPage() {
   const canReceive = hasPermission('orders.receive_dispatch');
   const canDeliver = hasPermission('orders.deliver');
 
-  const submitPayment = () => {
+  const submitPayment = async () => {
     const etb = Number(payAmountEtb);
     if (!Number.isFinite(etb) || etb <= 0) {
       toast.push('Enter a positive payment amount.', 'error');
       return;
     }
-    const res = recordOrderPayment(order.id, {
-      amountCents: Math.round(etb * 100),
+    try {
+    await payBackendOrder(order.id, {
+      amountEtb: etb,
       method: payMethod,
       bankName: payMethod === 'transfer' ? payBankName : undefined,
-      type: payType,
+      transactionType: payType,
+      reason: payType === 'refund' ? 'Refund recorded by authorized staff' : undefined,
     });
-    if (!res.ok) {
-      toast.push(res.error, 'error');
-      return;
-    }
     setPayOpen(false);
     setPayAmountEtb('');
     toast.push(
       payType === 'refund' ? 'Refund recorded on ledger.' : 'Payment recorded on order.',
       'success'
     );
+    } catch { toast.push('Payment operation failed. The server did not confirm the update.', 'error'); }
   };
 
   return (
@@ -123,9 +143,7 @@ export function BmsOrderDetailPage() {
                     setOverrideOpen(true);
                     return;
                   }
-                  const res = advanceOrder(order.id, nextStatus);
-                  if (!res.ok) toast.push(res.error, 'error');
-                  else toast.push(`${order.reference} moved to ${t(`status.${nextStatus}`)}`, 'success');
+                  void transitionBackendOrder(order.id, nextStatus).then(() => toast.push(`${order.reference} moved to ${t(`status.${nextStatus}`)}`, 'success')).catch(() => toast.push('Order status update failed.', 'error'));
                 }}
               >
                 {t('orders.advance')} → {t(`status.${nextStatus}`)}
@@ -139,9 +157,7 @@ export function BmsOrderDetailPage() {
                 variant="secondary"
                 icon={<Truck className="w-4 h-4" />}
                 onClick={() => {
-                  const result = confirmShopReceipt(order.id);
-                  if (!result.ok) toast.push(t(result.error), 'error');
-                  else toast.push(t('pos.confirmReceipt'), 'success');
+                  void progressBackendKitchen(order.id, 'received_at_shop').then(() => toast.push(t('pos.confirmReceipt'), 'success')).catch(() => toast.push('Shop receipt confirmation failed.', 'error'));
                 }}
               >
                 {t('orders.receiveDispatch')}
@@ -155,8 +171,7 @@ export function BmsOrderDetailPage() {
                   variant="secondary"
                   icon={<Truck className="w-4 h-4" />}
                   onClick={() => {
-                    advanceKitchen(order.id, 'out_for_delivery');
-                    toast.push(`${order.reference} out direct to customer`, 'success');
+                    void progressBackendKitchen(order.id, 'out_for_delivery').then(() => toast.push(`${order.reference} out direct to customer`, 'success')).catch(() => toast.push('Delivery dispatch failed.', 'error'));
                   }}
                 >
                   {t('kitchen.deliverDirect')}
@@ -169,8 +184,7 @@ export function BmsOrderDetailPage() {
                   size="sm"
                   icon={<CheckCircle2 className="w-4 h-4" />}
                   onClick={() => {
-                    advanceKitchen(order.id, 'delivered');
-                    toast.push(t('pos.markDelivered'), 'success');
+                    void progressBackendKitchen(order.id, 'delivered').then(() => toast.push(t('pos.markDelivered'), 'success')).catch(() => toast.push('Delivery confirmation failed.', 'error'));
                   }}
                 >
                   {t('pos.markDelivered')}
@@ -196,8 +210,7 @@ export function BmsOrderDetailPage() {
                 variant="danger"
                 icon={<XCircle className="w-4 h-4" />}
                 onClick={() => {
-                  const res = cancelOrder(order.id);
-                  if (res.ok) toast.push(`${order.reference} cancelled and stock restored.`, 'info');
+                  void cancelBackendOrder(order.id, 'Cancelled by authorized staff').then(() => toast.push(`${order.reference} cancelled.`, 'info')).catch(() => toast.push('Order cancellation failed.', 'error'));
                 }}
               >
                 {t('orders.cancelOrder')}
@@ -271,7 +284,10 @@ export function BmsOrderDetailPage() {
           {(order.notes || order.deliveryDate || order.deliveryAddress) && (
             <Card className="p-5 space-y-2 text-sm">
               <h3 className="font-display text-base font-semibold text-charcoal">Delivery & Notes</h3>
-              {order.deliveryDate && (
+              {canManage ? <div className="flex items-end gap-2"><Input label={t('pos.deliveryDate')} type="date" value={deadline} onChange={(event) => setDeadline(event.target.value)} /><Button disabled={deadlineBusy} size="sm" onClick={() => {
+                setDeadlineBusy(true);
+                void updateBackendOrder(order.id, { deliveryDate: deadline || null }).then(() => toast.push('Order deadline updated.', 'success')).catch(() => toast.push('Could not update order deadline.', 'error')).finally(() => setDeadlineBusy(false));
+              }}>{deadlineBusy ? 'Saving…' : 'Save deadline'}</Button></div> : order.deliveryDate && (
                 <p className="text-charcoal-soft">
                   <strong>{t('pos.deliveryDate')}:</strong> {order.deliveryDate}
                 </p>
@@ -288,6 +304,31 @@ export function BmsOrderDetailPage() {
               )}
             </Card>
           )}
+          {canManage && <Card className="p-5 space-y-3">
+            <h3 className="font-display text-base font-semibold">Production Assignment</h3>
+            <div className="grid sm:grid-cols-2 gap-3">
+              <Select label="Production branch" value={productionBranchId} onChange={(event) => setProductionBranchId(event.target.value)}>
+                <option value="">Unassigned</option>{branches.map((branch) => <option key={branch.id} value={branch.id}>{branch.name} ({branch.code})</option>)}
+              </Select>
+              <Input label="Assigned staff name" value={assignedStaffName} onChange={(event) => setAssignedStaffName(event.target.value)} />
+            </div>
+            <div className="flex justify-end"><Button size="sm" disabled={assignmentBusy} onClick={() => {
+              setAssignmentBusy(true);
+              void assignBackendProduction(order.id, { branchId: productionBranchId || undefined, staffName: assignedStaffName.trim() })
+                .then(() => toast.push('Production assignment saved.', 'success'))
+                .catch(() => toast.push('Production assignment failed.', 'error'))
+                .finally(() => setAssignmentBusy(false));
+            }}>{assignmentBusy ? 'Saving…' : 'Save assignment'}</Button></div>
+          </Card>}
+          <Card className="p-5 space-y-3">
+            <h3 className="font-display text-base font-semibold">Order History</h3>
+            {historyError && <p className="text-sm text-red-700">{historyError}</p>}
+            <div className="divide-y divide-beige-100">{history.map((event) => <div key={event.id} className="py-2.5 text-sm">
+              <p className="font-medium">{event.event_type.replace(/_/g, ' ')}</p>
+              <p className="text-xs text-charcoal-muted">{dateTimeLabel(event.created_at)}{event.performed_by_name ? ` · ${event.performed_by_name}` : ''}</p>
+              {event.note && <p className="mt-1 text-xs text-charcoal-soft">{event.note}</p>}
+            </div>)}{!history.length && !historyError && <p className="py-2 text-xs text-charcoal-muted">No history events.</p>}</div>
+          </Card>
         </div>
 
         {!isKitchen && (
@@ -374,12 +415,10 @@ export function BmsOrderDetailPage() {
                 toast.push('Enter a reason for the override.', 'error');
                 return;
               }
-              const res = advanceOrder(order.id, overrideStatus, overrideReason.trim());
-              if (!res.ok) toast.push(res.error, 'error');
-              else {
+              void transitionBackendOrder(order.id, overrideStatus, overrideReason.trim()).then(() => {
                 toast.push(`${order.reference} status updated with override`, 'success');
                 setOverrideOpen(false);
-              }
+              }).catch(() => toast.push('Status override failed.', 'error'));
             }}>Confirm override</Button>
           </>
         }
