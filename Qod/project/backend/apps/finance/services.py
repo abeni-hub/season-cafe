@@ -1,14 +1,39 @@
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
+from django.db import IntegrityError, transaction
+from django.db.models import F, Q, Sum
+from django.http import HttpRequest
+from django.utils import timezone
+from rest_framework import status
+from rest_framework.exceptions import PermissionDenied
+
 from apps.accounts.models import User
+from apps.branches.models import Branch
+from apps.core.audit import record_audit_log
 from apps.core.decimal_utils import quantize_etb
 from apps.core.exceptions import DomainError
 from apps.core.sequences import next_reference
 from apps.finance.models import (
+    Expense,
+    ExpenseCategory,
     PaymentMethod,
     PaymentTransaction,
     PaymentTransactionType,
+)
+from apps.orders.models import Customer, CustomerOrder, OrderStatus
+from apps.purchasing.models import PurchaseOrder, PurchaseOrderStatus, Supplier
+
+DEFAULT_EXPENSE_CATEGORIES: tuple[dict[str, str], ...] = (
+    {"slug": "ingredients", "name": "Ingredients", "name_am": "ግብዓቶች"},
+    {"slug": "packaging", "name": "Packaging", "name_am": "ማሸጊያ"},
+    {"slug": "utilities", "name": "Utilities", "name_am": "መብራትና ውሃ"},
+    {"slug": "salaries", "name": "Salaries", "name_am": "ደመወዝ"},
+    {"slug": "rent", "name": "Rent", "name_am": "ኪራይ"},
+    {"slug": "equipment", "name": "Equipment", "name_am": "መሳሪያዎች"},
+    {"slug": "transport", "name": "Transport", "name_am": "ትራንስፖርት"},
+    {"slug": "other", "name": "Other", "name_am": "ሌሎች"},
 )
 
 
@@ -229,3 +254,323 @@ def record_customer_order_refund(
         reason=reason,
         recorded_by=actor,
     )
+
+
+def ensure_default_expense_categories() -> list[ExpenseCategory]:
+    """Ensure the 8 standard ERP expense categories exist."""
+    categories: list[ExpenseCategory] = []
+    for item in DEFAULT_EXPENSE_CATEGORIES:
+        cat, _ = ExpenseCategory.objects.get_or_create(
+            slug=item["slug"],
+            defaults={
+                "name": item["name"],
+                "name_am": item["name_am"],
+                "is_system": True,
+                "is_active": True,
+            },
+        )
+        categories.append(cat)
+    return categories
+
+
+def _assert_finance_branch_access(actor: User, branch: Branch) -> None:
+    if not branch.is_active:
+        raise DomainError("Target branch is inactive.", code="branch_inactive")
+    if not actor.has_global_branch_access and not actor.can_access_branch(branch.id):
+        raise PermissionDenied("You do not have access to this branch's finance records.")
+
+
+def create_expense_category(
+    *,
+    actor: User,
+    validated_data: dict[str, Any],
+    request: HttpRequest | None = None,
+) -> ExpenseCategory:
+    with transaction.atomic():
+        category = ExpenseCategory.objects.create(**validated_data)
+        record_audit_log(
+            action="finance.expense_category_created",
+            actor=actor,
+            target_type="expense_category",
+            target_id=str(category.id),
+            request=request,
+            metadata={"slug": category.slug, "name": category.name},
+        )
+        return category
+
+
+def update_expense_category(
+    *,
+    actor: User,
+    category: ExpenseCategory,
+    validated_data: dict[str, Any],
+    request: HttpRequest | None = None,
+) -> ExpenseCategory:
+    with transaction.atomic():
+        locked = ExpenseCategory.objects.select_for_update().get(pk=category.pk)
+        if locked.is_system and validated_data.get("slug", locked.slug) != locked.slug:
+            raise DomainError(
+                "System expense category slugs cannot be changed.",
+                code="system_category_slug_locked",
+            )
+        for field, value in validated_data.items():
+            setattr(locked, field, value)
+        locked.save()
+        record_audit_log(
+            action="finance.expense_category_updated",
+            actor=actor,
+            target_type="expense_category",
+            target_id=str(locked.id),
+            request=request,
+            metadata={"slug": locked.slug},
+        )
+        return locked
+
+
+def record_expense(
+    *,
+    actor: User,
+    branch: Branch,
+    category: ExpenseCategory,
+    description: str,
+    amount_etb: Decimal,
+    payment_method: str = PaymentMethod.CASH,
+    bank_name: str = "",
+    external_reference: str = "",
+    paid_to: str = "",
+    incurred_on: date | None = None,
+    notes: str = "",
+    supplier: Supplier | None = None,
+    idempotency_key: str | None = None,
+    request: HttpRequest | None = None,
+) -> Expense:
+    """Create an immutable branch-scoped operating expense record."""
+    _assert_finance_branch_access(actor, branch)
+    if not category.is_active:
+        raise DomainError("Selected expense category is inactive.", code="inactive_category")
+
+    cleaned_description = (description or "").strip()
+    if not cleaned_description:
+        raise DomainError("Expense description is required.", code="description_required")
+
+    quantized_amount = quantize_etb(amount_etb)
+    if quantized_amount <= Decimal("0.00"):
+        raise DomainError("Expense amount must be greater than zero.", code="invalid_expense_amount")
+
+    payment_details = validate_payment_details(
+        payment_method=payment_method,
+        total_etb=quantized_amount,
+        bank_name=bank_name,
+        external_reference=external_reference,
+        is_refund=True,
+    )
+    resolved_date = incurred_on or timezone.localdate()
+    normalized_key = (idempotency_key or "").strip() or None
+
+    with transaction.atomic():
+        if normalized_key and Expense.objects.filter(branch=branch, idempotency_key=normalized_key).exists():
+            raise DomainError(
+                "An expense with this idempotency key has already been recorded.",
+                code="duplicate_expense_submission",
+                status_code=status.HTTP_409_CONFLICT,
+            )
+
+        reference = next_reference("EXP")
+        try:
+            with transaction.atomic():
+                expense = Expense.objects.create(
+                    reference=reference,
+                    idempotency_key=normalized_key,
+                    branch=branch,
+                    category=category,
+                    supplier=supplier,
+                    description=cleaned_description,
+                    amount_etb=quantized_amount,
+                    payment_method=payment_details["payment_method"],
+                    bank_name=payment_details["bank_name"],
+                    external_reference=payment_details["external_reference"],
+                    paid_to=(paid_to or "").strip() or (supplier.name if supplier else ""),
+                    incurred_on=resolved_date,
+                    notes=(notes or "").strip(),
+                    recorded_by=actor,
+                    recorded_by_name=actor.full_name,
+                )
+        except IntegrityError as exc:
+            raise DomainError(
+                "An expense with this idempotency key has already been recorded.",
+                code="duplicate_expense_submission",
+                status_code=status.HTTP_409_CONFLICT,
+            ) from exc
+
+        record_audit_log(
+            action="finance.expense_recorded",
+            actor=actor,
+            target_type="expense",
+            target_id=str(expense.id),
+            branch=branch,
+            request=request,
+            metadata={
+                "reference": expense.reference,
+                "category": category.slug,
+                "amount_etb": str(expense.amount_etb),
+                "payment_method": expense.payment_method,
+            },
+        )
+        return expense
+
+
+def void_expense(
+    *,
+    actor: User,
+    expense: Expense,
+    reason: str,
+    request: HttpRequest | None = None,
+) -> Expense:
+    """Void an erroneous expense entry while preserving its immutable audit record."""
+    _assert_finance_branch_access(actor, expense.branch)
+    reason_text = (reason or "").strip()
+    if not reason_text:
+        raise DomainError("Void reason is required.", code="reason_required")
+
+    with transaction.atomic():
+        locked = Expense.objects.select_for_update().select_related("branch", "category").get(
+            pk=expense.pk
+        )
+        if locked.is_voided:
+            raise DomainError(
+                "Expense has already been voided.",
+                code="expense_already_voided",
+                status_code=status.HTTP_409_CONFLICT,
+            )
+        if hasattr(locked, "supplier_payment"):
+            raise DomainError(
+                "Expenses linked directly to a supplier payment settlement cannot be voided here.",
+                code="supplier_payment_expense_locked",
+                status_code=status.HTTP_409_CONFLICT,
+            )
+
+        locked.is_voided = True
+        locked.voided_at = timezone.now()
+        locked.voided_by = actor
+        locked.void_reason = reason_text
+        locked.save(
+            update_fields=["is_voided", "voided_at", "voided_by", "void_reason", "updated_at"]
+        )
+        record_audit_log(
+            action="finance.expense_voided",
+            actor=actor,
+            target_type="expense",
+            target_id=str(locked.id),
+            branch=locked.branch,
+            request=request,
+            metadata={
+                "reference": locked.reference,
+                "amount_etb": str(locked.amount_etb),
+                "reason": reason_text,
+            },
+        )
+        return locked
+
+
+def get_outstanding_balances_summary(*, scoped_branch_ids: set | None) -> dict[str, Any]:
+    """Compute customer receivables and supplier payables across authorized branches."""
+    order_qs = CustomerOrder.objects.select_related("branch", "customer").exclude(
+        status=OrderStatus.CANCELLED
+    )
+    customer_qs = Customer.objects.select_related("branch").filter(
+        is_active=True,
+        outstanding_balance_etb__gt=Decimal("0.00"),
+    )
+    po_qs = PurchaseOrder.objects.select_related("branch", "supplier").filter(
+        status__in=(PurchaseOrderStatus.RECEIVED, PurchaseOrderStatus.PARTIALLY_PAID),
+    )
+    supplier_qs = Supplier.objects.select_related("branch").filter(
+        is_active=True,
+        balance_due_etb__gt=Decimal("0.00"),
+    )
+
+    if scoped_branch_ids is not None:
+        order_qs = order_qs.filter(branch_id__in=scoped_branch_ids)
+        customer_qs = customer_qs.filter(branch_id__in=scoped_branch_ids)
+        po_qs = po_qs.filter(branch_id__in=scoped_branch_ids)
+        supplier_qs = supplier_qs.filter(
+            Q(branch_id__in=scoped_branch_ids)
+            | Q(purchase_orders__branch_id__in=scoped_branch_ids)
+        ).distinct()
+
+    unpaid_orders_qs = order_qs.filter(paid_amount_etb__lt=F("total_etb")).order_by(
+        "delivery_date", "created_at"
+    )
+
+    orders_receivable = quantize_etb(
+        sum((o.balance_due_etb for o in unpaid_orders_qs), Decimal("0.00"))
+    )
+    customers_ledger_balance = quantize_etb(
+        customer_qs.aggregate(total=Sum("outstanding_balance_etb"))["total"] or Decimal("0.00")
+    )
+
+    unpaid_po_rows: list[dict[str, Any]] = []
+    po_payables_total = Decimal("0.00")
+    for po in po_qs.order_by("created_at"):
+        bal = po.balance_due_etb
+        if bal > Decimal("0.00"):
+            po_payables_total = quantize_etb(po_payables_total + bal)
+            unpaid_po_rows.append(
+                {
+                    "id": str(po.id),
+                    "reference": po.reference,
+                    "branch_id": str(po.branch_id),
+                    "branch_code": po.branch.code,
+                    "supplier_id": str(po.supplier_id),
+                    "supplier_name": po.supplier.name,
+                    "total_etb": str(po.total_etb),
+                    "paid_amount_etb": str(po.paid_amount_etb),
+                    "balance_due_etb": str(bal),
+                    "status": po.status,
+                }
+            )
+
+    supplier_rows: list[dict[str, Any]] = []
+    suppliers_payable = Decimal("0.00")
+    for sup in supplier_qs.order_by("-balance_due_etb", "name"):
+        bal = quantize_etb(sup.balance_due_etb)
+        suppliers_payable = quantize_etb(suppliers_payable + bal)
+        supplier_rows.append(
+            {
+                "id": str(sup.id),
+                "name": sup.name,
+                "branch_id": str(sup.branch_id) if sup.branch_id else None,
+                "branch_code": sup.branch.code if sup.branch else None,
+                "balance_due_etb": str(bal),
+            }
+        )
+
+    unpaid_order_rows = [
+        {
+            "id": str(order.id),
+            "reference": order.reference,
+            "branch_id": str(order.branch_id),
+            "branch_code": order.branch.code,
+            "customer_id": str(order.customer_id) if order.customer_id else None,
+            "customer_name": order.customer_name,
+            "total_etb": str(order.total_etb),
+            "paid_amount_etb": str(order.paid_amount_etb),
+            "balance_due_etb": str(order.balance_due_etb),
+            "payment_status": order.payment_status,
+            "delivery_date": order.delivery_date.isoformat() if order.delivery_date else None,
+        }
+        for order in unpaid_orders_qs
+    ]
+
+    net_position = quantize_etb(orders_receivable - suppliers_payable)
+
+    return {
+        "customer_orders_receivable_etb": str(orders_receivable),
+        "customers_ledger_balance_etb": str(customers_ledger_balance),
+        "purchase_orders_payable_etb": str(po_payables_total),
+        "suppliers_payable_etb": str(suppliers_payable),
+        "net_outstanding_position_etb": str(net_position),
+        "unpaid_orders": unpaid_order_rows,
+        "unpaid_purchase_orders": unpaid_po_rows,
+        "suppliers_with_balance": supplier_rows,
+    }

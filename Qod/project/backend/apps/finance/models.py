@@ -4,6 +4,8 @@ from typing import ClassVar
 from django.conf import settings
 from django.core.validators import MinValueValidator
 from django.db import models
+from django.db.models import Q
+from django.utils import timezone
 
 from apps.core.models import TimestampedModel, UUIDModel
 
@@ -130,8 +132,94 @@ class PaymentTransaction(UUIDModel):
         return f"{self.reference} ({self.transaction_type}): ETB {self.amount_etb}"
 
 
-class FinanceConfigPlaceholder(TimestampedModel):
-    """Reserved anchor for future finance configuration."""
+class ExpenseCategory(UUIDModel, TimestampedModel):
+    """Operating expense category (e.g., ingredients, utilities, rent, salaries)."""
+
+    slug = models.SlugField(max_length=40, unique=True)
+    name = models.CharField(max_length=100)
+    name_am = models.CharField(max_length=100, blank=True)
+    description = models.TextField(blank=True)
+    is_system = models.BooleanField(default=False)
+    is_active = models.BooleanField(default=True, db_index=True)
 
     class Meta:
-        abstract = True
+        ordering = ("name",)
+        verbose_name_plural = "expense categories"
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class Expense(UUIDModel, TimestampedModel):
+    """Immutable branch-scoped operating expense record with controlled voiding."""
+
+    reference = models.CharField(max_length=32, unique=True)
+    idempotency_key = models.CharField(max_length=128, null=True, blank=True)
+    branch = models.ForeignKey(
+        "branches.Branch",
+        on_delete=models.PROTECT,
+        related_name="expenses",
+    )
+    category = models.ForeignKey(
+        ExpenseCategory,
+        on_delete=models.PROTECT,
+        related_name="expenses",
+    )
+    supplier = models.ForeignKey(
+        "purchasing.Supplier",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="expenses",
+    )
+    description = models.CharField(max_length=255)
+    amount_etb = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+    payment_method = models.CharField(
+        max_length=24,
+        choices=PaymentMethod.choices,
+        default=PaymentMethod.CASH,
+    )
+    bank_name = models.CharField(max_length=120, blank=True)
+    external_reference = models.CharField(max_length=120, blank=True)
+    paid_to = models.CharField(max_length=150, blank=True)
+    incurred_on = models.DateField(default=timezone.localdate, db_index=True)
+    notes = models.TextField(blank=True)
+    is_voided = models.BooleanField(default=False, db_index=True)
+    voided_at = models.DateTimeField(null=True, blank=True)
+    voided_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="voided_expenses",
+    )
+    void_reason = models.TextField(blank=True)
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="recorded_expenses",
+    )
+    recorded_by_name = models.CharField(max_length=150, blank=True)
+
+    class Meta:
+        ordering = ("-incurred_on", "-created_at")
+        constraints: ClassVar[list[models.BaseConstraint]] = [
+            models.UniqueConstraint(
+                fields=["branch", "idempotency_key"],
+                condition=Q(idempotency_key__isnull=False),
+                name="uniq_expense_branch_idempotency",
+            ),
+        ]
+        indexes: ClassVar[list[models.Index]] = [
+            models.Index(fields=["branch", "incurred_on", "is_voided"]),
+            models.Index(fields=["category", "incurred_on"]),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.reference} · {self.category.name}: ETB {self.amount_etb}"
