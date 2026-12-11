@@ -16,6 +16,7 @@ from apps.core.audit import record_audit_log
 from apps.core.decimal_utils import quantize_etb, quantize_qty
 from apps.core.exceptions import DomainError
 from apps.core.sequences import next_reference
+from apps.core.services import notify_low_stock_if_needed
 from apps.finance.models import PaymentMethod, PaymentTransaction
 from apps.finance.services import (
     record_sale_payment,
@@ -806,6 +807,12 @@ def complete_sale(
                 reference=sale.receipt_number,
                 note=f"POS sale {sale.receipt_number}",
                 performed_by=actor,
+            )
+            notify_low_stock_if_needed(
+                stock=stock,
+                stock_kind="finished_product_stock",
+                actor=actor,
+                previous_quantity=balance_before,
             )
 
         payment_tx = record_sale_payment(

@@ -89,6 +89,9 @@ class BranchOperationalSettings(UUIDModel, TimestampedModel):
         blank=True,
         default="Daily · 7:30 AM – 8:30 PM",
     )
+    enable_low_stock_alerts = models.BooleanField(default=True)
+    enable_order_alerts = models.BooleanField(default=True)
+    enable_production_alerts = models.BooleanField(default=True)
     notes = models.TextField(blank=True)
 
     class Meta:

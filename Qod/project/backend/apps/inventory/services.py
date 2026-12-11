@@ -14,6 +14,7 @@ from apps.core.audit import record_audit_log
 from apps.core.decimal_utils import quantize_etb, quantize_qty
 from apps.core.exceptions import DomainError
 from apps.core.sequences import next_reference
+from apps.core.services import notify_low_stock_if_needed
 from apps.inventory.models import (
     FinishedProductMovement,
     FinishedProductStock,
@@ -218,6 +219,12 @@ def adjust_raw_material_stock(
                 "reference": ref,
             },
         )
+        notify_low_stock_if_needed(
+            stock=stock,
+            stock_kind="raw_material_stock",
+            actor=actor,
+            previous_quantity=balance_before,
+        )
         return stock, movement
 
 
@@ -312,6 +319,12 @@ def adjust_finished_product_stock(
                 "balance_after": str(balance_after),
                 "reference": ref,
             },
+        )
+        notify_low_stock_if_needed(
+            stock=stock,
+            stock_kind="finished_product_stock",
+            actor=actor,
+            previous_quantity=balance_before,
         )
         return stock, movement
 
@@ -441,6 +454,12 @@ def transfer_stock_between_branches(
                 transfer=transfer,
                 performed_by=actor,
             )
+            notify_low_stock_if_needed(
+                stock=src,
+                stock_kind="raw_material_stock",
+                actor=actor,
+                previous_quantity=src_before,
+            )
         else:
             assert variant is not None
             locked_fin_map: dict[Any, FinishedProductStock] = {}
@@ -515,6 +534,12 @@ def transfer_stock_between_branches(
                 note=note or f"Transfer from {from_branch.code}",
                 transfer=transfer,
                 performed_by=actor,
+            )
+            notify_low_stock_if_needed(
+                stock=src_fin,
+                stock_kind="finished_product_stock",
+                actor=actor,
+                previous_quantity=src_before,
             )
 
         record_audit_log(

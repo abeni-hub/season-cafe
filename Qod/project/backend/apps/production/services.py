@@ -8,13 +8,16 @@ from rest_framework import status
 from rest_framework.exceptions import PermissionDenied
 
 from apps.accounts.models import StaffProfile, User
+from apps.accounts.rbac import UserRole
 from apps.branches.models import Branch
 from apps.branches.services import get_or_create_branch_settings
 from apps.catalog.models import Product, ProductVariant
 from apps.core.audit import record_audit_log
 from apps.core.decimal_utils import quantize_etb, quantize_qty
 from apps.core.exceptions import DomainError
+from apps.core.models import NotificationCategory, NotificationUrgency
 from apps.core.sequences import next_reference
+from apps.core.services import create_notification, notify_low_stock_if_needed
 from apps.inventory.models import (
     FinishedProductMovement,
     FinishedProductStock,
@@ -461,6 +464,12 @@ def _consume_batch_ingredients(
             note=f"Consumed for batch {batch.reference} ({batch.variant.name})",
             performed_by=actor,
         )
+        notify_low_stock_if_needed(
+            stock=stock,
+            stock_kind="raw_material_stock",
+            actor=actor,
+            previous_quantity=before,
+        )
 
     batch.ingredients_consumed = True
     batch.actual_ingredient_cost_etb = quantize_etb(actual_total_cost)
@@ -624,6 +633,22 @@ def start_production_batch(
                 "actual_ingredient_cost_etb": str(locked.actual_ingredient_cost_etb),
             },
         )
+        create_notification(
+            category=NotificationCategory.PRODUCTION,
+            urgency=NotificationUrgency.NORMAL,
+            title=f"Production started: {locked.reference}",
+            message=(
+                f"Started batch {locked.reference} ({locked.variant.product.name} - "
+                f"{locked.variant.name}) for {locked.planned_quantity} units at {locked.branch.code}."
+            ),
+            branch=locked.branch,
+            target_route="/bms/production",
+            target_roles=[UserRole.OWNER, UserRole.MANAGER, UserRole.PRODUCTION_STAFF],
+            target_type="production_batch",
+            target_id=str(locked.id),
+            actor=actor,
+            metadata={"reference": locked.reference, "status": locked.status},
+        )
         return locked
 
 
@@ -727,6 +752,36 @@ def complete_production_batch(
                 "unit_cost_etb": str(locked.unit_cost_etb),
             },
         )
+        create_notification(
+            category=NotificationCategory.PRODUCTION,
+            urgency=(
+                NotificationUrgency.URGENT
+                if waste > Decimal("0.000")
+                else NotificationUrgency.NORMAL
+            ),
+            title=f"Production completed: {locked.reference}",
+            message=(
+                f"Completed batch {locked.reference} at {locked.branch.code}: "
+                f"{good} good, {waste} waste."
+            ),
+            branch=locked.branch,
+            target_route="/bms/production",
+            target_roles=[
+                UserRole.OWNER,
+                UserRole.MANAGER,
+                UserRole.CASHIER,
+                UserRole.PRODUCTION_STAFF,
+                UserRole.INVENTORY_STAFF,
+            ],
+            target_type="production_batch",
+            target_id=str(locked.id),
+            actor=actor,
+            metadata={
+                "reference": locked.reference,
+                "good_quantity": str(good),
+                "wastage_quantity": str(waste),
+            },
+        )
         return locked
 
 
@@ -792,6 +847,36 @@ def log_completed_production_batch(
             target_id=str(batch.id),
             branch=branch,
             request=request,
+            metadata={
+                "reference": batch.reference,
+                "good_quantity": str(good),
+                "wastage_quantity": str(waste),
+            },
+        )
+        create_notification(
+            category=NotificationCategory.PRODUCTION,
+            urgency=(
+                NotificationUrgency.URGENT
+                if waste > Decimal("0.000")
+                else NotificationUrgency.NORMAL
+            ),
+            title=f"Production logged: {batch.reference}",
+            message=(
+                f"Logged batch {batch.reference} at {branch.code}: "
+                f"{good} good, {waste} waste."
+            ),
+            branch=branch,
+            target_route="/bms/production",
+            target_roles=[
+                UserRole.OWNER,
+                UserRole.MANAGER,
+                UserRole.CASHIER,
+                UserRole.PRODUCTION_STAFF,
+                UserRole.INVENTORY_STAFF,
+            ],
+            target_type="production_batch",
+            target_id=str(batch.id),
+            actor=actor,
             metadata={
                 "reference": batch.reference,
                 "good_quantity": str(good),
@@ -889,6 +974,12 @@ def record_production_waste(
                     note=note or f"Production waste on {locked.reference}",
                     performed_by=actor,
                 )
+                notify_low_stock_if_needed(
+                    stock=stock,
+                    stock_kind="raw_material_stock",
+                    actor=actor,
+                    previous_quantity=before,
+                )
 
             locked.actual_ingredient_cost_etb = quantize_etb(
                 sum(
@@ -944,6 +1035,12 @@ def record_production_waste(
                 note=note or f"Finished output spoilage on {locked.reference}",
                 performed_by=actor,
             )
+            notify_low_stock_if_needed(
+                stock=fin_stock,
+                stock_kind="finished_product_stock",
+                actor=actor,
+                previous_quantity=before,
+            )
             locked.good_quantity = quantize_qty(locked.good_quantity - fin_waste)
             locked.wastage_quantity = quantize_qty(locked.wastage_quantity + fin_waste)
 
@@ -959,6 +1056,27 @@ def record_production_waste(
                 "reference": locked.reference,
                 "wastage_quantity": str(locked.wastage_quantity),
                 "actual_ingredient_cost_etb": str(locked.actual_ingredient_cost_etb),
+            },
+        )
+        create_notification(
+            category=NotificationCategory.PRODUCTION,
+            urgency=NotificationUrgency.URGENT,
+            title=f"Production waste recorded: {locked.reference}",
+            message=f"Waste/spoilage logged against batch {locked.reference} at {locked.branch.code}.",
+            branch=locked.branch,
+            target_route="/bms/production",
+            target_roles=[
+                UserRole.OWNER,
+                UserRole.MANAGER,
+                UserRole.PRODUCTION_STAFF,
+                UserRole.INVENTORY_STAFF,
+            ],
+            target_type="production_batch",
+            target_id=str(locked.id),
+            actor=actor,
+            metadata={
+                "reference": locked.reference,
+                "wastage_quantity": str(locked.wastage_quantity),
             },
         )
         return locked
@@ -1052,6 +1170,13 @@ def adjust_batch_consumption(
             note=note or f"Batch consumption adjustment ({locked.reference})",
             performed_by=actor,
         )
+        if stock_delta < Decimal("0.000"):
+            notify_low_stock_if_needed(
+                stock=stock,
+                stock_kind="raw_material_stock",
+                actor=actor,
+                previous_quantity=before,
+            )
 
         locked.ingredients_consumed = True
         locked.actual_ingredient_cost_etb = quantize_etb(
@@ -1148,6 +1273,19 @@ def cancel_production_batch(
             target_id=str(locked.id),
             branch=locked.branch,
             request=request,
+            metadata={"reference": locked.reference, "reason": reason},
+        )
+        create_notification(
+            category=NotificationCategory.PRODUCTION,
+            urgency=NotificationUrgency.URGENT,
+            title=f"Production cancelled: {locked.reference}",
+            message=f"Cancelled batch {locked.reference} at {locked.branch.code}.",
+            branch=locked.branch,
+            target_route="/bms/production",
+            target_roles=[UserRole.OWNER, UserRole.MANAGER, UserRole.PRODUCTION_STAFF],
+            target_type="production_batch",
+            target_id=str(locked.id),
+            actor=actor,
             metadata={"reference": locked.reference, "reason": reason},
         )
         return locked

@@ -9,9 +9,34 @@ from apps.core.audit import record_audit_log
 from apps.core.decimal_utils import quantize_etb, quantize_qty
 
 
+def _default_branch_settings_from_business() -> dict[str, Any]:
+    from apps.core.models import BusinessSettings
+
+    biz = BusinessSettings.objects.filter(singleton_key="default").first()
+    if biz is None:
+        return {}
+    return {
+        "daily_target_etb": biz.default_daily_target_etb,
+        "minimum_deposit_percent": biz.default_minimum_deposit_percent,
+        "max_staff_discount_percent": biz.default_max_staff_discount_percent,
+        "tax_rate_percent": biz.default_tax_rate_percent,
+        "prices_include_tax": biz.prices_include_tax,
+        "enable_low_stock_alerts": biz.enable_low_stock_alerts,
+        "enable_order_alerts": biz.enable_order_alerts,
+        "enable_production_alerts": biz.enable_production_alerts,
+    }
+
+
 def get_or_create_branch_settings(branch: Branch) -> BranchOperationalSettings:
     """Return existing operational settings for a branch, creating defaults if missing."""
-    settings_obj, _ = BranchOperationalSettings.objects.get_or_create(branch=branch)
+    settings_obj = BranchOperationalSettings.objects.filter(branch=branch).first()
+    if settings_obj is not None:
+        return settings_obj
+    defaults = _default_branch_settings_from_business()
+    settings_obj, _ = BranchOperationalSettings.objects.get_or_create(
+        branch=branch,
+        defaults=defaults,
+    )
     return settings_obj
 
 
@@ -25,7 +50,8 @@ def create_branch_with_settings(
     settings_data = validated_data.pop("operational_settings", None) or {}
     with transaction.atomic():
         branch = Branch.objects.create(**validated_data)
-        settings_payload = _normalize_settings_payload(settings_data)
+        settings_payload = _default_branch_settings_from_business()
+        settings_payload.update(_normalize_settings_payload(settings_data))
         BranchOperationalSettings.objects.create(branch=branch, **settings_payload)
 
         record_audit_log(

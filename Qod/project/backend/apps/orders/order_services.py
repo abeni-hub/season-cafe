@@ -9,13 +9,16 @@ from rest_framework import status
 from rest_framework.exceptions import PermissionDenied
 
 from apps.accounts.models import StaffProfile, User
+from apps.accounts.rbac import UserRole
 from apps.branches.models import Branch
 from apps.branches.services import get_or_create_branch_settings
 from apps.catalog.models import ProductVariant
 from apps.core.audit import record_audit_log
 from apps.core.decimal_utils import quantize_etb, quantize_qty
 from apps.core.exceptions import DomainError
+from apps.core.models import NotificationCategory, NotificationUrgency
 from apps.core.sequences import next_reference
+from apps.core.services import create_notification, notify_low_stock_if_needed
 from apps.finance.models import PaymentMethod, PaymentTransaction, PaymentTransactionType
 from apps.finance.services import (
     record_customer_order_payment,
@@ -586,6 +589,12 @@ def create_customer_order(
                 note=f"Order immediate shop deduction ({order.reference})",
                 performed_by=actor,
             )
+            notify_low_stock_if_needed(
+                stock=stock,
+                stock_kind="finished_product_stock",
+                actor=actor,
+                previous_quantity=balance_before,
+            )
 
         if deposit_etb > Decimal("0.00") and payment_details is not None:
             tx_type = (
@@ -636,6 +645,27 @@ def create_customer_order(
                 "total_etb": str(order.total_etb),
                 "paid_amount_etb": str(order.paid_amount_etb),
             },
+        )
+        create_roles = [UserRole.OWNER, UserRole.MANAGER, UserRole.CASHIER]
+        if order.status == OrderStatus.CONFIRMED:
+            create_roles.append(UserRole.PRODUCTION_STAFF)
+        create_notification(
+            category=NotificationCategory.ORDER,
+            urgency=(
+                NotificationUrgency.URGENT
+                if (order.is_overdue or order.delivery_date == timezone.localdate())
+                else NotificationUrgency.NORMAL
+            ),
+            title=f"New order {order.reference}",
+            message=f"Order {order.reference} for {order.customer_name} (ETB {order.total_etb}) is {order.status}.",
+            branch=branch,
+            secondary_branch=production_branch if production_branch.id != branch.id else None,
+            target_route=f"/bms/orders/{order.id}",
+            target_roles=create_roles,
+            target_type="customer_order",
+            target_id=str(order.id),
+            actor=actor,
+            metadata={"reference": order.reference, "status": order.status},
         )
         return order
 
@@ -868,6 +898,24 @@ def assign_order_production(
                 "assigned_staff_name": locked.assigned_staff_name,
             },
         )
+        create_notification(
+            category=NotificationCategory.ORDER,
+            urgency=NotificationUrgency.NORMAL,
+            title=f"Order assigned: {locked.reference}",
+            message=assignment_note,
+            branch=target_branch,
+            secondary_branch=locked.branch if locked.branch_id != target_branch.id else None,
+            target_route=f"/bms/orders/{locked.id}",
+            target_roles=[UserRole.OWNER, UserRole.MANAGER, UserRole.PRODUCTION_STAFF],
+            target_type="customer_order",
+            target_id=str(locked.id),
+            actor=actor,
+            metadata={
+                "reference": locked.reference,
+                "production_branch_code": target_branch.code,
+                "assigned_staff_name": locked.assigned_staff_name,
+            },
+        )
         return locked
 
 
@@ -991,6 +1039,29 @@ def transition_order_status(
                 "to_status": locked.status,
                 "override_reason": recorded_override,
             },
+        )
+        status_roles = [UserRole.OWNER, UserRole.MANAGER]
+        if locked.status in {OrderStatus.CONFIRMED, OrderStatus.IN_PRODUCTION}:
+            status_roles.append(UserRole.PRODUCTION_STAFF)
+        if locked.status in {OrderStatus.CONFIRMED, OrderStatus.READY, OrderStatus.FULFILLED}:
+            status_roles.append(UserRole.CASHIER)
+        create_notification(
+            category=NotificationCategory.ORDER,
+            urgency=(
+                NotificationUrgency.URGENT
+                if (locked.status == OrderStatus.READY or locked.is_overdue)
+                else NotificationUrgency.NORMAL
+            ),
+            title=f"Order {locked.status.replace('_', ' ')}: {locked.reference}",
+            message=f"Order {locked.reference} ({locked.customer_name}) transitioned from {prev_status} to {locked.status}.",
+            branch=locked.branch,
+            secondary_branch=locked.production_branch,
+            target_route=f"/bms/orders/{locked.id}",
+            target_roles=status_roles,
+            target_type="customer_order",
+            target_id=str(locked.id),
+            actor=actor,
+            metadata={"reference": locked.reference, "from_status": prev_status, "to_status": locked.status},
         )
         return locked
 
@@ -1140,6 +1211,38 @@ def advance_order_kitchen(
                 "to_kitchen_status": locked.kitchen_status,
                 "order_status": locked.status,
                 "override_reason": recorded_override,
+            },
+        )
+        kitchen_roles = [UserRole.OWNER, UserRole.MANAGER, UserRole.PRODUCTION_STAFF]
+        if locked.kitchen_status in {
+            KitchenOrderStatus.READY,
+            KitchenOrderStatus.DISPATCHED_TO_SHOP,
+            KitchenOrderStatus.RECEIVED_AT_SHOP,
+            KitchenOrderStatus.OUT_FOR_DELIVERY,
+            KitchenOrderStatus.DELIVERED,
+        }:
+            kitchen_roles.append(UserRole.CASHIER)
+        create_notification(
+            category=NotificationCategory.ORDER,
+            urgency=(
+                NotificationUrgency.URGENT
+                if locked.kitchen_status
+                in {KitchenOrderStatus.READY, KitchenOrderStatus.DISPATCHED_TO_SHOP}
+                else NotificationUrgency.NORMAL
+            ),
+            title=f"Kitchen update ({locked.kitchen_status.replace('_', ' ')}): {locked.reference}",
+            message=f"Order {locked.reference} kitchen status updated from {prev_kitchen or 'none'} to {locked.kitchen_status}.",
+            branch=locked.production_branch or locked.branch,
+            secondary_branch=locked.branch,
+            target_route=f"/bms/orders/{locked.id}",
+            target_roles=kitchen_roles,
+            target_type="customer_order",
+            target_id=str(locked.id),
+            actor=actor,
+            metadata={
+                "reference": locked.reference,
+                "from_kitchen_status": prev_kitchen,
+                "to_kitchen_status": locked.kitchen_status,
             },
         )
         return locked
@@ -1453,5 +1556,19 @@ def cancel_customer_order(
                 "reason": reason_text,
                 "refund_reference": refund_ref,
             },
+        )
+        create_notification(
+            category=NotificationCategory.ORDER,
+            urgency=NotificationUrgency.URGENT,
+            title=f"Order cancelled: {locked.reference}",
+            message=f"Order {locked.reference} ({locked.customer_name}) was cancelled: {reason_text}",
+            branch=locked.branch,
+            secondary_branch=locked.production_branch,
+            target_route=f"/bms/orders/{locked.id}",
+            target_roles=[UserRole.OWNER, UserRole.MANAGER, UserRole.CASHIER, UserRole.PRODUCTION_STAFF],
+            target_type="customer_order",
+            target_id=str(locked.id),
+            actor=actor,
+            metadata={"reference": locked.reference, "reason": reason_text},
         )
         return locked
