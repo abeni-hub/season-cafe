@@ -144,6 +144,7 @@ def test_raw_and_finished_stock_separation_calculations_and_negative_stock_rules
             "quantity_delta": "42.500",
             "reason": "opening_balance",
             "note": "Initial flour stock",
+            "idempotency_key": "raw-adjust-opening-1",
         },
         format="json",
     )
@@ -151,6 +152,18 @@ def test_raw_and_finished_stock_separation_calculations_and_negative_stock_rules
     assert add_raw.json()["stock"]["quantity"] == "42.500"
     assert add_raw.json()["movement"]["balance_before"] == "0.000"
     assert add_raw.json()["movement"]["balance_after"] == "42.500"
+    duplicate_add_raw = hq_client.post(
+        "/api/v1/inventory/raw-material-stocks/adjust/",
+        {
+            "branch_id": str(hq.id), "material_id": str(flour.id), "quantity_delta": "42.500",
+            "reason": "opening_balance", "note": "Initial flour stock",
+            "idempotency_key": "raw-adjust-opening-1",
+        },
+        format="json",
+    )
+    assert duplicate_add_raw.status_code == 200
+    assert duplicate_add_raw.json()["movement"]["id"] == add_raw.json()["movement"]["id"]
+    assert RawMaterialStock.objects.get(branch=hq, material=flour).quantity == Decimal("42.500")
 
     sub_raw = hq_client.post(
         "/api/v1/inventory/raw-material-stocks/adjust/",
@@ -291,16 +304,30 @@ def test_interbranch_stock_transfers_and_branch_isolation(inventory_env):
             "variant_id": str(variant.id),
             "quantity": "12",
             "note": "Morning café replenishment",
+            "idempotency_key": "finished-transfer-1",
         },
         format="json",
     )
     assert ok_trf.status_code == 201
     assert ok_trf.json()["reference"].startswith("TRF-")
+    duplicate_trf = multi_client.post(
+        "/api/v1/inventory/transfers/",
+        {
+            "stock_kind": StockKind.FINISHED_PRODUCT, "from_branch_id": str(hq.id),
+            "to_branch_id": str(bole.id), "variant_id": str(variant.id),
+            "quantity": "12", "note": "Morning café replenishment",
+            "idempotency_key": "finished-transfer-1",
+        },
+        format="json",
+    )
+    assert duplicate_trf.status_code == 201
+    assert duplicate_trf.json()["id"] == ok_trf.json()["id"]
 
     hq_stock = FinishedProductStock.objects.get(branch=hq, variant=variant)
     bole_stock = FinishedProductStock.objects.get(branch=bole, variant=variant)
     assert hq_stock.quantity == Decimal("3.000")
     assert bole_stock.quantity == Decimal("12.000")
+    assert FinishedProductMovement.objects.filter(transfer_id=ok_trf.json()["id"]).count() == 2
 
     # Traceable paired movements exist
     assert FinishedProductMovement.objects.filter(

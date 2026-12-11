@@ -144,6 +144,7 @@ def adjust_raw_material_stock(
     note: str = "",
     unit_cost_etb: Decimal | None = None,
     reorder_level: Decimal | None = None,
+    idempotency_key: str | None = None,
     request: HttpRequest | None = None,
 ) -> tuple[RawMaterialStock, RawMaterialMovement]:
     """Atomically adjust branch raw-material stock and append a traceable movement record."""
@@ -160,6 +161,15 @@ def adjust_raw_material_stock(
     resolved_cost = quantize_etb(unit_cost_etb if unit_cost_etb is not None else material.unit_cost_etb)
 
     with transaction.atomic():
+        key = (idempotency_key or "").strip() or None
+        if key:
+            prior = RawMaterialMovement.objects.filter(idempotency_key=key).first()
+            if prior:
+                if (prior.branch_id, prior.material_id, prior.quantity_delta, prior.reason, prior.note) != (
+                    branch.id, material.id, delta, reason, note
+                ):
+                    raise DomainError("This idempotency key was used for another adjustment.", code="idempotency_key_conflict")
+                return RawMaterialStock.objects.get(branch=branch, material=material), prior
         branch_settings = get_or_create_branch_settings(branch)
         stock, _ = RawMaterialStock.objects.select_for_update().get_or_create(
             branch=branch,
@@ -200,6 +210,7 @@ def adjust_raw_material_stock(
             balance_after=balance_after,
             unit_cost_etb=resolved_cost,
             reference=ref,
+            idempotency_key=key,
             note=note,
             performed_by=actor,
         )
@@ -239,6 +250,7 @@ def adjust_finished_product_stock(
     note: str = "",
     unit_cost_etb: Decimal | None = None,
     reorder_level: Decimal | None = None,
+    idempotency_key: str | None = None,
     request: HttpRequest | None = None,
 ) -> tuple[FinishedProductStock, FinishedProductMovement]:
     """Atomically adjust branch finished-product stock and append a traceable movement record."""
@@ -257,6 +269,15 @@ def adjust_finished_product_stock(
     )
 
     with transaction.atomic():
+        key = (idempotency_key or "").strip() or None
+        if key:
+            prior = FinishedProductMovement.objects.filter(idempotency_key=key).first()
+            if prior:
+                if (prior.branch_id, prior.variant_id, prior.quantity_delta, prior.reason, prior.note) != (
+                    branch.id, variant.id, delta, reason, note
+                ):
+                    raise DomainError("This idempotency key was used for another adjustment.", code="idempotency_key_conflict")
+                return FinishedProductStock.objects.get(branch=branch, variant=variant), prior
         branch_settings = get_or_create_branch_settings(branch)
         stock, _ = FinishedProductStock.objects.select_for_update().get_or_create(
             branch=branch,
@@ -301,6 +322,7 @@ def adjust_finished_product_stock(
             balance_after=balance_after,
             unit_cost_etb=resolved_cost,
             reference=ref,
+            idempotency_key=key,
             note=note,
             performed_by=actor,
         )
@@ -339,6 +361,7 @@ def transfer_stock_between_branches(
     raw_material: RawMaterial | None = None,
     variant: ProductVariant | None = None,
     note: str = "",
+    idempotency_key: str | None = None,
     request: HttpRequest | None = None,
 ) -> StockTransfer:
     """Atomically transfer raw material or finished product stock between two branches."""
@@ -378,6 +401,23 @@ def transfer_stock_between_branches(
         raise DomainError("Transfer quantity must be positive.", code="invalid_transfer_quantity")
 
     with transaction.atomic():
+        key = (idempotency_key or "").strip() or None
+        if key:
+            prior = StockTransfer.objects.filter(idempotency_key=key).first()
+            item_matches = (
+                prior is not None
+                and prior.stock_kind == stock_kind
+                and prior.from_branch_id == from_branch.id
+                and prior.to_branch_id == to_branch.id
+                and prior.raw_material_id == (raw_material.id if raw_material else None)
+                and prior.variant_id == (variant.id if variant else None)
+                and prior.quantity == qty
+                and prior.note == note
+            )
+            if prior:
+                if not item_matches:
+                    raise DomainError("This idempotency key was used for another transfer.", code="idempotency_key_conflict")
+                return prior
         from_settings = get_or_create_branch_settings(from_branch)
         get_or_create_branch_settings(to_branch)
         ref = next_reference("TRF")
@@ -419,6 +459,7 @@ def transfer_stock_between_branches(
 
             transfer = StockTransfer.objects.create(
                 reference=ref,
+                idempotency_key=key,
                 stock_kind=StockKind.RAW_MATERIAL,
                 from_branch=from_branch,
                 to_branch=to_branch,
@@ -497,6 +538,7 @@ def transfer_stock_between_branches(
 
             transfer = StockTransfer.objects.create(
                 reference=ref,
+                idempotency_key=key,
                 stock_kind=StockKind.FINISHED_PRODUCT,
                 from_branch=from_branch,
                 to_branch=to_branch,

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ArrowRight } from 'lucide-react';
-import { getProducts } from '@/services/api';
+import { catalogApi } from '@/services/catalogApi';
 import type { Product } from '@/types';
 import { ProductArt } from '@/components/shared/ProductArt';
 import { Reveal, StaggerGroup, StaggerItem } from '@/components/shared/Motion';
@@ -9,10 +9,7 @@ import { Link } from 'react-router-dom';
 
 export function ProductsPage() {
   const [products, setProducts] = useState<Product[] | null>(null);
-
-  useEffect(() => {
-    getProducts().then((p) => setProducts(p.filter((x) => x.visibleOnWebsite)));
-  }, []);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const categories: { key: Product['category'] | 'all'; label: string }[] = [
     { key: 'all', label: 'All' },
@@ -22,7 +19,22 @@ export function ProductsPage() {
   ];
   const [active, setActive] = useState<(typeof categories)[number]['key']>('all');
 
-  const filtered = products?.filter((p) => active === 'all' || p.category === active) ?? null;
+  useEffect(() => {
+    let cancelled = false;
+    setProducts(null);
+    setLoadError(null);
+    void catalogApi.listPublicProducts(active === 'all' ? undefined : { category__slug: active })
+      .then((rows) => { if (!cancelled) setProducts(rows); })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setProducts([]);
+          setLoadError(error instanceof Error ? error.message : 'Products could not be loaded.');
+        }
+      });
+    return () => { cancelled = true; };
+  }, [active]);
+
+  const filtered = products;
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-20">
@@ -54,7 +66,7 @@ export function ProductsPage() {
           {Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-96 rounded-card" />)}
         </div>
       ) : filtered.length === 0 ? (
-        <EmptyState title="No products in this category yet" description="Check back soon — our bakers are always refining." />
+        <EmptyState title={loadError ? 'Products are unavailable right now' : 'No products in this category yet'} description={loadError ?? 'Check back soon — our bakers are always refining.'} />
       ) : (
         <StaggerGroup className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
           {filtered.map((p) => (

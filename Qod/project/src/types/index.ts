@@ -47,7 +47,20 @@ export interface Product {
   imageUrl?: string;
   available: boolean;
   visibleOnWebsite: boolean;
-  category: 'custard' | 'pastry' | 'tart' | 'torta' | 'fasting';
+  category: string;
+  isActive?: boolean;
+  variants?: ProductVariant[];
+}
+
+export interface ProductVariant {
+  id: string;
+  sku: string;
+  name: string;
+  nameAm?: string;
+  price: number;
+  prepMinutes?: number;
+  isDefault: boolean;
+  isActive: boolean;
 }
 
 export type CustomOrderType = 'custom_cake' | 'corporate' | 'government' | 'bulk';
@@ -164,6 +177,7 @@ export interface Recipe {
 
 export interface Supplier {
   id: string;
+  branchId?: string;
   name: string;
   contactPerson?: string;
   phone?: string;
@@ -172,7 +186,7 @@ export interface Supplier {
   balanceDue: number;
 }
 
-export type PurchaseStatus = 'draft' | 'sent' | 'received' | 'paid';
+export type PurchaseStatus = 'draft' | 'sent' | 'received' | 'partially_paid' | 'paid' | 'cancelled';
 
 export interface PurchaseOrder {
   id: string;
@@ -184,6 +198,9 @@ export interface PurchaseOrder {
   status: PurchaseStatus;
   createdAt: string;
   receivedAt?: string;
+  branchId?: string;
+  paidAmount?: number;
+  balanceDue?: number;
 }
 
 export type ProductionStatus =

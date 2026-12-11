@@ -31,7 +31,7 @@ const emptyDraft: ProductDraft = {
 };
 
 export function ProductsManagePage() {
-  const { products, priceHistory, availableProductStock, createProduct, updateProduct } =
+  const { products, priceHistory, productCategories, productsLoading, productsError, reloadProducts, availableProductStock, createProduct, updateProduct, deleteProduct } =
     useAdminStore();
   const { hasPermission } = useAdminAuth();
   const { t, formatEtb, productName } = useI18n();
@@ -64,7 +64,7 @@ export function ProductsManagePage() {
     setModalOpen(true);
   };
 
-  const saveProduct = () => {
+  const saveProduct = async () => {
     const price = Number(draft.price);
     const prepMinutes = Number(draft.prepMinutes);
     if (!draft.name.trim() || !Number.isFinite(price) || price <= 0) {
@@ -73,33 +73,48 @@ export function ProductsManagePage() {
     }
 
     if (editing) {
-      updateProduct(editing.id, {
+      await updateProduct(editing.id, {
         name: draft.name.trim(),
         nameAm: draft.nameAm.trim() || draft.name.trim(),
         description: draft.description.trim(),
         price,
-        costPerUnit: editing.costPerUnit,
         prepMinutes: Number.isFinite(prepMinutes) ? prepMinutes : 45,
         category: draft.category,
         available: draft.available,
         visibleOnWebsite: draft.visibleOnWebsite,
       });
-      toast.push(`${draft.name.trim()} updated`, 'success');
     } else {
-      createProduct({
+      await createProduct({
         name: draft.name.trim(),
         nameAm: draft.nameAm.trim() || draft.name.trim(),
         description: draft.description.trim() || 'Freshly baked House patisserie.',
         price,
-        costPerUnit: Math.max(100, Math.round(price * 0.4)),
+        costPerUnit: 0,
         prepMinutes: Number.isFinite(prepMinutes) ? prepMinutes : 45,
         category: draft.category,
         available: draft.available,
         visibleOnWebsite: draft.visibleOnWebsite,
       });
-      toast.push(`${draft.name.trim()} added to catalogue`, 'success');
     }
     setModalOpen(false);
+    toast.push(`${draft.name.trim()} ${editing ? 'updated' : 'added to catalogue'}`, 'success');
+  };
+
+  const saveProductSafely = async () => {
+    try {
+      await saveProduct();
+    } catch (error) {
+      toast.push(error instanceof Error ? error.message : 'Catalog update failed.', 'error');
+    }
+  };
+
+  const updateProductSafely = async (id: string, patch: Partial<Product>, success: string) => {
+    try {
+      await updateProduct(id, patch);
+      toast.push(success, 'success');
+    } catch (error) {
+      toast.push(error instanceof Error ? error.message : 'Catalog update failed.', 'error');
+    }
   };
 
   return (
@@ -115,7 +130,9 @@ export function ProductsManagePage() {
           )
         }
       />
-      <DemoBanner />
+      {productsError && <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">{productsError} <Button size="sm" variant="outline" onClick={() => void reloadProducts()}>Retry</Button></div>}
+
+      {productsLoading ? <p className="py-10 text-center text-sm text-charcoal-muted">Loading catalog…</p> : products.length === 0 && !productsError ? <p className="py-10 text-center text-sm text-charcoal-muted">No products are available in the catalog.</p> : null}
 
       <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
         {products.map((p) => {
@@ -171,10 +188,8 @@ export function ProductsManagePage() {
                       size="sm"
                       variant="ghost"
                       onClick={() => {
-                        updateProduct(p.id, { available: !p.available });
-                        toast.push(
+                        void updateProductSafely(p.id, { available: !p.available },
                           `${productName(p)} marked ${!p.available ? 'available' : 'sold out'}`,
-                          'info'
                         );
                       }}
                     >
@@ -191,15 +206,14 @@ export function ProductsManagePage() {
                         )
                       }
                       onClick={() => {
-                        updateProduct(p.id, { visibleOnWebsite: !p.visibleOnWebsite });
-                        toast.push(
+                        void updateProductSafely(p.id, { visibleOnWebsite: !p.visibleOnWebsite },
                           `${productName(p)} ${!p.visibleOnWebsite ? 'visible' : 'hidden'} on website`,
-                          'info'
                         );
                       }}
                     >
                       {p.visibleOnWebsite ? 'Hide' : 'Show'}
                     </Button>
+                    <Button size="sm" variant="ghost" onClick={() => void deleteProduct(p.id).then(() => toast.push(`${productName(p)} deactivated`, 'success')).catch((error) => toast.push(error instanceof Error ? error.message : 'Could not deactivate product.', 'error'))}>Deactivate</Button>
                   </div>
                 )}
               </div>
@@ -235,14 +249,14 @@ export function ProductsManagePage() {
         open={modalOpen}
         onClose={() => setModalOpen(false)}
         title={editing ? t('products.editProduct') : t('products.addProduct')}
-        subtitle="Changes persist locally and update POS, Recipes, and public Website listings immediately."
+        subtitle="Changes are saved to the catalog and then reflected in the product list."
         size="lg"
         footer={
           <>
             <Button variant="ghost" onClick={() => setModalOpen(false)}>
               {t('action.cancel')}
             </Button>
-            <Button onClick={saveProduct}>{editing ? t('action.save') : t('action.create')}</Button>
+            <Button onClick={() => void saveProductSafely()}>{editing ? t('action.save') : t('action.create')}</Button>
           </>
         }
       >
@@ -269,11 +283,7 @@ export function ProductsManagePage() {
             value={draft.category}
             onChange={(e) => setDraft({ ...draft, category: e.target.value as Product['category'] })}
           >
-            <option value="custard">{t('cat.custard')}</option>
-            <option value="pastry">{t('cat.pastry')}</option>
-            <option value="tart">{t('cat.tart')}</option>
-            <option value="torta">{t('cat.torta')}</option>
-            <option value="fasting">{t('cat.fasting')}</option>
+            {productCategories.map((category) => <option key={category.id} value={category.slug}>{category.name}</option>)}
           </Select>
           <Input
             label={`Prep SLA (${t('pos.prepTime')})`}

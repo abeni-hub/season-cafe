@@ -161,6 +161,7 @@ class RawMaterialAdjustmentSerializer(serializers.Serializer):
     )
     reference = serializers.CharField(max_length=64, required=False, allow_blank=True)
     note = serializers.CharField(required=False, allow_blank=True, default="")
+    idempotency_key = serializers.CharField(max_length=128, required=False, allow_blank=True, default="")
     unit_cost_etb = serializers.DecimalField(
         max_digits=14,
         decimal_places=2,
@@ -199,6 +200,7 @@ class FinishedProductAdjustmentSerializer(serializers.Serializer):
     )
     reference = serializers.CharField(max_length=64, required=False, allow_blank=True)
     note = serializers.CharField(required=False, allow_blank=True, default="")
+    idempotency_key = serializers.CharField(max_length=128, required=False, allow_blank=True, default="")
     unit_cost_etb = serializers.DecimalField(
         max_digits=14,
         decimal_places=2,
@@ -359,6 +361,7 @@ class StockTransferCreateSerializer(serializers.Serializer):
     )
     quantity = serializers.DecimalField(max_digits=12, decimal_places=3)
     note = serializers.CharField(required=False, allow_blank=True, default="")
+    idempotency_key = serializers.CharField(max_length=128, required=False, allow_blank=True, default="")
 
 
 class LowStockAlertsResponseSerializer(serializers.Serializer):

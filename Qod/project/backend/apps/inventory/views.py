@@ -159,10 +159,12 @@ class RawMaterialStockViewSet(viewsets.ReadOnlyModelViewSet):
     def adjust(self, request: Request) -> Response:
         serializer = RawMaterialAdjustmentSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        data["idempotency_key"] = data.get("idempotency_key") or request.headers.get("Idempotency-Key", "")
         stock, movement = adjust_raw_material_stock(
             actor=request.user,
             request=request._request,
-            **serializer.validated_data,
+            **data,
         )
         return Response(
             {
@@ -242,6 +244,7 @@ class FinishedProductStockViewSet(viewsets.ReadOnlyModelViewSet):
         serializer = FinishedProductAdjustmentSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = dict(serializer.validated_data)
+        data["idempotency_key"] = data.get("idempotency_key") or request.headers.get("Idempotency-Key", "")
         variant = resolve_product_variant(
             variant=data.pop("variant", None),
             product=data.pop("product", None),
@@ -392,6 +395,7 @@ class StockTransferViewSet(viewsets.ModelViewSet):
         serializer = StockTransferCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = dict(serializer.validated_data)
+        data["idempotency_key"] = data.get("idempotency_key") or request.headers.get("Idempotency-Key", "")
 
         variant = None
         raw_material = data.pop("raw_material", None)
@@ -413,6 +417,7 @@ class StockTransferViewSet(viewsets.ModelViewSet):
             raw_material=raw_material,
             variant=variant,
             note=data.get("note", ""),
+            idempotency_key=data.get("idempotency_key") or None,
             request=request._request,
         )
         return Response(StockTransferSerializer(transfer).data, status=status.HTTP_201_CREATED)

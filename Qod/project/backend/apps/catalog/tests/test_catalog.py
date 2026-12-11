@@ -98,6 +98,34 @@ def test_catalog_categories_units_products_variants_and_price_history(catalog_us
     assert prod_data["variants"][0]["is_default"] is True
     assert prod_data["variants"][0]["price_etb"] == "850.00"
 
+    # Search and category filtering use the backend catalog query contract.
+    filtered = owner_client.get(
+        "/api/v1/catalog/products/",
+        {"search": "Vanilla", "category__slug": "custard"},
+    )
+    assert filtered.status_code == 200
+    assert filtered.json()["count"] == 1
+    assert filtered.json()["results"][0]["id"] == prod_data["id"]
+    wrong_category = owner_client.get(
+        "/api/v1/catalog/products/", {"category__slug": "pastry"}
+    )
+    assert wrong_category.status_code == 200
+    assert wrong_category.json()["count"] == 0
+
+    invalid_product = owner_client.post(
+        "/api/v1/catalog/products/",
+        {
+            "code": "invalid-price",
+            "category_id": cat_id,
+            "unit_id": unit_id,
+            "name": "Invalid Price",
+            "base_price_etb": "0.00",
+        },
+        format="json",
+    )
+    assert invalid_product.status_code == 400
+    assert "base_price_etb" in invalid_product.json()["error"]["details"]
+
     # Add a second variant (Whole Cake 2 kg)
     var_resp = owner_client.post(
         "/api/v1/catalog/variants/",

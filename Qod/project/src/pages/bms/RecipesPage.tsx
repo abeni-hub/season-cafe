@@ -1,29 +1,43 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CookingPot, Edit3, Plus, Trash2 } from 'lucide-react';
-import { PageHeader, DemoBanner } from '@/components/bms/shared';
+import { PageHeader } from '@/components/bms/shared';
 import { Badge, Button, Card, Input, Modal, Select, useToast } from '@/components/ui';
 import { useAdminStore } from '@/admin/store';
 import { useAdminAuth } from '@/admin/auth';
 import { useI18n } from '@/admin/i18n';
-import type { RecipeLine } from '@/types';
+import { productionApi, type RecipeRecord } from '@/services/productionApi';
 
 export function RecipesPage() {
-  const { products, recipes, inventory, updateRecipe } = useAdminStore();
+  const { products, rawMaterials, reloadInventory } = useAdminStore();
   const { hasPermission } = useAdminAuth();
   const { t, formatEtb, productName } = useI18n();
   const toast = useToast();
 
+  const [recipes, setRecipes] = useState<RecipeRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const reload = async () => {
+    setLoading(true); setError(null);
+    try { setRecipes(await productionApi.listRecipes()); }
+    catch { setRecipes([]); setError('Recipes could not be loaded from the server.'); }
+    finally { setLoading(false); }
+  };
+  useEffect(() => { void reload(); void reloadInventory(); }, [reloadInventory]);
+
   const [selectedId, setSelectedId] = useState(recipes[0]?.id ?? '');
   const [editOpen, setEditOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newVariantId, setNewVariantId] = useState('');
 
   const selected = recipes.find((r) => r.id === selectedId) ?? recipes[0];
-  const rawItems = inventory.filter((i) => i.category !== 'finished');
+  const rawItems = rawMaterials;
   const canManage = hasPermission('recipes.manage');
 
   const [yieldUnits, setYieldUnits] = useState('20');
   const [packCost, setPackCost] = useState('350');
   const [labourCost, setLabourCost] = useState('85');
-  const [draftLines, setDraftLines] = useState<RecipeLine[]>([]);
+  const [draftLines, setDraftLines] = useState<Array<{ itemId: string; itemName: string; quantity: number; unit: string }>>([]);
 
   const openEdit = () => {
     if (!selected) return;
@@ -34,34 +48,39 @@ export function RecipesPage() {
     setEditOpen(true);
   };
 
+  const openCreate = () => {
+    const variant = products.flatMap((product) => product.variants ?? []).find((item) => item.isActive && item.isDefault)
+      ?? products.flatMap((product) => product.variants ?? []).find((item) => item.isActive);
+    if (!variant) { toast.push('No active product variants are available.', 'error'); return; }
+    const first = rawItems[0];
+    setNewVariantId(variant.id); setYieldUnits('20'); setPackCost('0'); setLabourCost('0');
+    setDraftLines(first ? [{ itemId: first.id, itemName: first.name, quantity: 1, unit: first.unit }] : []);
+    setCreateOpen(true);
+  };
+
   const saveEdit = () => {
-    if (!selected) return;
     const validLines = draftLines.filter((l) => l.quantity > 0);
     if (!validLines.length) {
       toast.push('Include at least one ingredient line.', 'error');
       return;
     }
-    updateRecipe(selected.id, {
-      yieldUnits: Math.max(1, Number(yieldUnits || 1)),
-      packagingCostPerUnit: Math.max(0, Number(packCost || 0)),
-      labourCostPerUnit: Math.max(0, Number(labourCost || 0)),
-      lines: validLines,
-    });
-    setEditOpen(false);
-    toast.push('Recipe updated & unit cost synchronized', 'success');
+    setSaving(true);
+    const payload = {
+      yieldUnits: Number(yieldUnits), packagingCostPerUnit: Number(packCost), labourCostPerUnit: Number(labourCost),
+      lines: validLines.map((line) => ({ materialId: line.itemId, quantity: line.quantity })),
+    };
+    const request = createOpen
+      ? productionApi.createRecipe({ ...payload, variantId: newVariantId })
+      : selected ? productionApi.updateRecipe(selected.id, payload) : Promise.reject(new Error('No selected recipe'));
+    request.then((updated) => {
+      setRecipes((prev) => createOpen ? [...prev, updated] : prev.map((recipe) => recipe.id === updated.id ? updated : recipe));
+      setEditOpen(false); setCreateOpen(false); toast.push(createOpen ? 'Recipe created and costing synchronized.' : 'Recipe updated and costing synchronized.', 'success');
+    }).catch(() => toast.push('Recipe update failed. No changes were saved.', 'error')).finally(() => setSaving(false));
   };
 
   const costForRecipe = (rec: typeof selected) => {
     if (!rec) return { ingredientCost: 0, perUnit: 0, totalBatch: 0 };
-    const ingredientCost = rec.lines.reduce((sum, l) => {
-      const item = inventory.find((i) => i.id === l.itemId);
-      const unitEtb = item ? item.unitCostCents / 100 : 0;
-      return sum + unitEtb * l.quantity;
-    }, 0);
-    const yieldSafe = Math.max(1, rec.yieldUnits);
-    const perUnit = Math.round(ingredientCost / yieldSafe + rec.packagingCostPerUnit + rec.labourCostPerUnit);
-    const totalBatch = Math.round(ingredientCost + (rec.packagingCostPerUnit + rec.labourCostPerUnit) * yieldSafe);
-    return { ingredientCost: Math.round(ingredientCost), perUnit, totalBatch };
+    return { ingredientCost: rec.costing.ingredientBatchCost, perUnit: rec.costing.computedUnitCost, totalBatch: rec.costing.totalBatchCost };
   };
 
   const costing = costForRecipe(selected);
@@ -70,7 +89,9 @@ export function RecipesPage() {
   return (
     <div>
       <PageHeader title={t('recipes.title')} subtitle={t('recipes.subtitle')} />
-      <DemoBanner />
+      {canManage && <div className="mb-4 flex justify-end"><Button icon={<Plus className="w-4 h-4" />} onClick={openCreate}>New Recipe</Button></div>}
+      {error && <Card className="mb-4 p-4 text-sm text-red-800">{error} <Button size="sm" variant="outline" onClick={() => void reload()}>Retry</Button></Card>}
+      {loading && <p className="mb-3 text-sm text-charcoal-muted">Loading recipes…</p>}
 
       <div className="grid lg:grid-cols-[300px_1fr] gap-6">
         <Card className="p-3 h-fit space-y-1">
@@ -135,9 +156,8 @@ export function RecipesPage() {
                 </thead>
                 <tbody className="divide-y divide-beige-100">
                   {selected.lines.map((line, i) => {
-                    const item = inventory.find((inv) => inv.id === line.itemId);
-                    const unitCost = item ? Math.round(item.unitCostCents / 100) : 0;
-                    const lineTotal = Math.round(unitCost * line.quantity);
+                    const unitCost = line.unitCostEtb;
+                    const lineTotal = unitCost * line.quantity;
                     return (
                       <tr key={i}>
                         <td className="px-4 py-3 font-medium text-charcoal">{line.itemName}</td>
@@ -191,20 +211,21 @@ export function RecipesPage() {
       </div>
 
       <Modal
-        open={editOpen}
-        onClose={() => setEditOpen(false)}
-        title={`Edit Recipe · ${selected?.productName ?? ''}`}
+        open={editOpen || createOpen}
+        onClose={() => { setEditOpen(false); setCreateOpen(false); }}
+        title={createOpen ? 'Create Recipe' : `Edit Recipe · ${selected?.productName ?? ''}`}
         size="lg"
         footer={
           <>
-            <Button variant="ghost" onClick={() => setEditOpen(false)}>
+            <Button variant="ghost" onClick={() => { setEditOpen(false); setCreateOpen(false); }}>
               {t('action.cancel')}
             </Button>
-            <Button onClick={saveEdit}>{t('action.save')}</Button>
+            <Button disabled={saving} onClick={saveEdit}>{saving ? 'Saving…' : t('action.save')}</Button>
           </>
         }
       >
         <div className="space-y-4">
+          {createOpen && <Select label="Product variant" value={newVariantId} onChange={(e) => setNewVariantId(e.target.value)}>{products.flatMap((product) => (product.variants ?? []).filter((variant) => variant.isActive).map((variant) => <option key={variant.id} value={variant.id}>{product.name} · {variant.name}</option>))}</Select>}
           <div className="grid grid-cols-3 gap-3">
             <Input label="Yield (units)" type="number" min="1" value={yieldUnits} onChange={(e) => setYieldUnits(e.target.value)} />
             <Input label="Packaging / unit (ETB)" type="number" min="0" value={packCost} onChange={(e) => setPackCost(e.target.value)} />

@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { getProducts } from '@/services/api';
 import type { Product } from '@/types';
 
 export function ProductArt({ product, className = '', eager = false }: { product: Product; className?: string; eager?: boolean }) {
@@ -8,14 +7,9 @@ export function ProductArt({ product, className = '', eager = false }: { product
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    let cancelled = false;
-    getProducts().then((all) => {
-      if (cancelled) return;
-      const match = all.find((p) => p.id === product.id);
-      if (match?.imageUrl) setImageUrl(match.imageUrl);
-    });
-    return () => { cancelled = true; };
-  }, [product.id]);
+    setImageUrl(product.imageUrl);
+    setFailed(false);
+  }, [product.id, product.imageUrl]);
 
   const showImage = imageUrl && !failed;
 

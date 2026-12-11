@@ -25,13 +25,14 @@ import {
   toLegacyPaymentMethod,
   updateLedgerState,
 } from '@/admin/ledger';
+import { catalogApi } from '@/services/catalogApi';
 
 export const isApiConfigured = () => Boolean(import.meta.env.VITE_API_BASE_URL);
 
 const delay = <T,>(value: T): Promise<T> => Promise.resolve(value);
 
 export async function getProducts(): Promise<Product[]> {
-  return delay(readLedgerState().products);
+  return catalogApi.listPublicProducts();
 }
 
 export async function getCustomers(): Promise<Customer[]> {

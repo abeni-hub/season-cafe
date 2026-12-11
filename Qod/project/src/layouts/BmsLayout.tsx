@@ -81,7 +81,7 @@ export function BmsLayout() {
   const { currentUser, hasPermission, hasAnyPermission, signOut } = useAdminAuth();
   const {
     orders,
-    inventory,
+    lowStock,
     handovers,
     reportReminders,
     branches,
@@ -161,7 +161,10 @@ export function BmsLayout() {
       : role === 'owner'
         ? readyHandoverCount + requestedHandoverCount
         : readyHandoverCount;
-  const lowCafeCakesCount = inventory.filter((i) => i.category === 'finished' && i.cafeQty <= 3).length;
+  const lowStockCount = [
+    ...(lowStock?.rawMaterials ?? []),
+    ...(lowStock?.finishedProducts ?? []),
+  ].filter((row) => activeBranchId === 'all' || row.branchId === activeBranchId).length;
   const dueRemindersCount = reportReminders.filter((rem) => {
     if (!rem.active) return false;
     const due = computeReminderDue({
@@ -190,7 +193,7 @@ export function BmsLayout() {
       titleKey: 'nav.group.catalogue',
       items: [
         { to: '/bms/products', labelKey: 'nav.products', icon: <CakeSlice className="w-[17px] h-[17px]" />, permission: 'products.view' },
-        { to: '/bms/inventory', labelKey: 'nav.inventory', icon: <Boxes className="w-[17px] h-[17px]" />, permission: 'inventory.view', badge: lowCafeCakesCount, badgeTooltip: t('nav.tooltip.inventory') },
+        { to: '/bms/inventory', labelKey: 'nav.inventory', icon: <Boxes className="w-[17px] h-[17px]" />, permission: 'inventory.view', badge: lowStockCount, badgeTooltip: t('nav.tooltip.inventory') },
         { to: '/bms/recipes', labelKey: 'nav.recipes', icon: <CookingPot className="w-[17px] h-[17px]" />, permission: 'recipes.manage' },
       ],
     },

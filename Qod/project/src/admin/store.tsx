@@ -3,6 +3,9 @@ import { Outlet } from 'react-router-dom';
 import { useAdminAuth } from '@/admin/auth';
 import { accountsApi } from '@/services/accountsApi';
 import { branchesApi } from '@/services/branchesApi';
+import { catalogApi, type CatalogCategory } from '@/services/catalogApi';
+import { inventoryApi, type InventoryMovement, type InventoryStockRow, type InventoryTransfer, type LowStockResult, type RawMaterial } from '@/services/inventoryApi';
+import { purchasingApi, type SupplierPaymentRecord } from '@/services/purchasingApi';
 import { extractErrorMessage } from '@/services/http';
 import {
   applyFifoAddition,
@@ -179,6 +182,26 @@ interface CreateCustomOrderInput {
 
 interface StoreValue {
   products: Product[];
+  productsLoading: boolean;
+  productsError: string | null;
+  productCategories: CatalogCategory[];
+  reloadProducts: () => Promise<void>;
+  rawMaterials: RawMaterial[];
+  inventoryStockRows: InventoryStockRow[];
+  inventoryMovements: InventoryMovement[];
+  inventoryTransfers: InventoryTransfer[];
+  lowStock: LowStockResult | null;
+  inventoryLoading: boolean;
+  inventoryError: string | null;
+  reloadInventory: () => Promise<void>;
+  adjustStock: (input: {
+    kind: 'raw_material' | 'finished_product'; branchId: string; itemId: string;
+    variantId?: string; quantityDelta: number; reason: string; note?: string; idempotencyKey?: string;
+  }) => Promise<void>;
+  transferInventory: (input: {
+    kind: 'raw_material' | 'finished_product'; fromBranchId: string; toBranchId: string;
+    itemId: string; variantId?: string; quantity: number; note?: string; idempotencyKey?: string;
+  }) => Promise<InventoryTransfer>;
   priceHistory: PriceHistoryEntry[];
   orders: AdminOrder[];
   inventory: AdminInventoryItem[];
@@ -189,6 +212,10 @@ interface StoreValue {
   batches: ProductionBatch[];
   suppliers: Supplier[];
   purchaseOrders: PurchaseOrder[];
+  supplierPayments: SupplierPaymentRecord[];
+  purchasingLoading: boolean;
+  purchasingError: string | null;
+  reloadPurchasing: () => Promise<void>;
   transfers: StockTransfer[];
   customers: Customer[];
   expenses: Expense[];
@@ -254,17 +281,19 @@ interface StoreValue {
     wastage?: number;
   }) => ProductionBatch;
   advanceProductionBatch: (batchId: string) => ProductionBatch | undefined;
-  createProduct: (input: Omit<Product, 'id'>) => Product;
-  updateProduct: (id: string, patch: Partial<Product>) => void;
-  deleteProduct: (id: string) => void;
+  createProduct: (input: Omit<Product, 'id'>) => Promise<Product>;
+  updateProduct: (id: string, patch: Partial<Product>) => Promise<void>;
+  deleteProduct: (id: string) => Promise<void>;
   updateRecipe: (recipeId: string, next: Omit<Recipe, 'id' | 'productId' | 'productName'>) => void;
-  createSupplier: (input: Omit<Supplier, 'id'>) => Supplier;
+  createSupplier: (input: Omit<Supplier, 'id' | 'balanceDue'> & { branchId: string }) => Promise<Supplier>;
   createPurchaseOrder: (input: {
+    branchId: string;
     supplierId: string;
-    lines: { itemId: string; itemName: string; quantity: number; unitCost: number }[];
-  }) => PurchaseOrder | undefined;
-  receivePurchaseOrder: (poId: string) => ActionResult;
-  payPurchaseOrder: (poId: string, method: AdminPaymentMethod) => ActionResult;
+    lines: { itemId: string; quantity: number; unitCost: number }[];
+    idempotencyKey?: string;
+  }) => Promise<PurchaseOrder>;
+  receivePurchaseOrder: (poId: string) => Promise<PurchaseOrder>;
+  payPurchaseOrder: (poId: string, method: AdminPaymentMethod, idempotencyKey?: string) => Promise<SupplierPaymentRecord>;
   createCustomer: (input: Omit<Customer, 'id' | 'createdAt' | 'outstandingBalance' | 'totalOrders'>) => Customer;
   updateCustomer: (id: string, patch: Partial<Customer>) => void;
   recordExpense: (input: { description: string; category: ExpenseCategory; amount: number; paidTo?: string }) => Expense;
@@ -312,6 +341,21 @@ const StoreContext = createContext<StoreValue | null>(null);
 export function AdminStoreProvider({ children }: { children: ReactNode }) {
   const { currentUser, hasPermission } = useAdminAuth();
   const [state, setState] = useState<BmsLedgerState>(() => readLedgerState());
+  const [productsLoading, setProductsLoading] = useState(false);
+  const [productsError, setProductsError] = useState<string | null>(null);
+  const [productCategories, setProductCategories] = useState<CatalogCategory[]>([]);
+  const [rawMaterials, setRawMaterials] = useState<RawMaterial[]>([]);
+  const [inventoryStockRows, setInventoryStockRows] = useState<InventoryStockRow[]>([]);
+  const [inventoryMovements, setInventoryMovements] = useState<InventoryMovement[]>([]);
+  const [inventoryTransfers, setInventoryTransfers] = useState<InventoryTransfer[]>([]);
+  const [lowStock, setLowStock] = useState<LowStockResult | null>(null);
+  const [inventoryLoading, setInventoryLoading] = useState(false);
+  const [inventoryError, setInventoryError] = useState<string | null>(null);
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([]);
+  const [supplierPayments, setSupplierPayments] = useState<SupplierPaymentRecord[]>([]);
+  const [purchasingLoading, setPurchasingLoading] = useState(false);
+  const [purchasingError, setPurchasingError] = useState<string | null>(null);
   const [branches, setBranches] = useState<Branch[]>([]);
   const [branchesLoading, setBranchesLoading] = useState(false);
   const [branchesError, setBranchesError] = useState<string | null>(null);
@@ -370,6 +414,118 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
     }
   }, [currentUser]);
 
+  const reloadProducts = useCallback(async () => {
+    if (!currentUser || !hasPermission('products.view')) {
+      updateLedgerState((prev) => ({ ...prev, products: [], priceHistory: [] }));
+      setProductCategories([]);
+      setProductsError(null);
+      return;
+    }
+    setProductsLoading(true);
+    setProductsError(null);
+    try {
+      const products = await catalogApi.listProducts();
+      updateLedgerState((prev) => ({ ...prev, products, priceHistory: [] }));
+      const [categoriesResult, historyResult] = await Promise.allSettled([
+        catalogApi.listCategories(),
+        Promise.all(products.map((product) => catalogApi.listPriceHistory(product.id))),
+      ]);
+      if (categoriesResult.status === 'fulfilled') setProductCategories(categoriesResult.value);
+      else setProductCategories([]);
+      if (historyResult.status === 'fulfilled') {
+        const history = historyResult.value.flat().map((entry) => ({
+          ...entry,
+          productName: products.find((product) => product.id === entry.productId)?.name ?? '',
+        }));
+        updateLedgerState((prev) => ({ ...prev, priceHistory: history }));
+      }
+      if (categoriesResult.status === 'rejected') {
+        setProductsError(extractErrorMessage(categoriesResult.reason, 'Product categories could not be loaded.'));
+      }
+    } catch (err) {
+      updateLedgerState((prev) => ({ ...prev, products: [], priceHistory: [] }));
+      setProductsError(extractErrorMessage(err, 'Failed to load catalog products.'));
+    } finally {
+      setProductsLoading(false);
+    }
+  }, [currentUser, hasPermission]);
+
+  const reloadInventory = useCallback(async () => {
+    if (!currentUser) {
+      setRawMaterials([]); setInventoryStockRows([]); setInventoryMovements([]);
+      setInventoryTransfers([]); setLowStock(null); setInventoryError(null);
+      return;
+    }
+    setInventoryLoading(true);
+    setInventoryError(null);
+    const canViewRaw = ['inventory.manage', 'production.view', 'material_requests.view', 'material_requests.issue']
+      .some((permission) => hasPermission(permission as Parameters<typeof hasPermission>[0]));
+    const canViewFinished = hasPermission('inventory.view') || hasPermission('pos.use');
+    const tasks: Promise<unknown>[] = [
+      canViewRaw ? Promise.all([inventoryApi.listRawMaterials(), inventoryApi.listRawStock(), inventoryApi.listRawMovements()]) : Promise.resolve(null),
+      canViewFinished ? Promise.all([inventoryApi.listFinishedStock(), inventoryApi.listFinishedMovements()]) : Promise.resolve(null),
+      hasPermission('inventory.view') || hasPermission('transfers.manage') ? inventoryApi.listTransfers() : Promise.resolve(null),
+      hasPermission('inventory.view') || hasPermission('pos.use') ? inventoryApi.getLowStock() : Promise.resolve(null),
+    ];
+    const [rawResult, finishedResult, transferResult, lowResult] = await Promise.allSettled(tasks);
+    const errors: string[] = [];
+    if (rawResult.status === 'fulfilled' && rawResult.value) {
+      const [materials, stocks, movements] = rawResult.value as [RawMaterial[], InventoryStockRow[], InventoryMovement[]];
+      setRawMaterials(materials);
+      setInventoryStockRows((prev) => [...prev.filter((row) => row.kind !== 'raw_material'), ...stocks]);
+      setInventoryMovements((prev) => [...prev.filter((row) => row.kind !== 'raw_material'), ...movements]
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)));
+    } else if (rawResult.status === 'rejected') {
+      setRawMaterials([]);
+      setInventoryStockRows((prev) => prev.filter((row) => row.kind !== 'raw_material'));
+      setInventoryMovements((prev) => prev.filter((row) => row.kind !== 'raw_material'));
+      errors.push(extractErrorMessage(rawResult.reason, 'Raw material inventory failed to load.'));
+    }
+    if (finishedResult.status === 'fulfilled' && finishedResult.value) {
+      const [stocks, movements] = finishedResult.value as [InventoryStockRow[], InventoryMovement[]];
+      setInventoryStockRows((prev) => [...prev.filter((row) => row.kind !== 'finished_product'), ...stocks]);
+      setInventoryMovements((prev) => [...prev.filter((row) => row.kind !== 'finished_product'), ...movements]
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)));
+    } else if (finishedResult.status === 'rejected') {
+      setInventoryStockRows((prev) => prev.filter((row) => row.kind !== 'finished_product'));
+      setInventoryMovements((prev) => prev.filter((row) => row.kind !== 'finished_product'));
+      errors.push(extractErrorMessage(finishedResult.reason, 'Finished product inventory failed to load.'));
+    }
+    if (transferResult.status === 'fulfilled' && transferResult.value) setInventoryTransfers(transferResult.value as InventoryTransfer[]);
+    else if (transferResult.status === 'rejected') { setInventoryTransfers([]); errors.push(extractErrorMessage(transferResult.reason, 'Transfers failed to load.')); }
+    if (lowResult.status === 'fulfilled' && lowResult.value) setLowStock(lowResult.value as LowStockResult);
+    else if (lowResult.status === 'rejected') { setLowStock(null); errors.push(extractErrorMessage(lowResult.reason, 'Low-stock alerts failed to load.')); }
+    setInventoryError(errors.length ? errors.join(' ') : null);
+    setInventoryLoading(false);
+  }, [currentUser, hasPermission]);
+
+  const reloadPurchasing = useCallback(async () => {
+    if (!currentUser) {
+      setSuppliers([]); setPurchaseOrders([]); setSupplierPayments([]); setPurchasingError(null);
+      return;
+    }
+    setPurchasingLoading(true);
+    setPurchasingError(null);
+    const canViewSuppliers = ['inventory.manage', 'production.view', 'material_requests.view', 'material_requests.issue']
+      .some((permission) => hasPermission(permission as Parameters<typeof hasPermission>[0]));
+    const canViewSupplierPayments = ['finance.view', 'expenses.manage', 'inventory.manage', 'reports.view']
+      .some((permission) => hasPermission(permission as Parameters<typeof hasPermission>[0]));
+    const [suppliersResult, ordersResult, paymentsResult] = await Promise.allSettled([
+      canViewSuppliers ? purchasingApi.listSuppliers() : Promise.resolve([]),
+      purchasingApi.listPurchaseOrders(),
+      canViewSupplierPayments ? purchasingApi.listSupplierPayments() : Promise.resolve([]),
+    ]);
+    const errors: string[] = [];
+    if (suppliersResult.status === 'fulfilled') setSuppliers(suppliersResult.value);
+    else { setSuppliers([]); errors.push(extractErrorMessage(suppliersResult.reason, 'Suppliers failed to load.')); }
+    if (ordersResult.status === 'fulfilled') setPurchaseOrders(ordersResult.value);
+    else { setPurchaseOrders([]); errors.push(extractErrorMessage(ordersResult.reason, 'Purchase orders failed to load.')); }
+    if (paymentsResult.status === 'fulfilled') setSupplierPayments(paymentsResult.value);
+    else { setSupplierPayments([]); errors.push(extractErrorMessage(paymentsResult.reason, 'Supplier payment history failed to load.')); }
+    setPurchasingError(errors.length ? errors.join(' ') : null);
+    setPurchasingLoading(false);
+  }, [currentUser, hasPermission]);
+
   const reloadStaffProfiles = useCallback(async () => {
     if (!currentUser || !hasPermission('employees.manage')) {
       setStaffAttendance([]);
@@ -392,9 +548,18 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
     if (!currentUser) {
       setBranches([]);
       setStaffAttendance([]);
+      setRawMaterials([]); setInventoryStockRows([]); setInventoryMovements([]);
+      setInventoryTransfers([]); setLowStock(null); setSuppliers([]);
+      setPurchaseOrders([]); setSupplierPayments([]);
+      updateLedgerState((prev) => ({ ...prev, products: [], priceHistory: [] }));
+      setProductCategories([]);
+      setProductsError(null);
       return;
     }
     void reloadBranches();
+    void reloadProducts();
+    void reloadInventory();
+    void reloadPurchasing();
     if (hasPermission('employees.manage')) {
       void reloadStaffProfiles();
     } else {
@@ -602,6 +767,24 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
   const value = useMemo<StoreValue>(
     () => ({
       products: state.products,
+      productsLoading,
+      productsError,
+      productCategories,
+      reloadProducts,
+      rawMaterials,
+      inventoryStockRows,
+      inventoryMovements,
+      inventoryTransfers,
+      lowStock,
+      inventoryLoading,
+      inventoryError,
+      reloadInventory,
+      suppliers,
+      purchaseOrders,
+      supplierPayments,
+      purchasingLoading,
+      purchasingError,
+      reloadPurchasing,
       priceHistory: state.priceHistory,
       orders: selectRoleSafeOrders(
         state.orders,
@@ -615,8 +798,6 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
       requests: state.requests,
       handovers: state.handovers,
       batches: state.batches,
-      suppliers: state.suppliers,
-      purchaseOrders: state.purchaseOrders,
       transfers: state.transfers,
       customers: state.customers,
       expenses: state.expenses,
@@ -644,6 +825,32 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
       setSoundEnabled,
       playTestChime: (urgency = 'normal') => triggerAlertChime(urgency),
       availableProductStock,
+      adjustStock: async (input) => {
+        if (!Number.isFinite(input.quantityDelta) || input.quantityDelta === 0) {
+          throw new Error('Enter a non-zero quantity adjustment.');
+        }
+        if (input.kind === 'raw_material') {
+          await inventoryApi.adjustRawMaterial({
+            branchId: input.branchId, materialId: input.itemId,
+            quantityDelta: input.quantityDelta, reason: input.reason, note: input.note, idempotencyKey: input.idempotencyKey,
+          });
+        } else {
+          if (!input.variantId) throw new Error('Choose an active product variant.');
+          await inventoryApi.adjustFinishedProduct({
+            branchId: input.branchId, productId: input.itemId, variantId: input.variantId,
+            quantityDelta: input.quantityDelta, reason: input.reason, note: input.note, idempotencyKey: input.idempotencyKey,
+          });
+        }
+        await reloadInventory();
+      },
+      transferInventory: async (input) => {
+        if (input.fromBranchId === input.toBranchId) throw new Error('Source and destination branches must differ.');
+        if (!Number.isFinite(input.quantity) || input.quantity <= 0) throw new Error('Enter a positive transfer quantity.');
+        if (input.kind === 'finished_product' && !input.variantId) throw new Error('Choose an active product variant.');
+        const transfer = await inventoryApi.transfer(input);
+        await reloadInventory();
+        return transfer;
+      },
 
       createSale: (input) => {
         if (!input.cart.length) return { ok: false, error: 'Cart is empty.' };
@@ -1994,18 +2201,11 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
         return updated;
       },
 
-      createProduct: (input) => {
-        const slug =
-          input.name
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, '-')
-            .replace(/^-|-$/g, '') || `prod-${Date.now()}`;
-        let created!: Product;
+      createProduct: async (input) => {
+        const created = await catalogApi.createProduct(input);
         updateLedgerState((prev) => {
-          const uniqueId = prev.products.some((p) => p.id === slug) ? `${slug}-${Date.now()}` : slug;
-          created = { ...input, id: uniqueId };
           const finishedItem: AdminInventoryItem = {
-            id: `fin-${uniqueId}`,
+            id: `fin-${created.id}`,
             name: created.name,
             category: 'finished',
             unit: 'pcs',
@@ -2015,8 +2215,8 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
             unitCostCents: created.costPerUnit * 100,
           };
           const recipe: Recipe = {
-            id: `rec-${uniqueId}`,
-            productId: uniqueId,
+            id: `rec-${created.id}`,
+            productId: created.id,
             productName: created.name,
             yieldUnits: 20,
             lines: [{ itemId: 'inv-flour', itemName: 'Cake flour', quantity: 2, unit: 'kg' }],
@@ -2026,12 +2226,12 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
           return pushActivity(
             {
               ...prev,
-              products: [...prev.products, created],
+              products: [...prev.products.filter((product) => product.id !== created.id), created],
               inventory: [...prev.inventory, finishedItem],
               branchStocks: Object.fromEntries(
                 prev.branches.map((branch) => [
                   branch.id,
-                  { ...(prev.branchStocks[branch.id] ?? {}), [uniqueId]: 0 },
+                  { ...(prev.branchStocks[branch.id] ?? {}), [created.id]: 0 },
                 ])
               ),
               recipes: [...prev.recipes, recipe],
@@ -2043,59 +2243,44 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
         return created;
       },
 
-      updateProduct: (id, patch) => {
-        updateLedgerState((prev) => {
-          const existing = prev.products.find((p) => p.id === id);
-          if (!existing) return prev;
-          const updated = { ...existing, ...patch };
-          const priceChanged = typeof patch.price === 'number' && patch.price !== existing.price;
-          const nextHistory = priceChanged
-            ? [
-                {
-                  id: `ph-${Date.now()}`,
-                  productId: id,
-                  productName: updated.name,
-                  oldPrice: existing.price,
-                  newPrice: updated.price,
-                  changedBy: actor,
-                  changedAt: new Date().toISOString(),
-                },
-                ...prev.priceHistory,
-              ]
-            : prev.priceHistory;
-
-          return pushActivity(
-            {
+      updateProduct: async (id, patch) => {
+        const existing = state.products.find((product) => product.id === id);
+        if (!existing) throw new Error('Product no longer exists. Reload the catalog and try again.');
+        const updated = await catalogApi.updateProduct(id, existing, patch);
+        updateLedgerState((prev) => pushActivity({
+          ...prev,
+          products: prev.products.map((product) => product.id === id ? updated : product).filter((product) => product.isActive !== false),
+          inventory: prev.inventory.map((item) => item.id === `fin-${id}`
+            ? { ...item, name: updated.name, unitCostCents: updated.costPerUnit * 100 }
+            : item),
+          priceHistory: prev.priceHistory.map((entry) => entry.productId === id
+            ? { ...entry, productName: updated.name }
+            : entry),
+        }, 'updated product', updated.name));
+        if (patch.price !== undefined) {
+          try {
+            const history = await catalogApi.listPriceHistory(id);
+            updateLedgerState((prev) => ({
               ...prev,
-              products: prev.products.map((p) => (p.id === id ? updated : p)),
-              inventory: prev.inventory.map((item) =>
-                item.id === `fin-${id}`
-                  ? { ...item, name: updated.name, unitCostCents: updated.costPerUnit * 100 }
-                  : item
-              ),
-              priceHistory: nextHistory,
-            },
-            'updated product',
-            updated.name
-          );
-        });
+              priceHistory: [
+                ...history.map((entry) => ({ ...entry, productName: updated.name })),
+                ...prev.priceHistory.filter((entry) => entry.productId !== id),
+              ],
+            }));
+          } catch {
+            // The product update is already confirmed; a history read failure does not roll it back.
+          }
+        }
       },
 
-      deleteProduct: (id) => {
-        updateLedgerState((prev) => {
-          const existing = prev.products.find((p) => p.id === id);
-          if (!existing) return prev;
-          return pushActivity(
-            {
-              ...prev,
-              products: prev.products.map((p) =>
-                p.id === id ? { ...p, available: false, visibleOnWebsite: false } : p
-              ),
-            },
-            'archived product',
-            existing.name
-          );
-        });
+      deleteProduct: async (id) => {
+        const existing = state.products.find((product) => product.id === id);
+        if (!existing) return;
+        const archived = await catalogApi.deactivateProduct(id, existing);
+        updateLedgerState((prev) => pushActivity({
+          ...prev,
+          products: prev.products.filter((product) => product.id !== id),
+        }, 'deactivated product', archived.name));
       },
 
       updateRecipe: (recipeId, nextRecipe) => {
@@ -2129,122 +2314,31 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
         });
       },
 
-      createSupplier: (input) => {
-        let created!: Supplier;
-        updateLedgerState((prev) => {
-          created = { ...input, id: `sup-${Date.now()}` };
-          return pushActivity(
-            { ...prev, suppliers: [...prev.suppliers, created] },
-            'added supplier',
-            created.name
-          );
-        });
+      createSupplier: async (input) => {
+        const created = await purchasingApi.createSupplier(input);
+        setSuppliers((prev) => [created, ...prev.filter((supplier) => supplier.id !== created.id)]);
         return created;
       },
 
-      createPurchaseOrder: ({ supplierId, lines }) => {
-        if (!lines.length) return undefined;
-        let created: PurchaseOrder | undefined;
-        updateLedgerState((prev) => {
-          const supplier = prev.suppliers.find((s) => s.id === supplierId);
-          if (!supplier) return prev;
-          const total = lines.reduce((sum, l) => sum + l.quantity * l.unitCost, 0);
-          const reference = `PO-${3304 + prev.purchaseOrders.length}`;
-          created = {
-            id: `po-${Date.now()}`,
-            reference,
-            supplierId,
-            supplierName: supplier.name,
-            lines,
-            total,
-            status: 'sent',
-            createdAt: new Date().toISOString().slice(0, 10),
-          };
-          return pushActivity(
-            { ...prev, purchaseOrders: [created, ...prev.purchaseOrders] },
-            'created purchase order',
-            `${reference} · ${supplier.name}`
-          );
-        });
+      createPurchaseOrder: async (input) => {
+        if (!input.lines.length) throw new Error('Add at least one purchase order line.');
+        const created = await purchasingApi.createPurchaseOrder(input);
+        setPurchaseOrders((prev) => [created, ...prev.filter((po) => po.id !== created.id)]);
         return created;
       },
 
-      receivePurchaseOrder: (poId) => {
-        let outcome: ActionResult = { ok: false, error: 'Purchase order not found.' };
-        updateLedgerState((prev) => {
-          const po = prev.purchaseOrders.find((p) => p.id === poId);
-          if (!po || po.status === 'received' || po.status === 'paid') {
-            outcome = { ok: false, error: 'Purchase order already received.' };
-            return prev;
-          }
-          let next = prev;
-          for (const line of po.lines) {
-            next = applyFifoAddition(next, {
-              itemId: line.itemId,
-              location: 'home_bakery',
-              quantity: line.quantity,
-              unitCostCents: line.unitCost * 100,
-              sourceRef: po.reference,
-              reason: 'purchase_receipt',
-              note: `Received from ${po.supplierName}`,
-            });
-          }
-          next = {
-            ...next,
-            purchaseOrders: next.purchaseOrders.map((p) =>
-              p.id === poId ? { ...p, status: 'received', receivedAt: new Date().toISOString().slice(0, 10) } : p
-            ),
-            suppliers: next.suppliers.map((s) =>
-              s.id === po.supplierId ? { ...s, balanceDue: s.balanceDue + po.total } : s
-            ),
-          };
-          next = pushNotif(
-            next,
-            'kitchen',
-            'Ingredients received at Home Bakery',
-            `${po.reference} from ${po.supplierName} logged into FIFO lots.`,
-            '/bms/inventory'
-          );
-          next = pushActivity(next, 'received PO into FIFO', po.reference);
-          outcome = { ok: true };
-          return next;
-        });
-        return outcome;
+      receivePurchaseOrder: async (poId) => {
+        const received = await purchasingApi.receivePurchaseOrder(poId);
+        setPurchaseOrders((prev) => prev.map((po) => po.id === poId ? received : po));
+        await reloadInventory();
+        return received;
       },
 
-      payPurchaseOrder: (poId, method) => {
-        let outcome: ActionResult = { ok: false, error: 'Purchase order not found.' };
-        const now = new Date().toISOString();
-        updateLedgerState((prev) => {
-          const po = prev.purchaseOrders.find((p) => p.id === poId);
-          if (!po || po.status === 'paid') {
-            outcome = { ok: false, error: 'Purchase order is already paid.' };
-            return prev;
-          }
-          const expense: Expense = {
-            id: `exp-${Date.now()}`,
-            description: `Supplier settlement · ${po.reference} (${method})`,
-            category: 'ingredients',
-            amount: po.total,
-            paidTo: po.supplierName,
-            createdAt: now.slice(0, 10),
-            recordedBy: actor,
-          };
-          outcome = { ok: true };
-          return pushActivity(
-            {
-              ...prev,
-              purchaseOrders: prev.purchaseOrders.map((p) => (p.id === poId ? { ...p, status: 'paid' } : p)),
-              suppliers: prev.suppliers.map((s) =>
-                s.id === po.supplierId ? { ...s, balanceDue: Math.max(0, s.balanceDue - po.total) } : s
-              ),
-              expenses: [expense, ...prev.expenses],
-            },
-            'settled supplier PO',
-            `${po.reference} · ETB ${po.total.toLocaleString()}`
-          );
-        });
-        return outcome;
+      payPurchaseOrder: async (poId, method, idempotencyKey) => {
+        const payment = await purchasingApi.payPurchaseOrder(poId, method, idempotencyKey);
+        setSupplierPayments((prev) => [payment, ...prev.filter((item) => item.id !== payment.id)]);
+        await reloadPurchasing();
+        return payment;
       },
 
       createCustomer: (input) => {
@@ -2636,6 +2730,24 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
     }),
     [
       state,
+      productsLoading,
+      productsError,
+      productCategories,
+      reloadProducts,
+      rawMaterials,
+      inventoryStockRows,
+      inventoryMovements,
+      inventoryTransfers,
+      lowStock,
+      inventoryLoading,
+      inventoryError,
+      reloadInventory,
+      suppliers,
+      purchaseOrders,
+      supplierPayments,
+      purchasingLoading,
+      purchasingError,
+      reloadPurchasing,
       branches,
       branchesLoading,
       branchesError,

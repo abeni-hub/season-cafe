@@ -187,6 +187,7 @@ class StockTransfer(UUIDModel, TimestampedModel):
     """Inter-branch stock transfer linking outgoing and incoming movements."""
 
     reference = models.CharField(max_length=32, unique=True)
+    idempotency_key = models.CharField(max_length=128, unique=True, null=True, blank=True)
     stock_kind = models.CharField(max_length=20, choices=StockKind.choices)
     from_branch = models.ForeignKey(
         "branches.Branch",
@@ -264,6 +265,7 @@ class RawMaterialMovement(UUIDModel):
     balance_after = models.DecimalField(max_digits=12, decimal_places=3)
     unit_cost_etb = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0.00"))
     reference = models.CharField(max_length=64, db_index=True)
+    idempotency_key = models.CharField(max_length=128, unique=True, null=True, blank=True)
     note = models.TextField(blank=True)
     transfer = models.ForeignKey(
         StockTransfer,
@@ -315,6 +317,7 @@ class FinishedProductMovement(UUIDModel):
     balance_after = models.DecimalField(max_digits=12, decimal_places=3)
     unit_cost_etb = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0.00"))
     reference = models.CharField(max_length=64, db_index=True)
+    idempotency_key = models.CharField(max_length=128, unique=True, null=True, blank=True)
     note = models.TextField(blank=True)
     transfer = models.ForeignKey(
         StockTransfer,

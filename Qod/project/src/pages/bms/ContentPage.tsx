@@ -102,11 +102,9 @@ export function ContentPage() {
                     size="sm"
                     variant={p.visibleOnWebsite ? 'secondary' : 'outline'}
                     onClick={() => {
-                      updateProduct(p.id, { visibleOnWebsite: !p.visibleOnWebsite });
-                      toast.push(
-                        `${productName(p)} ${!p.visibleOnWebsite ? 'shown' : 'hidden'} on website`,
-                        'info'
-                      );
+                      void updateProduct(p.id, { visibleOnWebsite: !p.visibleOnWebsite })
+                        .then(() => toast.push(`${productName(p)} ${!p.visibleOnWebsite ? 'shown' : 'hidden'} on website`, 'success'))
+                        .catch((error: unknown) => toast.push(error instanceof Error ? error.message : 'Catalog update failed.', 'error'));
                     }}
                   >
                     {p.visibleOnWebsite ? 'Visible' : 'Hidden'}

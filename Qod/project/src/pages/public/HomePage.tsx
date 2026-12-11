@@ -23,10 +23,14 @@ function SectionHeading({ eyebrow, title, center = false }: { eyebrow: string; t
 
 export function HomePage() {
   const [products, setProducts] = useState<Product[] | null>(null);
+  const [productsError, setProductsError] = useState(false);
   const reduced = useReducedMotion();
 
   useEffect(() => {
-    getProducts().then(setProducts);
+    getProducts().then(setProducts).catch(() => {
+      setProductsError(true);
+      setProducts([]);
+    });
   }, []);
 
   return (
@@ -147,6 +151,7 @@ export function HomePage() {
             )
           )}
         </StaggerGroup>
+        {productsError && <p role="status" className="mt-4 text-center text-sm text-charcoal-muted">Products could not be loaded. Please try again later.</p>}
       </section>
 
       {/* ── Brand story (editorial split with parallax image) ──────── */}
