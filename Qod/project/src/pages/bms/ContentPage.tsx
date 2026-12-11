@@ -1,9 +1,8 @@
 import { useState } from 'react';
 import { CheckCircle2, Globe2, Mail, RotateCcw, Save } from 'lucide-react';
-import { PageHeader, DemoBanner, dateTimeLabel } from '@/components/bms/shared';
+import { PageHeader, dateTimeLabel } from '@/components/bms/shared';
 import { Badge, Button, Card, CardHeader, Input, Tabs, Textarea, useToast } from '@/components/ui';
 import { useAdminStore } from '@/admin/store';
-import { useAdminAuth } from '@/admin/auth';
 import { useI18n } from '@/admin/i18n';
 
 export function ContentPage() {
@@ -16,7 +15,6 @@ export function ContentPage() {
     markInquiryHandled,
     resetDemoData,
   } = useAdminStore();
-  const { resetDemoAccounts } = useAdminAuth();
   const { t, formatEtb, productName } = useI18n();
   const toast = useToast();
 
@@ -42,8 +40,7 @@ export function ContentPage() {
 
   const handleResetAll = () => {
     resetDemoData();
-    resetDemoAccounts();
-    toast.push('All demo data and accounts restored to defaults.', 'info');
+    toast.push('Website content settings restored to defaults.', 'info');
   };
 
   return (
@@ -57,7 +54,6 @@ export function ContentPage() {
           </Button>
         }
       />
-      <DemoBanner />
 
       <div className="mb-6">
         <Tabs

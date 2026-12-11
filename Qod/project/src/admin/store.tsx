@@ -1,6 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Outlet } from 'react-router-dom';
 import { useAdminAuth } from '@/admin/auth';
+import { accountsApi } from '@/services/accountsApi';
+import { branchesApi } from '@/services/branchesApi';
+import { extractErrorMessage } from '@/services/http';
 import {
   applyFifoAddition,
   applyFifoConsumption,
@@ -23,7 +26,9 @@ import type {
   AdminPaymentMethod,
   AdminRole,
   AdminStockMovement,
+  BackendRole,
   Branch,
+  BranchOperationalSettings,
   Customer,
   CustomOrderType,
   Expense,
@@ -45,6 +50,7 @@ import type {
   Supplier,
   WebsiteInquiry,
   WebsiteSettings,
+  WeekdayKey,
 } from '@/types';
 
 export type { AdminInventoryItem };
@@ -193,8 +199,14 @@ interface StoreValue {
   activities: AdminActivity[];
   movements: AdminStockMovement[];
   staffAttendance: StaffAttendanceMember[];
+  staffLoading: boolean;
+  staffError: string | null;
+  reloadStaffProfiles: () => Promise<void>;
   reportReminders: ReportReminder[];
   branches: Branch[];
+  branchesLoading: boolean;
+  branchesError: string | null;
+  reloadBranches: () => Promise<void>;
   activeBranchId: string;
   branchStocks: Record<string, Record<string, number>>;
   dailyTargetEtb: number;
@@ -261,9 +273,14 @@ interface StoreValue {
   markNotificationRead: (id: string) => void;
   markAllNotificationsRead: (department: AdminRole) => void;
   upsertStaffAttendance: (
-    input: Omit<StaffAttendanceMember, 'id' | 'lastUpdatedDate'> & { id?: string }
-  ) => void;
-  deleteStaffAttendance: (id: string) => void;
+    input: Omit<StaffAttendanceMember, 'id' | 'lastUpdatedDate'> & { id?: string; role?: BackendRole }
+  ) => Promise<StaffAttendanceMember>;
+  setStaffTodayStatus: (
+    id: string,
+    todayStatus: StaffAttendanceMember['todayStatus'],
+    restDay?: WeekdayKey
+  ) => Promise<StaffAttendanceMember>;
+  deleteStaffAttendance: (id: string) => Promise<void>;
   createReportReminder: (
     input: Omit<ReportReminder, 'id' | 'completedPeriodKeys' | 'createdAt'>
   ) => ReportReminder;
@@ -271,8 +288,12 @@ interface StoreValue {
   markReminderCompleted: (id: string, periodKey: string) => void;
   deleteReportReminder: (id: string) => void;
   setActiveBranch: (branchId: string) => void;
-  createBranch: (input: Omit<Branch, 'id' | 'createdAt'>) => Branch;
-  updateBranch: (id: string, patch: Partial<Branch>) => void;
+  createBranch: (input: Omit<Branch, 'id' | 'createdAt'>) => Promise<Branch>;
+  updateBranch: (id: string, patch: Partial<Branch>) => Promise<Branch>;
+  updateBranchOperationalSettings: (
+    branchId: string,
+    patch: Partial<BranchOperationalSettings>
+  ) => Promise<BranchOperationalSettings>;
   transferProductToBranch: (input: {
     productId: string;
     toBranchId: string;
@@ -289,8 +310,18 @@ interface StoreValue {
 const StoreContext = createContext<StoreValue | null>(null);
 
 export function AdminStoreProvider({ children }: { children: ReactNode }) {
-  const { currentUser } = useAdminAuth();
+  const { currentUser, hasPermission } = useAdminAuth();
   const [state, setState] = useState<BmsLedgerState>(() => readLedgerState());
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [branchesLoading, setBranchesLoading] = useState(false);
+  const [branchesError, setBranchesError] = useState<string | null>(null);
+  const [staffAttendance, setStaffAttendance] = useState<StaffAttendanceMember[]>([]);
+  const [staffLoading, setStaffLoading] = useState(false);
+  const [staffError, setStaffError] = useState<string | null>(null);
+  const [activeBranchIdState, setActiveBranchIdState] = useState<string>(() => {
+    if (typeof window === 'undefined') return 'all';
+    return window.sessionStorage.getItem('season-cake-active-branch') || 'all';
+  });
   const [soundEnabled, setSoundEnabledState] = useState<boolean>(() => {
     if (typeof window === 'undefined') return true;
     return window.localStorage.getItem(SOUND_PREF_KEY) !== 'false';
@@ -299,6 +330,69 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     return subscribeLedger((next) => setState(next));
   }, []);
+
+  const reloadBranches = useCallback(async () => {
+    if (!currentUser) {
+      setBranches([]);
+      setBranchesError(null);
+      return;
+    }
+    setBranchesLoading(true);
+    setBranchesError(null);
+    try {
+      const list = await branchesApi.listBranches(Boolean(currentUser.hasGlobalBranchAccess));
+      setBranches(list);
+      setActiveBranchIdState((prev) => {
+        if (currentUser.hasGlobalBranchAccess) {
+          if (prev === 'all' || list.some((b) => b.id === prev)) return prev;
+          return 'all';
+        }
+        const allowed = new Set(
+          list.map((b) => b.id).concat(currentUser.authorizedBranchIds ?? [])
+        );
+        if (prev && prev !== 'all' && allowed.has(prev)) return prev;
+        return currentUser.branchId || list[0]?.id || 'all';
+      });
+    } catch (err) {
+      setBranchesError(extractErrorMessage(err, 'Failed to load branches.'));
+    } finally {
+      setBranchesLoading(false);
+    }
+  }, [currentUser]);
+
+  const reloadStaffProfiles = useCallback(async () => {
+    if (!currentUser || !hasPermission('employees.manage')) {
+      setStaffAttendance([]);
+      setStaffError(null);
+      return;
+    }
+    setStaffLoading(true);
+    setStaffError(null);
+    try {
+      const profiles = await accountsApi.listStaffProfiles();
+      setStaffAttendance(profiles);
+    } catch (err) {
+      setStaffError(extractErrorMessage(err, 'Failed to load staff profiles.'));
+    } finally {
+      setStaffLoading(false);
+    }
+  }, [currentUser, hasPermission]);
+
+  useEffect(() => {
+    if (!currentUser) {
+      setBranches([]);
+      setStaffAttendance([]);
+      return;
+    }
+    void reloadBranches();
+    if (hasPermission('employees.manage')) {
+      void reloadStaffProfiles();
+    } else {
+      setStaffAttendance([]);
+    }
+    // Reload whenever the authenticated user changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser?.id]);
 
   const actor = currentUser?.fullName ?? 'Staff';
   const senderRole: AdminRole = currentUser?.role ?? 'owner';
@@ -503,7 +597,7 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
         state.orders,
         senderRole,
         currentUser?.branchId,
-        state.activeBranchId
+        activeBranchIdState
       ),
       inventory: state.inventory,
       fifoBatches: state.fifoBatches,
@@ -522,10 +616,16 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
       notifications: state.notifications,
       activities: state.activities,
       movements: state.movements,
-      staffAttendance: state.staffAttendance,
+      staffAttendance,
+      staffLoading,
+      staffError,
+      reloadStaffProfiles,
       reportReminders: state.reportReminders,
-      branches: state.branches,
-      activeBranchId: state.activeBranchId,
+      branches,
+      branchesLoading,
+      branchesError,
+      reloadBranches,
+      activeBranchId: activeBranchIdState,
       branchStocks: state.branchStocks,
       dailyTargetEtb: state.dailyTargetEtb ?? 60000,
       minimumDepositPercent: state.minimumDepositPercent ?? 50,
@@ -2223,48 +2323,47 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
         }));
       },
 
-      upsertStaffAttendance: (input) => {
-        const today = new Date().toISOString().slice(0, 10);
-        updateLedgerState((prev) => {
-          if (input.id) {
-            const nextList = prev.staffAttendance.map((m) =>
-              m.id === input.id
-                ? {
-                    ...m,
-                    ...input,
-                    id: m.id,
-                    lastUpdatedDate: today,
-                  }
-                : m
-            );
-            return pushActivity(
-              { ...prev, staffAttendance: nextList },
-              'updated staff rest/attendance',
-              `${input.fullName} (${input.restDay.toUpperCase()} rest · ${input.todayStatus})`
-            );
-          }
-          const created: StaffAttendanceMember = {
-            ...input,
-            id: `stf-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-            lastUpdatedDate: today,
-          };
-          return pushActivity(
-            { ...prev, staffAttendance: [...prev.staffAttendance, created] },
-            'added staff schedule member',
-            `${created.fullName} (${created.restDay.toUpperCase()} rest)`
-          );
+      upsertStaffAttendance: async (input) => {
+        if (input.id) {
+          const updated = await accountsApi.updateStaffProfile(input.id, {
+            branchId: input.branchId,
+            fullName: input.fullName,
+            role: input.role,
+            roleTitle: input.roleTitle,
+            phone: input.phone,
+            restDay: input.restDay,
+            todayStatus: input.todayStatus,
+            active: input.active,
+          });
+          setStaffAttendance((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+          return updated;
+        }
+        const targetBranchId = input.branchId || currentUser?.branchId || branches[0]?.id || '';
+        const created = await accountsApi.createStaffProfile({
+          branchId: targetBranchId,
+          fullName: input.fullName,
+          role: input.role,
+          roleTitle: input.roleTitle,
+          phone: input.phone,
+          restDay: input.restDay,
+          todayStatus: input.todayStatus,
+          active: input.active,
         });
+        setStaffAttendance((prev) => [...prev, created]);
+        void reloadBranches();
+        return created;
       },
 
-      deleteStaffAttendance: (id) => {
-        updateLedgerState((prev) => {
-          const target = prev.staffAttendance.find((m) => m.id === id);
-          return pushActivity(
-            { ...prev, staffAttendance: prev.staffAttendance.filter((m) => m.id !== id) },
-            'removed staff member from schedule',
-            target?.fullName ?? id
-          );
-        });
+      setStaffTodayStatus: async (id, todayStatus, restDay) => {
+        const updated = await accountsApi.updateStaffAttendance(id, todayStatus, restDay);
+        setStaffAttendance((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+        return updated;
+      },
+
+      deleteStaffAttendance: async (id) => {
+        await accountsApi.deleteStaffProfile(id);
+        setStaffAttendance((prev) => prev.filter((m) => m.id !== id));
+        void reloadBranches();
       },
 
       createReportReminder: (input) => {
@@ -2325,39 +2424,52 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
       },
 
       setActiveBranch: (branchId) => {
-        updateLedgerState((prev) => ({ ...prev, activeBranchId: branchId }));
+        if (!currentUser) return;
+        if (branchId === 'all' && !currentUser.hasGlobalBranchAccess) return;
+        setActiveBranchIdState(branchId);
+        if (typeof window !== 'undefined') {
+          window.sessionStorage.setItem('season-cake-active-branch', branchId);
+        }
       },
 
-      createBranch: (input) => {
-        let created!: Branch;
-        const today = new Date().toISOString().slice(0, 10);
-        updateLedgerState((prev) => {
-          created = {
-            ...input,
-            id: `br-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-            createdAt: today,
-          };
-          const zeroStock: Record<string, number> = Object.fromEntries(
-            prev.products.map((p) => [p.id, 0])
-          );
-          return pushActivity(
-            {
-              ...prev,
-              branches: [...prev.branches, created],
-              branchStocks: { ...prev.branchStocks, [created.id]: zeroStock },
-            },
-            'opened new branch',
-            `${created.name} (${created.code})`
-          );
+      createBranch: async (input) => {
+        const created = await branchesApi.createBranch({
+          code: input.code,
+          name: input.name,
+          nameAm: input.nameAm,
+          type: input.type,
+          address: input.address,
+          phone: input.phone,
+          managerName: input.managerName,
+          managerId: input.managerId,
+          active: input.active,
         });
+        setBranches((prev) => [...prev, created]);
         return created;
       },
 
-      updateBranch: (id, patch) => {
-        updateLedgerState((prev) => ({
-          ...prev,
-          branches: prev.branches.map((b) => (b.id === id ? { ...b, ...patch } : b)),
-        }));
+      updateBranch: async (id, patch) => {
+        const updated = await branchesApi.updateBranch(id, {
+          code: patch.code,
+          name: patch.name,
+          nameAm: patch.nameAm,
+          type: patch.type,
+          address: patch.address,
+          phone: patch.phone,
+          managerName: patch.managerName,
+          managerId: patch.managerId,
+          active: patch.active,
+        });
+        setBranches((prev) => prev.map((b) => (b.id === id ? updated : b)));
+        return updated;
+      },
+
+      updateBranchOperationalSettings: async (branchId, patch) => {
+        const updated = await branchesApi.updateBranchSettings(branchId, patch);
+        setBranches((prev) =>
+          prev.map((b) => (b.id === branchId ? { ...b, operationalSettings: updated } : b))
+        );
+        return updated;
       },
 
       transferProductToBranch: ({ productId, toBranchId, quantity, note }) => {
@@ -2510,9 +2622,18 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
     }),
     [
       state,
+      branches,
+      branchesLoading,
+      branchesError,
+      reloadBranches,
+      staffAttendance,
+      staffLoading,
+      staffError,
+      reloadStaffProfiles,
+      activeBranchIdState,
+      currentUser,
       actor,
       senderRole,
-      currentUser?.branchId,
       soundEnabled,
       setSoundEnabled,
       maybeChime,

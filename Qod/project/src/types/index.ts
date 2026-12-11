@@ -278,6 +278,12 @@ export interface WebsiteInquiry {
   handled: boolean;
 }
 
+export type BackendRole =
+  | 'owner'
+  | 'manager'
+  | 'cashier'
+  | 'production_staff'
+  | 'inventory_staff';
 export type AdminRole = 'owner' | 'kitchen' | 'cafe';
 export type AdminLanguage = 'en' | 'am';
 export type AdminPermission =
@@ -291,16 +297,33 @@ export type AdminPermission =
   | 'expenses.manage' | 'employees.manage' | 'permissions.manage' | 'website.manage'
   | 'notifications.view';
 
+export interface BranchSummary {
+  id: string;
+  code: string;
+  name: string;
+  nameAm?: string;
+  branchType: 'kitchen_hub' | 'cafe_branch' | 'combined';
+  isActive: boolean;
+}
+
 export interface AdminUser {
   id: string;
   fullName: string;
   email: string;
   role: AdminRole;
+  backendRole?: BackendRole;
+  roleDisplay?: string;
   branchId?: string;
+  authorizedBranchIds?: string[];
+  authorizedBranches?: BranchSummary[];
+  allBranchesAccess?: boolean;
+  hasGlobalBranchAccess?: boolean;
   active: boolean;
   preferredLanguage: AdminLanguage;
   grantedPermissions: AdminPermission[];
   revokedPermissions: AdminPermission[];
+  effectivePermissions?: AdminPermission[];
+  lastLogin?: string | null;
   createdAt: string;
 }
 
@@ -528,6 +551,9 @@ export type WeekdayKey = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
 
 export interface StaffAttendanceMember {
   id: string;
+  userId?: string | null;
+  role?: BackendRole;
+  roleDisplay?: string;
   fullName: string;
   roleTitle: string;
   phone?: string;
@@ -536,6 +562,24 @@ export interface StaffAttendanceMember {
   todayStatus: 'working' | 'rest_day' | 'absent';
   lastUpdatedDate: string;
   active: boolean;
+}
+
+export interface BranchOperationalSettings {
+  id: string;
+  branchId: string;
+  branchCode: string;
+  dailyTargetEtb: number;
+  minimumDepositPercent: number;
+  maxStaffDiscountPercent: number;
+  taxRatePercent: number;
+  pricesIncludeTax: boolean;
+  allowNegativeStock: boolean;
+  defaultLowStockThreshold: number;
+  operatingHours: string;
+  enableLowStockAlerts: boolean;
+  enableOrderAlerts: boolean;
+  enableProductionAlerts: boolean;
+  notes: string;
 }
 
 export interface ReportReminder {
@@ -564,6 +608,9 @@ export interface Branch {
   address: string;
   phone?: string;
   managerName?: string;
+  managerId?: string | null;
+  staffCount?: number;
+  operationalSettings?: BranchOperationalSettings;
   active: boolean;
   createdAt: string;
 }

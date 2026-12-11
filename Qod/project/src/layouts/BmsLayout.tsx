@@ -97,13 +97,18 @@ export function BmsLayout() {
   const { language, setLanguage, t } = useI18n();
 
   const role = currentUser?.role ?? 'cafe';
-  const assignedBranchId = currentUser?.branchId;
+  const roleLabel = currentUser?.backendRole
+    ? t(`role.${currentUser.backendRole}`)
+    : t(`role.${role}`);
+  const assignedBranchId = currentUser?.branchId ?? branches[0]?.id;
+  const hasGlobalBranchAccess = Boolean(currentUser?.hasGlobalBranchAccess);
+  const canSwitchBranch = hasGlobalBranchAccess || branches.length > 1;
 
   useEffect(() => {
-    if (role !== 'owner' && assignedBranchId && activeBranchId !== assignedBranchId) {
+    if (!hasGlobalBranchAccess && assignedBranchId && activeBranchId === 'all') {
       setActiveBranch(assignedBranchId);
     }
-  }, [role, assignedBranchId, activeBranchId, setActiveBranch]);
+  }, [hasGlobalBranchAccess, assignedBranchId, activeBranchId, setActiveBranch]);
 
   const roleNotifications = notifications.filter(
     (n) => role === 'owner' || n.department === role
@@ -213,8 +218,8 @@ export function BmsLayout() {
     }))
     .filter((group) => group.items.length > 0);
 
-  const handleSignOut = () => {
-    signOut();
+  const handleSignOut = async () => {
+    await signOut();
     navigate('/bms/login', { replace: true });
   };
 
@@ -315,7 +320,7 @@ export function BmsLayout() {
           <LogOut className="w-[17px] h-[17px]" /> {t('action.signOut')}
         </button>
         <p className="px-2.5 pt-1 text-[10px] text-cream-200/60 leading-relaxed truncate">
-          {currentUser?.fullName} · {t(`role.${role}`)}
+          {currentUser?.fullName} · {roleLabel}
         </p>
       </div>
     </div>
@@ -364,17 +369,15 @@ export function BmsLayout() {
                 id="active-branch"
                 name="activeBranch"
                 aria-label="Active Branch"
-                value={role === 'owner' ? activeBranchId : (assignedBranchId ?? activeBranchId)}
+                value={canSwitchBranch ? activeBranchId : (assignedBranchId ?? activeBranchId)}
                 onChange={(e) => {
-                  if (role === 'owner') setActiveBranch(e.target.value);
+                  if (canSwitchBranch) setActiveBranch(e.target.value);
                 }}
-                disabled={role !== 'owner'}
+                disabled={!canSwitchBranch}
                 className="bg-transparent text-xs font-medium text-charcoal focus:outline-none cursor-pointer disabled:cursor-not-allowed"
               >
-                {role === 'owner' && <option value="all">{t('branches.all')}</option>}
-                {branches
-                  .filter((b) => role === 'owner' || b.id === assignedBranchId)
-                  .map((b) => (
+                {hasGlobalBranchAccess && <option value="all">{t('branches.all')}</option>}
+                {branches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name} ({b.code})
                   </option>
@@ -560,7 +563,7 @@ export function BmsLayout() {
                 className="inline-flex items-center gap-1.5 rounded-full border border-green-200 bg-green-50 px-2.5 py-1 text-xs font-semibold text-green-900 hover:bg-green-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-700 transition-colors"
               >
                 <User className="w-3.5 h-3.5 text-green-800 shrink-0" />
-                <span className="max-w-[140px] truncate">{t(`role.${role}`)}</span>
+                <span className="max-w-[140px] truncate">{roleLabel}</span>
                 <ChevronDown className="w-3.5 h-3.5 text-green-800 shrink-0" />
               </button>
 
@@ -568,9 +571,9 @@ export function BmsLayout() {
                 <div className="absolute right-0 mt-2 w-72 rounded-card bg-white border border-beige-200 shadow-lift z-50 overflow-hidden">
                   <div className="px-4 py-3 border-b border-beige-200 bg-cream-50">
                     <p className="text-xs font-semibold text-charcoal truncate">
-                      {currentUser?.fullName || t(`role.${role}`)}
+                      {currentUser?.fullName || roleLabel}
                     </p>
-                    <p className="text-[11px] text-charcoal-muted truncate">{t(`role.${role}`)}</p>
+                    <p className="text-[11px] text-charcoal-muted truncate">{roleLabel}</p>
                   </div>
 
                   <div className="p-3 space-y-2.5 text-xs">

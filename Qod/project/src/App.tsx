@@ -24,7 +24,13 @@ import { SettingsPage } from '@/pages/bms/SettingsPage';
 import { BmsLoginPage } from '@/pages/bms/LoginPage';
 import { BmsKitchenPage } from '@/pages/bms/KitchenPage';
 import { BmsOrderDetailPage } from '@/pages/bms/OrderDetailPage';
-import { AdminProviders, RequireAuth, RequirePermission, useAdminAuth } from '@/admin/auth';
+import {
+  AdminProviders,
+  RequireAuth,
+  RequirePermission,
+  resolveDefaultPortalRoute,
+  useAdminAuth,
+} from '@/admin/auth';
 import { AdminStoreBoundary } from '@/admin/store';
 import { AdminLayout } from '@/layouts/AdminLayout';
 import { LoginPage } from '@/pages/admin/LoginPage';
@@ -43,6 +49,7 @@ import { AdminOperationsPage } from '@/pages/admin/OperationsPage';
 
 function AdminLandingPage() {
   const { currentUser } = useAdminAuth();
+  if (currentUser?.backendRole === 'inventory_staff') return <AdminInventoryPage />;
   if (currentUser?.role === 'cafe') return <AdminPosPage />;
   if (currentUser?.role === 'kitchen') return <KitchenPage />;
   return <AdminDashboardPage />;
@@ -50,9 +57,10 @@ function AdminLandingPage() {
 
 function BmsLandingPage() {
   const { currentUser, hasPermission } = useAdminAuth();
-  if (hasPermission('dashboard.view')) return <DashboardPage />;
-  if (currentUser?.role === 'kitchen') return <Navigate to="/bms/kitchen" replace />;
-  return <Navigate to="/bms/pos" replace />;
+  if (hasPermission('dashboard.view') && (currentUser?.backendRole === 'owner' || currentUser?.backendRole === 'manager')) {
+    return <DashboardPage />;
+  }
+  return <Navigate to={resolveDefaultPortalRoute(currentUser, '/bms')} replace />;
 }
 
 function NotFound() {

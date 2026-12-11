@@ -1,7 +1,29 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
 import { Navigate, Outlet, useLocation } from 'react-router-dom';
-import type { AdminLanguage, AdminPermission, AdminRole, AdminUser } from '@/types';
 import { I18nProvider, useI18n } from '@/admin/i18n';
+import { Spinner } from '@/components/ui';
+import {
+  accountsApi,
+  type CreateErpUserInput,
+  type UpdateErpUserInput,
+} from '@/services/accountsApi';
+import { authApi, resolveDefaultPortalRoute, type PermissionCatalogDto } from '@/services/authApi';
+import {
+  ApiError,
+  clearStoredTokens,
+  extractErrorMessage,
+  onAuthUnauthorized,
+  readStoredTokens,
+} from '@/services/http';
+import type { AdminLanguage, AdminPermission, AdminRole, AdminUser, BackendRole } from '@/types';
 
 export const allAdminPermissions: AdminPermission[] = [
   'dashboard.view',
@@ -73,246 +95,347 @@ export const roleDefaults: Record<AdminRole, AdminPermission[]> = {
   ],
 };
 
+export const backendRoleDefaultsFallback: Record<BackendRole, AdminPermission[]> = {
+  owner: allAdminPermissions,
+  manager: allAdminPermissions.filter(
+    (p) => !['finance.view', 'expenses.manage', 'employees.manage', 'permissions.manage', 'website.manage'].includes(p)
+  ),
+  cashier: roleDefaults.cafe,
+  production_staff: roleDefaults.kitchen,
+  inventory_staff: [
+    'dashboard.view',
+    'inventory.view',
+    'inventory.manage',
+    'material_requests.view',
+    'material_requests.issue',
+    'transfers.manage',
+    'products.view',
+    'notifications.view',
+  ],
+};
+
 export function defaultPortalRoute(role: AdminRole, base: '/bms' | '/admin' = '/bms'): string {
   if (role === 'kitchen') return `${base}/kitchen`;
   if (role === 'cafe') return `${base}/pos`;
   return base;
 }
 
-type Account = AdminUser & { password: string };
-
-const accountsKey = 'season-cake-admin-accounts';
-const sessionKey = 'season-cake-admin-session';
-
-const seedAccounts: Account[] = [
-  {
-    id: 'usr-owner',
-    fullName: 'Mrs. Ejiro Season',
-    email: 'owner@seasoncake.example',
-    password: 'owner123',
-    role: 'owner',
-    active: true,
-    preferredLanguage: 'en',
-    grantedPermissions: [],
-    revokedPermissions: [],
-    createdAt: '2024-01-01',
-  },
-  {
-    id: 'usr-kitchen',
-    fullName: 'Sadiq (Kitchen)',
-    email: 'kitchen@seasoncake.example',
-    password: 'kitchen123',
-    role: 'kitchen',
-    branchId: 'br-hq',
-    active: true,
-    preferredLanguage: 'en',
-    grantedPermissions: [],
-    revokedPermissions: [],
-    createdAt: '2025-01-15',
-  },
-  {
-    id: 'usr-cafe',
-    fullName: 'Ngozi (Café)',
-    email: 'cafe@seasoncake.example',
-    password: 'cafe123',
-    role: 'cafe',
-    branchId: 'br-bole',
-    active: true,
-    preferredLanguage: 'en',
-    grantedPermissions: [],
-    revokedPermissions: [],
-    createdAt: '2025-03-01',
-  },
-];
-
-function normalizeRole(role: string): AdminRole {
-  if (role === 'kitchen' || role === 'cafe' || role === 'owner') return role;
-  return 'cafe';
-}
-
-function readAccounts(): Account[] {
-  if (typeof window === 'undefined') return seedAccounts;
-  try {
-    const raw = window.localStorage.getItem(accountsKey);
-    if (!raw) return seedAccounts;
-    const parsed = JSON.parse(raw) as Account[];
-    if (!Array.isArray(parsed) || parsed.length === 0) return seedAccounts;
-    return parsed.map((item) => ({
-      ...item,
-      role: normalizeRole(item.role),
-      branchId: item.branchId ?? (normalizeRole(item.role) === 'kitchen'
-        ? 'br-hq'
-        : normalizeRole(item.role) === 'cafe'
-          ? 'br-bole'
-          : undefined),
-      grantedPermissions: Array.isArray(item.grantedPermissions) ? item.grantedPermissions : [],
-      revokedPermissions: Array.isArray(item.revokedPermissions) ? item.revokedPermissions : [],
-      preferredLanguage: item.preferredLanguage === 'am' ? 'am' : 'en',
-      active: typeof item.active === 'boolean' ? item.active : true,
-    }));
-  } catch {
-    return seedAccounts;
-  }
-}
-
-function publicUser(account: Account): AdminUser {
-  const { password: _password, ...user } = account;
-  void _password;
-  return user;
-}
+export type SignInResult =
+  | { ok: true; user: AdminUser }
+  | { ok: false; reason: 'invalid' | 'inactive' | 'error'; error: string };
 
 interface AuthValue {
   currentUser: AdminUser | null;
   users: AdminUser[];
-  signIn: (email: string, password: string) => { ok: boolean; reason?: 'invalid' | 'inactive' };
-  signOut: () => void;
+  usersLoading: boolean;
+  usersError: string | null;
+  permissionCatalog: PermissionCatalogDto | null;
+  isHydrating: boolean;
+  signIn: (email: string, password: string) => Promise<SignInResult>;
+  signOut: (allSessions?: boolean) => Promise<void>;
+  refreshCurrentUser: () => Promise<AdminUser | null>;
+  reloadUsers: (branchId?: string) => Promise<void>;
   hasPermission: (permission: AdminPermission) => boolean;
   hasAnyPermission: (permissions: AdminPermission[]) => boolean;
-  createUser: (input: Omit<AdminUser, 'id' | 'createdAt'> & { password: string }) => AdminUser;
-  updateUser: (
+  updatePreferredLanguage: (language: AdminLanguage) => Promise<void>;
+  changePassword: (input: {
+    currentPassword: string;
+    newPassword: string;
+    confirmPassword: string;
+  }) => Promise<void>;
+  requestPasswordReset: (email: string) => Promise<{ detail: string; reset_token?: string }>;
+  confirmPasswordReset: (input: {
+    token: string;
+    newPassword: string;
+    confirmPassword: string;
+  }) => Promise<{ detail: string }>;
+  createUser: (input: CreateErpUserInput) => Promise<AdminUser>;
+  updateUser: (id: string, input: UpdateErpUserInput) => Promise<AdminUser>;
+  deleteUser: (id: string) => Promise<void>;
+  setUserActive: (id: string, isActive: boolean) => Promise<AdminUser>;
+  assignUserBranch: (
     id: string,
-    input: Partial<Omit<AdminUser, 'id' | 'createdAt'>> & { password?: string }
-  ) => AdminUser | undefined;
-  deleteUser: (id: string) => { ok: boolean; reason?: 'self' | 'lastOwner' | 'missing' };
-  updatePreferredLanguage: (language: AdminLanguage) => void;
-  resetDemoAccounts: () => void;
+    input: {
+      branchId?: string | null;
+      authorizedBranchIds?: string[];
+      role?: BackendRole;
+      allBranchesAccess?: boolean;
+    }
+  ) => Promise<AdminUser>;
 }
 
 const AuthContext = createContext<AuthValue | null>(null);
 
 export function AdminAuthProvider({ children }: { children: ReactNode }) {
-  const [accounts, setAccounts] = useState<Account[]>(readAccounts);
-  const [sessionId, setSessionId] = useState<string | null>(() => {
-    if (typeof window === 'undefined') return 'usr-owner';
-    // Prefer per-tab sessionStorage so two tabs in the same Chrome window can keep separate roles while sharing localStorage data
-    return window.sessionStorage.getItem(sessionKey) ?? window.localStorage.getItem(sessionKey);
-  });
+  const [currentUser, setCurrentUser] = useState<AdminUser | null>(null);
+  const [users, setUsers] = useState<AdminUser[]>([]);
+  const [usersLoading, setUsersLoading] = useState(false);
+  const [usersError, setUsersError] = useState<string | null>(null);
+  const [permissionCatalog, setPermissionCatalog] = useState<PermissionCatalogDto | null>(null);
+  const [isHydrating, setIsHydrating] = useState<boolean>(() => Boolean(readStoredTokens()));
 
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    if (!window.localStorage.getItem(accountsKey)) {
-      window.localStorage.setItem(accountsKey, JSON.stringify(accounts));
-    }
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === accountsKey) setAccounts(readAccounts());
-    };
-    window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
-  }, [accounts]);
-
-  const persist = (next: Account[]) => {
-    setAccounts(next);
-    if (typeof window !== 'undefined') {
-      window.localStorage.setItem(accountsKey, JSON.stringify(next));
-    }
-  };
-
-  const currentAccount = useMemo(
-    () => accounts.find((account) => account.id === sessionId && account.active) ?? null,
-    [accounts, sessionId]
+  const permissionCheck = useCallback(
+    (user: AdminUser | null, permission: AdminPermission): boolean => {
+      if (!user || !user.active) return false;
+      if (Array.isArray(user.effectivePermissions)) {
+        return user.effectivePermissions.includes(permission);
+      }
+      if (user.backendRole === 'owner' && !user.revokedPermissions.includes(permission)) {
+        return true;
+      }
+      if (user.revokedPermissions.includes(permission)) return false;
+      const defaults = user.backendRole
+        ? backendRoleDefaultsFallback[user.backendRole]
+        : roleDefaults[user.role];
+      return user.grantedPermissions.includes(permission) || defaults.includes(permission);
+    },
+    []
   );
 
-  const permissionCheck = (account: Account | null, permission: AdminPermission): boolean => {
-    if (!account) return false;
-    if (account.role === 'owner' && !account.revokedPermissions.includes(permission)) return true;
-    if (account.revokedPermissions.includes(permission)) return false;
-    return (
-      account.grantedPermissions.includes(permission) ||
-      roleDefaults[account.role].includes(permission)
-    );
-  };
+  const reloadUsers = useCallback(
+    async (branchId?: string) => {
+      if (!currentUser || !permissionCheck(currentUser, 'employees.manage')) {
+        setUsers([]);
+        setUsersError(null);
+        return;
+      }
+      setUsersLoading(true);
+      setUsersError(null);
+      try {
+        const [loadedUsers, catalog] = await Promise.all([
+          accountsApi.listUsers(branchId),
+          permissionCatalog
+            ? Promise.resolve(permissionCatalog)
+            : authApi.getPermissionCatalog().catch(() => null),
+        ]);
+        setUsers(loadedUsers);
+        if (catalog) setPermissionCatalog(catalog);
+      } catch (err) {
+        setUsersError(extractErrorMessage(err, 'Failed to load staff accounts.'));
+      } finally {
+        setUsersLoading(false);
+      }
+    },
+    [currentUser, permissionCatalog, permissionCheck]
+  );
+
+  const refreshCurrentUser = useCallback(async (): Promise<AdminUser | null> => {
+    const tokens = readStoredTokens();
+    if (!tokens?.access) {
+      setCurrentUser(null);
+      return null;
+    }
+    try {
+      const me = await authApi.getMe();
+      setCurrentUser(me);
+      return me;
+    } catch {
+      clearStoredTokens();
+      setCurrentUser(null);
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const tokens = readStoredTokens();
+    if (!tokens?.access) {
+      setIsHydrating(false);
+      return;
+    }
+
+    authApi
+      .getMe()
+      .then((me) => {
+        if (active) setCurrentUser(me);
+      })
+      .catch(() => {
+        clearStoredTokens();
+        if (active) setCurrentUser(null);
+      })
+      .finally(() => {
+        if (active) setIsHydrating(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!currentUser) {
+      setUsers([]);
+      setUsersError(null);
+      return;
+    }
+    if (permissionCheck(currentUser, 'employees.manage')) {
+      void reloadUsers();
+    } else {
+      setUsers([]);
+    }
+    // Only run on authenticated user change
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser?.id]);
+
+  useEffect(() => {
+    return onAuthUnauthorized(() => {
+      setCurrentUser(null);
+      setUsers([]);
+      setPermissionCatalog(null);
+    });
+  }, []);
+
+  const signIn = useCallback(async (email: string, password: string): Promise<SignInResult> => {
+    try {
+      const user = await authApi.login(email, password);
+      setCurrentUser(user);
+      return { ok: true, user };
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (err.code === 'account_inactive' || err.status === 403) {
+          return { ok: false, reason: 'inactive', error: err.message };
+        }
+        if (err.code === 'invalid_credentials' || err.status === 401) {
+          return { ok: false, reason: 'invalid', error: err.message };
+        }
+        return { ok: false, reason: 'error', error: err.message };
+      }
+      return { ok: false, reason: 'error', error: extractErrorMessage(err) };
+    }
+  }, []);
+
+  const signOut = useCallback(async (allSessions = false): Promise<void> => {
+    try {
+      await authApi.logout(allSessions);
+    } finally {
+      setCurrentUser(null);
+      setUsers([]);
+      setPermissionCatalog(null);
+    }
+  }, []);
+
+  const updatePreferredLanguage = useCallback(
+    async (language: AdminLanguage) => {
+      if (!currentUser || currentUser.preferredLanguage === language) return;
+      try {
+        const updated = await authApi.updateMe({ preferred_language: language });
+        setCurrentUser(updated);
+      } catch {
+        // Ignore transient network failure when toggling display language locally
+      }
+    },
+    [currentUser]
+  );
+
+  const changePassword = useCallback(
+    async (input: {
+      currentPassword: string;
+      newPassword: string;
+      confirmPassword: string;
+    }) => {
+      await authApi.changePassword(input);
+      setCurrentUser(null);
+      setUsers([]);
+    },
+    []
+  );
+
+  const createUser = useCallback(async (input: CreateErpUserInput): Promise<AdminUser> => {
+    const created = await accountsApi.createUser(input);
+    setUsers((prev) => [created, ...prev]);
+    return created;
+  }, []);
+
+  const updateUser = useCallback(
+    async (id: string, input: UpdateErpUserInput): Promise<AdminUser> => {
+      const updated = await accountsApi.updateUser(id, input);
+      setUsers((prev) => prev.map((u) => (u.id === id ? updated : u)));
+      if (currentUser?.id === id) {
+        setCurrentUser(updated);
+      }
+      return updated;
+    },
+    [currentUser?.id]
+  );
+
+  const deleteUser = useCallback(async (id: string): Promise<void> => {
+    await accountsApi.deleteUser(id);
+    setUsers((prev) => prev.filter((u) => u.id !== id));
+  }, []);
+
+  const setUserActive = useCallback(async (id: string, isActive: boolean): Promise<AdminUser> => {
+    const updated = isActive
+      ? await accountsApi.activateUser(id)
+      : await accountsApi.deactivateUser(id);
+    setUsers((prev) => prev.map((u) => (u.id === id ? updated : u)));
+    return updated;
+  }, []);
+
+  const assignUserBranch = useCallback(
+    async (
+      id: string,
+      input: {
+        branchId?: string | null;
+        authorizedBranchIds?: string[];
+        role?: BackendRole;
+        allBranchesAccess?: boolean;
+      }
+    ): Promise<AdminUser> => {
+      const updated = await accountsApi.assignUserBranch(id, input);
+      setUsers((prev) => prev.map((u) => (u.id === id ? updated : u)));
+      if (currentUser?.id === id) {
+        setCurrentUser(updated);
+      }
+      return updated;
+    },
+    [currentUser?.id]
+  );
 
   const value = useMemo<AuthValue>(
     () => ({
-      currentUser: currentAccount ? publicUser(currentAccount) : null,
-      users: accounts.map(publicUser),
-      signIn: (email, password) => {
-        const account = accounts.find(
-          (item) => item.email.toLowerCase() === email.trim().toLowerCase()
-        );
-        if (!account || account.password !== password) return { ok: false, reason: 'invalid' };
-        if (!account.active) return { ok: false, reason: 'inactive' };
-        setSessionId(account.id);
-        if (typeof window !== 'undefined') {
-          window.sessionStorage.setItem(sessionKey, account.id);
-          window.localStorage.setItem(sessionKey, account.id);
-        }
-        return { ok: true };
-      },
-      signOut: () => {
-        setSessionId(null);
-        if (typeof window !== 'undefined') {
-          window.sessionStorage.removeItem(sessionKey);
-          window.localStorage.removeItem(sessionKey);
-        }
-      },
-      hasPermission: (permission) => permissionCheck(currentAccount, permission),
-      hasAnyPermission: (permissions) => permissions.some((p) => permissionCheck(currentAccount, p)),
-      createUser: (input) => {
-        const role = normalizeRole(input.role);
-        const account: Account = {
-          ...input,
-          role,
-          id: `usr-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-          createdAt: new Date().toISOString().slice(0, 10),
-          password: input.password || 'staff123',
-        };
-        persist([...accounts, account]);
-        return publicUser(account);
-      },
-      updateUser: (id, input) => {
-        const existing = accounts.find((account) => account.id === id);
-        if (!existing) return undefined;
-        const targetRole = input.role ? normalizeRole(input.role) : existing.role;
-        const targetActive = typeof input.active === 'boolean' ? input.active : existing.active;
-        const activeOwnersExcludingTarget = accounts.filter(
-          (a) => a.id !== id && a.role === 'owner' && a.active
-        ).length;
-        if (existing.role === 'owner' && existing.active && (targetRole !== 'owner' || !targetActive)) {
-          if (activeOwnersExcludingTarget === 0) return undefined;
-        }
-        const next = accounts.map((account) =>
-          account.id === id
-            ? {
-                ...account,
-                ...input,
-                role: targetRole,
-                active: targetActive,
-                password: input.password && input.password.trim() ? input.password : account.password,
-              }
-            : account
-        );
-        persist(next);
-        const updated = next.find((account) => account.id === id);
-        return updated ? publicUser(updated) : undefined;
-      },
-      deleteUser: (id) => {
-        const account = accounts.find((item) => item.id === id);
-        if (!account) return { ok: false, reason: 'missing' };
-        if (id === sessionId) return { ok: false, reason: 'self' };
-        const remainingActiveOwners = accounts.filter(
-          (item) => item.id !== id && item.role === 'owner' && item.active
-        ).length;
-        if (account.role === 'owner' && account.active && remainingActiveOwners === 0) {
-          return { ok: false, reason: 'lastOwner' };
-        }
-        persist(accounts.filter((item) => item.id !== id));
-        return { ok: true };
-      },
-      updatePreferredLanguage: (language) => {
-        if (!currentAccount) return;
-        const next = accounts.map((account) =>
-          account.id === currentAccount.id ? { ...account, preferredLanguage: language } : account
-        );
-        persist(next);
-      },
-      resetDemoAccounts: () => {
-        persist(seedAccounts);
-        setSessionId('usr-owner');
-        if (typeof window !== 'undefined') window.localStorage.setItem(sessionKey, 'usr-owner');
-      },
+      currentUser,
+      users,
+      usersLoading,
+      usersError,
+      permissionCatalog,
+      isHydrating,
+      signIn,
+      signOut,
+      refreshCurrentUser,
+      reloadUsers,
+      hasPermission: (permission) => permissionCheck(currentUser, permission),
+      hasAnyPermission: (permissions) =>
+        permissions.some((perm) => permissionCheck(currentUser, perm)),
+      updatePreferredLanguage,
+      changePassword,
+      requestPasswordReset: authApi.requestPasswordReset,
+      confirmPasswordReset: authApi.confirmPasswordReset,
+      createUser,
+      updateUser,
+      deleteUser,
+      setUserActive,
+      assignUserBranch,
     }),
-    [accounts, currentAccount, sessionId]
+    [
+      currentUser,
+      users,
+      usersLoading,
+      usersError,
+      permissionCatalog,
+      isHydrating,
+      signIn,
+      signOut,
+      refreshCurrentUser,
+      reloadUsers,
+      permissionCheck,
+      updatePreferredLanguage,
+      changePassword,
+      createUser,
+      updateUser,
+      deleteUser,
+      setUserActive,
+      assignUserBranch,
+    ]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
@@ -325,10 +448,22 @@ export function useAdminAuth() {
 }
 
 export function RequireAuth({ loginPath }: { loginPath?: string }) {
-  const { currentUser } = useAdminAuth();
+  const { currentUser, isHydrating } = useAdminAuth();
   const location = useLocation();
-  const fallback = loginPath ?? (location.pathname.startsWith('/bms') ? '/bms/login' : '/admin/login');
-  return currentUser ? <Outlet /> : <Navigate to={fallback} replace state={{ from: location.pathname }} />;
+  const fallback =
+    loginPath ?? (location.pathname.startsWith('/bms') ? '/bms/login' : '/admin/login');
+  if (isHydrating) {
+    return (
+      <div className="min-h-screen bg-cream-50 flex items-center justify-center">
+        <Spinner className="w-7 h-7 text-green-700" />
+      </div>
+    );
+  }
+  return currentUser ? (
+    <Outlet />
+  ) : (
+    <Navigate to={fallback} replace state={{ from: location.pathname }} />
+  );
 }
 
 export function RequirePermission({
@@ -338,10 +473,19 @@ export function RequirePermission({
   permission?: AdminPermission;
   anyOf?: AdminPermission[];
 }) {
-  const { currentUser, hasPermission, hasAnyPermission } = useAdminAuth();
+  const { currentUser, isHydrating, hasPermission, hasAnyPermission } = useAdminAuth();
   const location = useLocation();
   const fallback = location.pathname.startsWith('/bms') ? '/bms/login' : '/admin/login';
-  if (!currentUser) return <Navigate to={fallback} replace state={{ from: location.pathname }} />;
+  if (isHydrating) {
+    return (
+      <div className="min-h-screen bg-cream-50 flex items-center justify-center">
+        <Spinner className="w-7 h-7 text-green-700" />
+      </div>
+    );
+  }
+  if (!currentUser) {
+    return <Navigate to={fallback} replace state={{ from: location.pathname }} />;
+  }
   const allowed = permission
     ? hasPermission(permission)
     : anyOf && anyOf.length > 0
@@ -355,7 +499,9 @@ export function PermissionDenied() {
   return (
     <div className="min-h-[50vh] flex items-center justify-center p-6">
       <div className="max-w-md text-center bg-white border border-beige-200 rounded-card shadow-soft p-8">
-        <h1 className="font-display text-2xl font-semibold text-charcoal">{t('error.unauthorized')}</h1>
+        <h1 className="font-display text-2xl font-semibold text-charcoal">
+          {t('error.unauthorized')}
+        </h1>
         <p className="mt-2 text-sm text-charcoal-muted">{t('brand.roleView')}</p>
       </div>
     </div>
@@ -385,3 +531,5 @@ function AdminI18nBridge() {
 function I18nBridgeOutlet() {
   return <Outlet />;
 }
+
+export { resolveDefaultPortalRoute };
