@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   ApiError,
   apiClient,
+  clearStoredTokens,
   configureHttpClient,
   onAuthUnauthorized,
   readStoredTokens,
@@ -26,6 +27,38 @@ function createMemoryStorage() {
     },
   };
 }
+
+test('moves a legacy localStorage token into sessionStorage and keeps only one copy', () => {
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const sessionStorage = createMemoryStorage();
+  const localStorage = createMemoryStorage();
+  localStorage.setItem(
+    'season-cake-jwt-tokens',
+    JSON.stringify({ access: 'old-access', refresh: 'old-refresh' })
+  );
+  resetHttpClientDefaults();
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: { sessionStorage, localStorage },
+  });
+
+  try {
+    assert.deepEqual(readStoredTokens(), { access: 'old-access', refresh: 'old-refresh' });
+    assert.equal(localStorage.getItem('season-cake-jwt-tokens'), null);
+    writeStoredTokens({ access: 'new-access', refresh: 'new-refresh' });
+    assert.deepEqual(JSON.parse(sessionStorage.getItem('season-cake-jwt-tokens')), {
+      access: 'new-access',
+      refresh: 'new-refresh',
+    });
+    assert.equal(localStorage.getItem('season-cake-jwt-tokens'), null);
+    clearStoredTokens();
+    assert.equal(sessionStorage.getItem('season-cake-jwt-tokens'), null);
+  } finally {
+    if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
+    else delete globalThis.window;
+    resetHttpClientDefaults();
+  }
+});
 
 test('single-flight JWT refresh retries concurrent 401 calls once and rotates tokens', async () => {
   const primary = createMemoryStorage();
@@ -185,6 +218,118 @@ test('authApi maps backend roles, permissions, and portal routes accurately', as
   assert.deepEqual(readStoredTokens(), { access: 'acc-jwt', refresh: 'ref-jwt' });
 
   await authApi.logout();
+  assert.equal(readStoredTokens(), null);
+  resetHttpClientDefaults();
+});
+
+test('session restoration retrieves the current user with the stored access token', async () => {
+  const primary = createMemoryStorage();
+  configureHttpClient({
+    baseUrl: 'http://test.local/api/v1',
+    primaryStorage: primary,
+    fetchImpl: async (url, init = {}) => {
+      assert.ok(String(url).endsWith('/auth/me/'));
+      assert.equal(init.headers?.Authorization, 'Bearer session-access');
+      return new Response(
+        JSON.stringify({
+          id: 'user-1',
+          email: 'owner@seasoncake.example',
+          full_name: 'Season Cake Owner',
+          role: 'owner',
+          branch: null,
+          branch_id: null,
+          authorized_branches: [],
+          all_branches_access: true,
+          has_global_branch_access: true,
+          preferred_language: 'en',
+          granted_permissions: [],
+          revoked_permissions: [],
+          effective_permissions: ['dashboard.view', 'employees.manage'],
+          is_active: true,
+          last_login: null,
+          created_at: '2026-12-01T10:00:00Z',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    },
+  });
+  writeStoredTokens({ access: 'session-access', refresh: 'session-refresh' });
+
+  const user = await authApi.getMe();
+
+  assert.equal(user.email, 'owner@seasoncake.example');
+  assert.equal(user.hasGlobalBranchAccess, true);
+  assert.deepEqual(user.effectivePermissions, ['dashboard.view', 'employees.manage']);
+  resetHttpClientDefaults();
+});
+
+test('authApi rejects invalid credentials without storing tokens', async () => {
+  const primary = createMemoryStorage();
+  configureHttpClient({
+    baseUrl: 'http://test.local/api/v1',
+    primaryStorage: primary,
+    fetchImpl: async () => new Response(
+      JSON.stringify({
+        success: false,
+        error: { code: 'invalid_credentials', message: 'Email or password is incorrect.' },
+      }),
+      { status: 401, headers: { 'Content-Type': 'application/json' } }
+    ),
+  });
+
+  await assert.rejects(
+    () => authApi.login('owner@seasoncake.example', 'wrong-password'),
+    (err) => err instanceof ApiError && err.status === 401 && err.code === 'invalid_credentials'
+  );
+  assert.equal(readStoredTokens(), null);
+  resetHttpClientDefaults();
+});
+
+test('logout refreshes an expired access token and revokes the rotated refresh token', async () => {
+  const primary = createMemoryStorage();
+  const secondary = createMemoryStorage();
+  const logoutRefreshBodies = [];
+  let refreshCalls = 0;
+  configureHttpClient({
+    baseUrl: 'http://test.local/api/v1',
+    primaryStorage: primary,
+    secondaryStorage: secondary,
+    fetchImpl: async (url, init = {}) => {
+      const target = String(url);
+      if (target.endsWith('/auth/refresh/')) {
+        refreshCalls += 1;
+        assert.deepEqual(JSON.parse(String(init.body)), { refresh: 'old-refresh' });
+        return new Response(
+          JSON.stringify({ access: 'fresh-access', refresh: 'rotated-refresh' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (target.endsWith('/auth/logout/')) {
+        const body = JSON.parse(String(init.body));
+        logoutRefreshBodies.push(body.refresh);
+        const auth = init.headers?.Authorization || init.headers?.authorization;
+        if (auth === 'Bearer old-access') {
+          return new Response(JSON.stringify({ detail: 'Access token expired.' }), { status: 401 });
+        }
+        if (body.refresh === 'old-refresh') {
+          return new Response(JSON.stringify({ detail: 'Refresh token already rotated.' }), { status: 400 });
+        }
+        assert.equal(auth, 'Bearer fresh-access');
+        assert.equal(body.refresh, 'rotated-refresh');
+        return new Response(JSON.stringify({ detail: 'Signed out successfully.' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 404 });
+    },
+  });
+  writeStoredTokens({ access: 'old-access', refresh: 'old-refresh' });
+
+  await authApi.logout();
+
+  assert.equal(refreshCalls, 1);
+  assert.deepEqual(logoutRefreshBodies, ['old-refresh', 'old-refresh', 'rotated-refresh']);
   assert.equal(readStoredTokens(), null);
   resetHttpClientDefaults();
 });

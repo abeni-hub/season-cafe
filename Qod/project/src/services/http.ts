@@ -53,20 +53,14 @@ function resolveDefaultBaseUrl(): string {
 let configuredBaseUrl = resolveDefaultBaseUrl();
 let customFetchImpl: typeof fetch | null = null;
 let customPrimaryStorage: StorageLike | null = null;
-let customSecondaryStorage: StorageLike | null = null;
 let inFlightRefresh: Promise<AuthTokens | null> | null = null;
 const unauthorizedListeners = new Set<() => void>();
+let legacyTokenStorageMigrated = false;
 
 function getPrimaryStorage(): StorageLike | null {
   if (customPrimaryStorage) return customPrimaryStorage;
   if (typeof window === 'undefined') return null;
   return window.sessionStorage;
-}
-
-function getSecondaryStorage(): StorageLike | null {
-  if (customSecondaryStorage) return customSecondaryStorage;
-  if (typeof window === 'undefined') return null;
-  return window.localStorage;
 }
 
 function getFetchImpl(): typeof fetch {
@@ -78,7 +72,6 @@ export function configureHttpClient(options: {
   baseUrl?: string;
   fetchImpl?: typeof fetch | null;
   primaryStorage?: StorageLike | null;
-  secondaryStorage?: StorageLike | null;
 }): void {
   if (options.baseUrl !== undefined) {
     configuredBaseUrl = options.baseUrl.replace(/\/+$/, '');
@@ -89,16 +82,12 @@ export function configureHttpClient(options: {
   if (options.primaryStorage !== undefined) {
     customPrimaryStorage = options.primaryStorage;
   }
-  if (options.secondaryStorage !== undefined) {
-    customSecondaryStorage = options.secondaryStorage;
-  }
 }
 
 export function resetHttpClientDefaults(): void {
   configuredBaseUrl = resolveDefaultBaseUrl();
   customFetchImpl = null;
   customPrimaryStorage = null;
-  customSecondaryStorage = null;
   inFlightRefresh = null;
 }
 
@@ -106,44 +95,62 @@ export function getApiBaseUrl(): string {
   return configuredBaseUrl;
 }
 
-export function readStoredTokens(): AuthTokens | null {
-  const storages = [getPrimaryStorage(), getSecondaryStorage()];
-  for (const storage of storages) {
-    if (!storage) continue;
-    try {
-      const raw = storage.getItem(TOKEN_STORAGE_KEY);
-      if (!raw) continue;
-      const parsed = JSON.parse(raw) as Partial<AuthTokens>;
-      if (typeof parsed.access === 'string' && typeof parsed.refresh === 'string' && parsed.access && parsed.refresh) {
-        return { access: parsed.access, refresh: parsed.refresh };
+function migrateLegacyTokenStorage(): void {
+  if (typeof window === 'undefined' || legacyTokenStorageMigrated) return;
+  legacyTokenStorageMigrated = true;
+  try {
+    const legacyTokens = window.localStorage.getItem(TOKEN_STORAGE_KEY);
+    if (legacyTokens) {
+      const sessionStorage = getPrimaryStorage();
+      if (sessionStorage && !sessionStorage.getItem(TOKEN_STORAGE_KEY)) {
+        sessionStorage.setItem(TOKEN_STORAGE_KEY, legacyTokens);
       }
-    } catch {
-      // ignore corrupted token storage
     }
+  } catch {
+    // A blocked storage API should not prevent sign-in or sign-out.
+  }
+  try {
+    window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch {
+    // Ignore blocked storage APIs.
+  }
+}
+
+export function readStoredTokens(): AuthTokens | null {
+  migrateLegacyTokenStorage();
+  const storage = getPrimaryStorage();
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(TOKEN_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AuthTokens>;
+    if (typeof parsed.access === 'string' && typeof parsed.refresh === 'string' && parsed.access && parsed.refresh) {
+      return { access: parsed.access, refresh: parsed.refresh };
+    }
+  } catch {
+    // ignore corrupted token storage
   }
   return null;
 }
 
 export function writeStoredTokens(tokens: AuthTokens): void {
+  migrateLegacyTokenStorage();
   const serialized = JSON.stringify({ access: tokens.access, refresh: tokens.refresh });
-  for (const storage of [getPrimaryStorage(), getSecondaryStorage()]) {
-    if (!storage) continue;
-    try {
-      storage.setItem(TOKEN_STORAGE_KEY, serialized);
-    } catch {
-      // ignore quota/private mode errors
-    }
+  const storage = getPrimaryStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(TOKEN_STORAGE_KEY, serialized);
+  } catch {
+    // ignore quota/private mode errors
   }
 }
 
 export function clearStoredTokens(): void {
-  for (const storage of [getPrimaryStorage(), getSecondaryStorage()]) {
-    if (!storage) continue;
-    try {
-      storage.removeItem(TOKEN_STORAGE_KEY);
-    } catch {
-      // ignore
-    }
+  migrateLegacyTokenStorage();
+  try {
+    getPrimaryStorage()?.removeItem(TOKEN_STORAGE_KEY);
+  } catch {
+    // ignore
   }
 }
 

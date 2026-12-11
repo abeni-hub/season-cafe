@@ -134,11 +134,20 @@ export const authApi = {
     const tokens = readStoredTokens();
     try {
       if (tokens?.access) {
-        await apiClient.post<{ detail: string }>(
-          '/auth/logout/',
-          { refresh: tokens.refresh, all_sessions: allSessions },
-          { skipAuthRefresh: true }
-        );
+        try {
+          await apiClient.post<{ detail: string }>('/auth/logout/', {
+            refresh: tokens.refresh,
+            all_sessions: allSessions,
+          });
+        } catch (err) {
+          const refreshedTokens = readStoredTokens();
+          if (!refreshedTokens || refreshedTokens.refresh === tokens.refresh) throw err;
+          await apiClient.post<{ detail: string }>(
+            '/auth/logout/',
+            { refresh: refreshedTokens.refresh, all_sessions: allSessions },
+            { skipAuthRefresh: true }
+          );
+        }
       }
     } finally {
       clearStoredTokens();
