@@ -15,79 +15,85 @@ function memoryStorage() {
 }
 
 test('branchesApi lists, creates, updates branches and branch operational settings', async () => {
+  const branchDto = (overrides = {}) => ({
+    id: 'br-uuid-1',
+    code: 'BOLE',
+    name: 'Bole Flagship Café',
+    name_am: 'ቦሌ',
+    branch_type: 'cafe_branch',
+    address: 'Bole Medhanialem',
+    phone: '+251911',
+    manager_name: 'Selam',
+    manager_id: null,
+    is_active: true,
+    staff_count: 4,
+    operational_settings: null,
+    created_at: '2026-12-01T08:00:00Z',
+    ...overrides,
+  });
+  const settingsDto = (overrides = {}) => ({
+    id: 'cfg-1',
+    branch_id: 'br-uuid-1',
+    branch_code: 'BOLE',
+    daily_target_etb: '65000.00',
+    minimum_deposit_percent: '50.00',
+    max_staff_discount_percent: '10.00',
+    tax_rate_percent: '15.00',
+    prices_include_tax: false,
+    allow_negative_stock: false,
+    default_low_stock_threshold: '5.000',
+    operating_hours: '7:30-20:30',
+    enable_low_stock_alerts: true,
+    enable_order_alerts: true,
+    enable_production_alerts: true,
+    notes: '',
+    ...overrides,
+  });
   configureHttpClient({
     baseUrl: 'http://test.local/api/v1',
     primaryStorage: memoryStorage(),
     secondaryStorage: memoryStorage(),
     fetchImpl: async (url, init = {}) => {
-      const target = String(url);
-      if (target.endsWith('/branches/?include_inactive=true')) {
+      const requestUrl = new URL(String(url));
+      const body = init.body ? JSON.parse(String(init.body)) : {};
+      if (requestUrl.pathname.endsWith('/branches/') && init.method === 'GET') {
         return new Response(
           JSON.stringify({
             count: 1,
             next: null,
             previous: null,
-            results: [
-              {
-                id: 'br-uuid-1',
-                code: 'BOLE',
-                name: 'Bole Flagship Café',
-                name_am: 'ቦሌ',
-                branch_type: 'cafe_branch',
-                address: 'Bole Medhanialem',
-                phone: '+251911',
-                manager_name: 'Selam',
-                manager_id: null,
-                is_active: true,
-                staff_count: 4,
-                operational_settings: {
-                  id: 'cfg-1',
-                  branch_id: 'br-uuid-1',
-                  branch_code: 'BOLE',
-                  daily_target_etb: '65000.00',
-                  minimum_deposit_percent: '50.00',
-                  max_staff_discount_percent: '10.00',
-                  tax_rate_percent: '15.00',
-                  prices_include_tax: false,
-                  allow_negative_stock: false,
-                  default_low_stock_threshold: '5.000',
-                  operating_hours: '7:30-20:30',
-                  enable_low_stock_alerts: true,
-                  enable_order_alerts: true,
-                  enable_production_alerts: true,
-                  notes: '',
-                },
-                created_at: '2026-12-01T08:00:00Z',
-              },
-            ],
+            results: [branchDto({ operational_settings: settingsDto() })],
           }),
           { status: 200 }
         );
       }
-      if (target.endsWith('/branches/br-uuid-1/settings/') && init.method === 'PATCH') {
-        const body = JSON.parse(String(init.body));
+      if (requestUrl.pathname.endsWith('/branches/') && init.method === 'POST') {
+        assert.equal(body.code, 'CMC');
+        assert.equal(body.branch_type, 'combined');
+        return new Response(JSON.stringify(branchDto({
+          id: 'br-uuid-2',
+          code: body.code,
+          name: body.name,
+          branch_type: body.branch_type,
+        })), { status: 201 });
+      }
+      if (requestUrl.pathname.endsWith('/branches/br-uuid-1/') && init.method === 'PATCH') {
+        assert.equal(body.name, 'Bole Updated');
+        assert.equal(body.code, 'BOLE2');
+        return new Response(JSON.stringify(branchDto({ name: body.name, code: body.code })), {
+          status: 200,
+        });
+      }
+      if (requestUrl.pathname.endsWith('/branches/br-uuid-1/settings/') && init.method === 'GET') {
+        return new Response(JSON.stringify(settingsDto()), { status: 200 });
+      }
+      if (requestUrl.pathname.endsWith('/branches/br-uuid-1/settings/') && init.method === 'PATCH') {
         assert.equal(body.daily_target_etb, '72000.00');
         assert.equal(body.enable_production_alerts, false);
-        return new Response(
-          JSON.stringify({
-            id: 'cfg-1',
-            branch_id: 'br-uuid-1',
-            branch_code: 'BOLE',
-            daily_target_etb: '72000.00',
-            minimum_deposit_percent: '50.00',
-            max_staff_discount_percent: '10.00',
-            tax_rate_percent: '15.00',
-            prices_include_tax: false,
-            allow_negative_stock: false,
-            default_low_stock_threshold: '5.000',
-            operating_hours: '7:30-20:30',
-            enable_low_stock_alerts: true,
-            enable_order_alerts: true,
-            enable_production_alerts: false,
-            notes: '',
-          }),
-          { status: 200 }
-        );
+        return new Response(JSON.stringify(settingsDto({
+          daily_target_etb: '72000.00',
+          enable_production_alerts: false,
+        })), { status: 200 });
       }
       return new Response('{}', { status: 404 });
     },
@@ -98,6 +104,19 @@ test('branchesApi lists, creates, updates branches and branch operational settin
   assert.equal(branches.length, 1);
   assert.equal(branches[0].staffCount, 4);
   assert.equal(branches[0].operationalSettings?.dailyTargetEtb, 65000);
+
+  const created = await branchesApi.createBranch({ code: 'cmc', name: 'CMC Café', type: 'combined' });
+  assert.equal(created.id, 'br-uuid-2');
+  assert.equal(created.code, 'CMC');
+
+  const updatedBranch = await branchesApi.updateBranch('br-uuid-1', {
+    name: 'Bole Updated',
+    code: 'bole2',
+  });
+  assert.equal(updatedBranch.name, 'Bole Updated');
+
+  const existingSettings = await branchesApi.getBranchSettings('br-uuid-1');
+  assert.equal(existingSettings.dailyTargetEtb, 65000);
 
   const settings = await branchesApi.updateBranchSettings('br-uuid-1', {
     dailyTargetEtb: 72000,

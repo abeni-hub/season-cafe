@@ -91,11 +91,12 @@ export function BranchesPage() {
   const { t, formatMoney, productName, language } = useI18n();
   const toast = useToast();
 
-  const canCreateOrEditBranches = Boolean(
+  const canEditBranches = Boolean(
     currentUser?.backendRole === 'owner' || currentUser?.hasGlobalBranchAccess
   );
+  const canCreateBranches = Boolean(currentUser?.hasGlobalBranchAccess);
   const canEditBranchSettings =
-    canCreateOrEditBranches || hasPermission('employees.manage');
+    canEditBranches || hasPermission('employees.manage');
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Branch | null>(null);
@@ -323,7 +324,7 @@ export function BranchesPage() {
                 {t('branches.sendStock')}
               </Button>
             )}
-            {canCreateOrEditBranches && (
+            {canCreateBranches && (
               <Button icon={<Plus className="w-4 h-4" />} onClick={openCreate}>
                 {t('branches.add')}
               </Button>
@@ -349,7 +350,7 @@ export function BranchesPage() {
             title="No branches configured yet"
             description="Add your first bakery hub or retail café branch to get started."
             action={
-              canCreateOrEditBranches ? (
+              canCreateBranches ? (
                 <Button icon={<Plus className="w-4 h-4" />} onClick={openCreate}>
                   {t('branches.add')}
                 </Button>
@@ -461,7 +462,7 @@ export function BranchesPage() {
                       Settings
                     </Button>
                   )}
-                  {canCreateOrEditBranches && (
+                  {canEditBranches && (
                     <Button
                       size="sm"
                       variant="ghost"

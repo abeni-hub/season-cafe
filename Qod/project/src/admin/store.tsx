@@ -322,6 +322,15 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
     if (typeof window === 'undefined') return 'all';
     return window.sessionStorage.getItem('season-cake-active-branch') || 'all';
   });
+  const branchAccessKey = currentUser
+    ? [
+        currentUser.id,
+        currentUser.branchId ?? '',
+        currentUser.hasGlobalBranchAccess ? 'global' : 'scoped',
+        [...(currentUser.authorizedBranchIds ?? [])].sort().join(','),
+        [...(currentUser.effectivePermissions ?? [])].sort().join(','),
+      ].join('|')
+    : '';
   const [soundEnabled, setSoundEnabledState] = useState<boolean>(() => {
     if (typeof window === 'undefined') return true;
     return window.localStorage.getItem(SOUND_PREF_KEY) !== 'false';
@@ -342,16 +351,17 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
     try {
       const list = await branchesApi.listBranches(Boolean(currentUser.hasGlobalBranchAccess));
       setBranches(list);
+      const allowedBranchIds = new Set(list.map((branch) => branch.id));
       setActiveBranchIdState((prev) => {
         if (currentUser.hasGlobalBranchAccess) {
-          if (prev === 'all' || list.some((b) => b.id === prev)) return prev;
+          if (prev === 'all' || allowedBranchIds.has(prev)) return prev;
           return 'all';
         }
-        const allowed = new Set(
-          list.map((b) => b.id).concat(currentUser.authorizedBranchIds ?? [])
-        );
-        if (prev && prev !== 'all' && allowed.has(prev)) return prev;
-        return currentUser.branchId || list[0]?.id || 'all';
+        if (prev && prev !== 'all' && allowedBranchIds.has(prev)) return prev;
+        if (currentUser.branchId && allowedBranchIds.has(currentUser.branchId)) {
+          return currentUser.branchId;
+        }
+        return list[0]?.id || '';
       });
     } catch (err) {
       setBranchesError(extractErrorMessage(err, 'Failed to load branches.'));
@@ -390,9 +400,9 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
     } else {
       setStaffAttendance([]);
     }
-    // Reload whenever the authenticated user changes
+    // Reload when the user or their authorized branch/employee access changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentUser?.id]);
+  }, [branchAccessKey]);
 
   const actor = currentUser?.fullName ?? 'Staff';
   const senderRole: AdminRole = currentUser?.role ?? 'owner';
@@ -2425,7 +2435,11 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
 
       setActiveBranch: (branchId) => {
         if (!currentUser) return;
-        if (branchId === 'all' && !currentUser.hasGlobalBranchAccess) return;
+        if (branchId === 'all') {
+          if (!currentUser.hasGlobalBranchAccess) return;
+        } else if (!branches.some((branch) => branch.id === branchId)) {
+          return;
+        }
         setActiveBranchIdState(branchId);
         if (typeof window !== 'undefined') {
           window.sessionStorage.setItem('season-cake-active-branch', branchId);

@@ -113,6 +113,24 @@ def test_branch_creation_settings_and_isolation(branch_setup):
     assert scoped_client.post("/api/v1/branches/", {"code": "X", "name": "X"}, format="json").status_code == 403
     assert cashier_client.post("/api/v1/branches/", {"code": "X", "name": "X"}, format="json").status_code == 403
 
+    branch_update = owner_client.patch(
+        f"/api/v1/branches/{branch_setup['bole'].id}/",
+        {"name": "Bole Flagship Updated", "phone": "+251912345678"},
+        format="json",
+    )
+    assert branch_update.status_code == 200
+    assert branch_update.json()["name"] == "Bole Flagship Updated"
+    assert Branch.objects.get(pk=branch_setup["bole"].id).phone == "+251912345678"
+    assert AuditLog.objects.filter(action="branch.updated", target_id=str(branch_setup["bole"].id)).exists()
+    assert (
+        cashier_client.patch(
+            f"/api/v1/branches/{branch_setup['bole'].id}/",
+            {"name": "Unauthorized Edit"},
+            format="json",
+        ).status_code
+        == 403
+    )
+
     # Branch isolation on list and detail
     cashier_branches = cashier_client.get("/api/v1/branches/").json()["results"]
     assert [b["code"] for b in cashier_branches] == ["BOLE"]
