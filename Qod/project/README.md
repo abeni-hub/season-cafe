@@ -21,8 +21,6 @@ npm run lint
 npm run build
 ```
 
-## Persistence & Multi-Device Production Migration
+## Data Source
 
-All BMS operational state (`BmsLedgerState` in `src/admin/ledger.ts`) currently persists automatically to browser `localStorage` on the local machine. Users can export **JSON snapshots**, export **CSV sales/orders**, and restore backups from **Settings & Backup** (`/bms/settings`).
-
-> **Recommended Production Upgrade:** Before running live across separate Cashier tablets, Kitchen displays, and Branch phones simultaneously, migrate persistence in `src/admin/ledger.ts` and `src/admin/store.tsx` from `localStorage` to a real multi-device backend with server-verified authentication and role permissions—such as **Supabase** (PostgreSQL + Realtime + RLS), **Firebase** (Firestore + Auth), or a **PostgreSQL** API backend.
+Django REST APIs are the source of truth for operational ERP data. Browser storage is limited to authentication tokens and legitimate UI preferences, with no demo-data fallback for failed API requests.

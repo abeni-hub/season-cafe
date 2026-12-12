@@ -34,18 +34,7 @@ import type {
   WebsiteSettings,
 } from '@/types';
 
-/**
- * ARCHITECTURE NOTE — PRODUCTION BACKEND MIGRATION RECOMMENDED
- * -----------------------------------------------------------------------------
- * BmsLedgerState currently persists in browser `localStorage` for single-device
- * offline continuity and fast prototyping. Before live multi-device / multi-branch
- * deployment across Cashier, Kitchen, and Owner devices simultaneously, replace
- * `readLedgerState` / `writeLedgerState` / `subscribeLedger` with a shared backend
- * database and real-time sync + server-enforced RBAC, such as:
- *   - Supabase (PostgreSQL + Row Level Security + Realtime subscriptions)
- *   - Firebase Firestore (multi-terminal listeners + Auth custom claims)
- *   - Dedicated PostgreSQL REST/GraphQL API (e.g., Django / FastAPI / Prisma)
- */
+// Legacy UI projection cache. Operational data is loaded from Django APIs.
 export interface BmsLedgerState {
   products: Product[];
   priceHistory: PriceHistoryEntry[];
@@ -75,7 +64,6 @@ export interface BmsLedgerState {
   branchStocksVersion?: 1;
   dailyTargetEtb?: number;
   minimumDepositPercent?: number;
-  lastBackupAt?: string;
 }
 
 const STORAGE_KEY = 'season-cake-bms-ledger-v1';
@@ -737,7 +725,6 @@ export function createInitialLedgerState(): BmsLedgerState {
     branchStocksVersion: 1,
     dailyTargetEtb: 60000,
     minimumDepositPercent: 50,
-    lastBackupAt: undefined,
   };
 }
 
@@ -845,7 +832,6 @@ function upgradeStoredCatalogAndFeatures(
     branchStocksVersion: 1,
     dailyTargetEtb: state.dailyTargetEtb ?? seed.dailyTargetEtb,
     minimumDepositPercent: state.minimumDepositPercent ?? seed.minimumDepositPercent,
-    lastBackupAt: state.lastBackupAt,
   };
 }
 
@@ -1014,11 +1000,6 @@ export function subscribeLedger(listener: (state: BmsLedgerState) => void): () =
   };
 }
 
-export function resetLedgerState(): BmsLedgerState {
-  const fresh = createInitialLedgerState();
-  writeLedgerState(fresh);
-  return fresh;
-}
 
 export function toLegacyInventory(items: AdminInventoryItem[]): import('@/types').InventoryItem[] {
   return items.map((i) => ({

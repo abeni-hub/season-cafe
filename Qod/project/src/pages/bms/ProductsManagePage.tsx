@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Edit3, Eye, EyeOff, History, Plus } from 'lucide-react';
-import { PageHeader, DemoBanner, dateTimeLabel } from '@/components/bms/shared';
+import { PageHeader, dateTimeLabel } from '@/components/bms/shared';
 import { Badge, Button, Card, CardHeader, Input, Modal, Select, Switch, Textarea, useToast } from '@/components/ui';
 import { ProductArt } from '@/components/shared/ProductArt';
 import { useAdminStore } from '@/admin/store';

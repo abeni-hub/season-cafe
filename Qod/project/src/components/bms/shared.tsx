@@ -1,5 +1,4 @@
 import { ReactNode } from 'react';
-import { useLocation } from 'react-router-dom';
 
 interface Props {
   title: string;
@@ -15,24 +14,6 @@ export function PageHeader({ title, subtitle, actions }: Props) {
         {subtitle && <p className="mt-1 text-sm text-charcoal-muted max-w-2xl">{subtitle}</p>}
       </div>
       {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
-    </div>
-  );
-}
-
-export function DemoBanner({ label }: { label?: string }) {
-  const { pathname } = useLocation();
-  if (pathname !== '/bms/settings') return null;
-
-  const isAm =
-    typeof window !== 'undefined' &&
-    window.localStorage.getItem('season-cake-bms-lang') === 'am';
-  const defaultCopy = isAm
-    ? 'ሁሉም ለውጦች በአሳሽዎ ውስጥ ይቀመጣሉ (localStorage)። በማንኛውም ጊዜ ከድረ-ገጽ ይዘት ክፍል ዳግም ማስጀመር ይችላሉ።'
-    : 'Persistent local ledger active — sales, inventory, orders, and staff changes save automatically to browser storage.';
-  return (
-    <div className="mb-6 flex items-center gap-2 rounded-lg border border-gold-200 bg-gold-100/60 px-4 py-2.5">
-      <span className="w-1.5 h-1.5 rounded-full bg-gold-500 shrink-0" />
-      <p className="text-xs text-charcoal-soft">{label ?? defaultCopy}</p>
     </div>
   );
 }

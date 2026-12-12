@@ -51,6 +51,7 @@ import type {
   StaffAttendanceMember,
   StockTransfer,
   Supplier,
+  WebsiteSettings,
   WeekdayKey,
 } from '@/types';
 
@@ -301,6 +302,8 @@ interface StoreValue {
   createCustomer: (input: Omit<Customer, 'id' | 'createdAt' | 'outstandingBalance' | 'totalOrders'>) => Customer;
   updateCustomer: (id: string, patch: Partial<Customer>) => void;
   recordExpense: (input: { description: string; category: ExpenseCategory; amount: number; paidTo?: string }) => Expense;
+  markInquiryHandled: (id: string, handled: boolean) => void;
+  updateWebsiteSettings: (patch: Partial<WebsiteSettings>) => void;
   markNotificationRead: (id: string) => void;
   markAllNotificationsRead: (department: AdminRole) => void;
   upsertStaffAttendance: (
@@ -331,6 +334,8 @@ interface StoreValue {
     quantity: number;
     note?: string;
   }) => ActionResult;
+  setDailyTargetEtb: (targetEtb: number) => void;
+  setMinimumDepositPercent: (percent: number) => void;
 }
 
 const StoreContext = createContext<StoreValue | null>(null);
@@ -2761,33 +2766,6 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
         );
       },
 
-      markBackupCompleted: () => {
-        const now = new Date().toISOString();
-        updateLedgerState((prev) => ({ ...prev, lastBackupAt: now }));
-      },
-
-      importLedgerBackup: (jsonRaw) => {
-        try {
-          const parsed = JSON.parse(jsonRaw) as Partial<BmsLedgerState>;
-          if (!Array.isArray(parsed.products) || !Array.isArray(parsed.orders) || !Array.isArray(parsed.inventory)) {
-            return { ok: false, error: 'Invalid backup file structure (missing products, orders, or inventory).' };
-          }
-          updateLedgerState((prev) => ({
-            ...prev,
-            ...parsed,
-            websiteSettings: { ...prev.websiteSettings, ...(parsed.websiteSettings ?? {}) },
-            lastBackupAt: new Date().toISOString(),
-          }));
-          return { ok: true };
-        } catch {
-          return { ok: false, error: 'Could not read JSON backup file.' };
-        }
-      },
-
-      resetDemoData: () => {
-        const fresh = resetLedgerState();
-        setState(fresh);
-      },
     }),
     [
       state,

@@ -6,7 +6,7 @@
 - `src/components/ui/DataTable.tsx` — add a reusable fixed-layout, horizontally scrollable table shell for both Orders tables.
 - `src/components/ui/index.ts` — export the shared table.
 - `src/components/ui/Badge.tsx` — allow compact, truncating badges within the fixed status column.
-- `src/components/bms/shared.tsx` — keep the local-ledger banner exclusive to Settings & Backup.
+- `src/components/bms/shared.tsx` — reuse shared page and data presentation components.
 - `src/admin/i18n.tsx` — add labels and action copy in English and Amharic.
 
 ## Design
@@ -37,4 +37,3 @@ The brand palette and serif are required by the existing UI; the distinctive ele
 - Reuse existing role-safe selectors and action handlers; do not broaden access or alter transitions.
 - Keep all financial figures out of Kitchen views.
 - Seed-data scan found no fulfilled orders with a future delivery date and no matching misspellings or 1,000-item seed quantities to correct.
-- Settings & Backup already retains the local-ledger notice in its data-storage card.
