@@ -4,7 +4,7 @@ import { CalendarDays, ClipboardList, Building2, PackageCheck } from 'lucide-rea
 import { motion } from 'framer-motion';
 import { Input, Textarea, Select, Button, Spinner } from '@/components/ui';
 import { Reveal } from '@/components/shared/Motion';
-import { createInquiry } from '@/services/api';
+import { websiteApi } from '@/services/websiteApi';
 import { useToast } from '@/components/ui';
 
 type InquiryType = 'custom_cake' | 'corporate' | 'government' | 'bulk';
@@ -47,7 +47,7 @@ export function CustomOrdersPage() {
   const onSubmit: SubmitHandler<FormValues> = async (data) => {
     setSubmitting(true);
     try {
-      const saved = await createInquiry({
+      const saved = await websiteApi.submitInquiry({
         name: data.name,
         email: data.email,
         phone: data.phone,

@@ -32,7 +32,8 @@ import { useAdminAuth } from '@/admin/auth';
 import { orderUrgency, useAdminStore } from '@/admin/store';
 import { useI18n } from '@/admin/i18n';
 import { computeReminderDue, formatEthiopianDate } from '@/utils/ethiopianCalendar';
-import type { AdminNotification, AdminPermission } from '@/types';
+import type { AdminPermission } from '@/types';
+import { coreApi, type CoreNotification, type NotificationPreferences } from '@/services/coreApi';
 
 interface NavItem {
   to: string;
@@ -50,9 +51,16 @@ export function BmsLayout() {
   const [bellOpen, setBellOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
-  const [popupNotif, setPopupNotif] = useState<AdminNotification | null>(null);
+  const [popupNotif, setPopupNotif] = useState<CoreNotification | null>(null);
+  const [apiNotifications, setApiNotifications] = useState<CoreNotification[]>([]);
+  const [notificationsLoading, setNotificationsLoading] = useState(false);
+  const [notificationsError, setNotificationsError] = useState<string | null>(null);
+  const [preferences, setPreferences] = useState<NotificationPreferences | null>(null);
+  const [preferencesError, setPreferencesError] = useState<string | null>(null);
+  const [scanningAlerts, setScanningAlerts] = useState(false);
   const seenNotifIds = useRef<Set<string>>(new Set());
   const initializedSeen = useRef(false);
+  const lastNotifScope = useRef<string | undefined>(undefined);
   const headerControlsRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -87,9 +95,6 @@ export function BmsLayout() {
     branches,
     activeBranchId,
     setActiveBranch,
-    notifications,
-    markNotificationRead,
-    markAllNotificationsRead,
     soundEnabled,
     setSoundEnabled,
     playTestChime,
@@ -110,25 +115,117 @@ export function BmsLayout() {
     }
   }, [hasGlobalBranchAccess, assignedBranchId, activeBranchId, setActiveBranch]);
 
-  const roleNotifications = notifications.filter(
-    (n) => role === 'owner' || n.department === role
-  );
-  const unreadNotifications = roleNotifications.filter((n) => n.unread);
+  const roleNotifications = apiNotifications.map((notification) => ({
+    ...notification,
+    unread: !notification.is_read,
+    targetRoute: notification.target_route,
+  }));
+  type BmsNotification = (typeof roleNotifications)[number];
+  const unreadNotifications = roleNotifications.filter((notification) => notification.unread);
 
   useEffect(() => {
-    if (!initializedSeen.current) {
-      notifications.forEach((n) => seenNotifIds.current.add(n.id));
-      initializedSeen.current = true;
+    if (!hasPermission('notifications.view')) {
+      setApiNotifications([]);
+      setNotificationsLoading(false);
       return;
     }
-    const latestUnread = unreadNotifications.find((n) => !seenNotifIds.current.has(n.id));
-    notifications.forEach((n) => seenNotifIds.current.add(n.id));
-    if (latestUnread) {
-      setPopupNotif(latestUnread);
-      const timer = setTimeout(() => setPopupNotif(null), 5000);
-      return () => clearTimeout(timer);
+    let active = true;
+    const refresh = async () => {
+      try {
+        if (active) setNotificationsLoading(true);
+        const rows = await coreApi.listNotifications(activeBranchId === 'all' ? undefined : activeBranchId);
+        if (!active) return;
+        const scope = activeBranchId === 'all' ? undefined : activeBranchId;
+        if (!initializedSeen.current || lastNotifScope.current !== scope) {
+          rows.forEach((row) => seenNotifIds.current.add(row.id));
+          initializedSeen.current = true;
+          lastNotifScope.current = scope;
+        } else {
+          const latestUnread = rows.find((row) => !row.is_read && !seenNotifIds.current.has(row.id));
+          if (latestUnread) {
+            setPopupNotif(latestUnread);
+            window.setTimeout(() => setPopupNotif(null), 5000);
+          }
+          rows.forEach((row) => seenNotifIds.current.add(row.id));
+        }
+        setApiNotifications(rows);
+        setNotificationsError(null);
+      } catch (error) {
+        if (active) setNotificationsError(error instanceof Error ? error.message : 'Notifications could not be loaded.');
+      } finally {
+        if (active) setNotificationsLoading(false);
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 60_000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [hasPermission, activeBranchId, currentUser?.id]);
+
+  useEffect(() => {
+    if (!currentUser) return;
+    let active = true;
+    void coreApi.getNotificationPreferences().then((value) => {
+      if (!active) return;
+      setPreferences(value);
+      setSoundEnabled(value.sound_enabled);
+      setPreferencesError(null);
+    }).catch((error: unknown) => {
+      if (active) setPreferencesError(error instanceof Error ? error.message : 'Notification preferences could not be loaded.');
+    });
+    return () => { active = false; };
+  }, [currentUser?.id, setSoundEnabled]);
+
+  const savePreference = async (patch: Partial<NotificationPreferences>) => {
+    try {
+      const updated = await coreApi.updateNotificationPreferences(patch);
+      setPreferences(updated);
+      setSoundEnabled(updated.sound_enabled);
+      setPreferencesError(null);
+    } catch (error) {
+      setPreferencesError(error instanceof Error ? error.message : 'Notification preference could not be saved.');
     }
-  }, [notifications, unreadNotifications]);
+  };
+
+  const reloadNotifications = async () => {
+    try {
+      const rows = await coreApi.listNotifications(activeBranchId === 'all' ? undefined : activeBranchId);
+      setApiNotifications(rows);
+      setNotificationsError(null);
+    } catch (error) {
+      setNotificationsError(error instanceof Error ? error.message : 'Notifications could not be loaded.');
+    }
+  };
+
+  const markRead = async (id: string) => {
+    try {
+      await coreApi.markNotificationRead(id);
+      setApiNotifications((current) => current.map((item) => item.id === id ? { ...item, is_read: true } : item));
+    } catch (error) {
+      setNotificationsError(error instanceof Error ? error.message : 'Notification could not be marked as read.');
+    }
+  };
+
+  const markAllRead = async () => {
+    try {
+      await coreApi.markAllNotificationsRead();
+      setApiNotifications((current) => current.map((item) => ({ ...item, is_read: true })));
+      setNotificationsError(null);
+    } catch (error) {
+      setNotificationsError(error instanceof Error ? error.message : 'Notifications could not be marked as read.');
+    }
+  };
+
+  const scanAlerts = async () => {
+    setScanningAlerts(true);
+    try {
+      await coreApi.scanOperationalAlerts(activeBranchId === 'all' ? undefined : activeBranchId);
+      await reloadNotifications();
+    } catch (error) {
+      setNotificationsError(error instanceof Error ? error.message : 'Operational alerts could not be refreshed.');
+    } finally {
+      setScanningAlerts(false);
+    }
+  };
 
   const activeKitchenCount = orders.filter(
     (o) =>
@@ -423,21 +520,14 @@ export function BmsLayout() {
               </button>
 
               {bellOpen && (() => {
-                const classifyNotif = (n: AdminNotification): 'critical' | 'orders' | 'stock' => {
-                  const hay = `${n.title} ${n.message}`.toLowerCase();
-                  if (/overdue|delayed|critical|out of stock|urgent/.test(hay)) {
-                    return 'critical';
-                  }
-                  if (n.targetRoute.includes('/kitchen') || n.targetRoute.includes('/orders') || n.targetRoute.includes('/pos')) {
-                    if (/refill|handover/.test(hay)) return 'stock';
-                    return 'orders';
-                  }
-                  if (n.urgency === 'urgent' && !/refill|handover/.test(hay)) {
-                    return 'critical';
-                  }
+                const classifyNotif = (n: BmsNotification): 'critical' | 'orders' | 'stock' | 'production' | 'system' => {
+                  if (n.urgency === 'urgent') return 'critical';
+                  if (n.category === 'order') return 'orders';
+                  if (n.category === 'production') return 'production';
+                  if (n.category === 'system') return 'system';
                   return 'stock';
                 };
-                const grouped: { key: 'critical' | 'orders' | 'stock'; label: string; toneClass: string; items: AdminNotification[] }[] = [
+                const grouped: { key: 'critical' | 'orders' | 'stock' | 'production' | 'system'; label: string; toneClass: string; items: BmsNotification[] }[] = [
                   {
                     key: 'critical' as const,
                     label: t('notif.group.critical'),
@@ -456,6 +546,8 @@ export function BmsLayout() {
                     toneClass: 'text-green-900 bg-cream-50 border-beige-200',
                     items: roleNotifications.filter((n) => classifyNotif(n) === 'stock'),
                   },
+                  { key: 'production' as const, label: 'Production', toneClass: 'text-green-900 bg-green-50 border-green-200', items: roleNotifications.filter((n) => classifyNotif(n) === 'production') },
+                  { key: 'system' as const, label: 'System', toneClass: 'text-charcoal bg-beige-100 border-beige-200', items: roleNotifications.filter((n) => classifyNotif(n) === 'system') },
                 ].filter((g) => g.items.length > 0);
 
                 return (
@@ -472,10 +564,15 @@ export function BmsLayout() {
                         >
                           {t('action.testAlert')}
                         </button>
+                        {hasAnyPermission(['reports.view', 'employees.manage']) && (
+                          <button type="button" disabled={scanningAlerts} onClick={() => void scanAlerts()} className="text-[11px] font-medium text-green-800 hover:underline whitespace-nowrap disabled:opacity-50">
+                            {scanningAlerts ? 'Checking…' : 'Refresh alerts'}
+                          </button>
+                        )}
                         {unreadNotifications.length > 0 && (
                           <button
                             type="button"
-                            onClick={() => markAllNotificationsRead(role)}
+                            onClick={() => void markAllRead()}
                             className="rounded-full border border-beige-300 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-charcoal hover:bg-beige-100 whitespace-nowrap"
                           >
                             {t('action.markRead')}
@@ -504,6 +601,8 @@ export function BmsLayout() {
                     )}
 
                     <div className="max-h-80 overflow-y-auto divide-y divide-beige-100">
+                      {notificationsError && <p role="alert" className="p-3 text-xs text-red-700">{notificationsError}</p>}
+                      {notificationsLoading && roleNotifications.length === 0 && <p className="p-4 text-xs text-charcoal-muted text-center">Loading notifications…</p>}
                       {grouped.map((grp) => {
                         const grpUnread = grp.items.filter((n) => n.unread).length;
                         return (
@@ -522,8 +621,7 @@ export function BmsLayout() {
                                   type="button"
                                   key={n.id}
                                   onClick={() => {
-                                    markNotificationRead(n.id);
-                                    setBellOpen(false);
+                                    void markRead(n.id).then(() => setBellOpen(false));
                                     const route = n.targetRoute.replace(/^\/admin/, '/bms');
                                     navigate(route);
                                   }}
@@ -542,7 +640,7 @@ export function BmsLayout() {
                           </div>
                         );
                       })}
-                      {roleNotifications.length === 0 && (
+                      {!notificationsLoading && roleNotifications.length === 0 && !notificationsError && (
                         <p className="p-4 text-xs text-charcoal-muted text-center">
                           {t('notification.empty')}
                         </p>
@@ -606,17 +704,25 @@ export function BmsLayout() {
                       <span className="text-charcoal-soft font-medium">{t('notification.sound')}</span>
                       <button
                         type="button"
-                        onClick={() => setSoundEnabled(!soundEnabled)}
+                        disabled={!preferences}
+                        onClick={() => void savePreference({ sound_enabled: !(preferences?.sound_enabled ?? soundEnabled) })}
                         className="inline-flex items-center gap-1.5 rounded-full border border-beige-300 bg-cream-50 px-2.5 py-1 text-[11px] font-semibold text-charcoal hover:bg-beige-100 transition-colors"
                       >
-                        {soundEnabled ? (
+                        {(preferences?.sound_enabled ?? soundEnabled) ? (
                           <Volume2 className="w-3.5 h-3.5 text-green-700" />
                         ) : (
                           <VolumeX className="w-3.5 h-3.5 text-charcoal-muted" />
                         )}
-                        {soundEnabled ? t('notification.sound') : t('notification.muted')}
+                        {(preferences?.sound_enabled ?? soundEnabled) ? t('notification.sound') : t('notification.muted')}
                       </button>
                     </div>
+                    {preferences && (['low_stock', 'order', 'production', 'system'] as const).map((category) => {
+                      const field = ({ low_stock: 'enable_low_stock', order: 'enable_order', production: 'enable_production', system: 'enable_system' } as const)[category];
+                      const label = ({ low_stock: 'Low-stock alerts', order: 'Order alerts', production: 'Production alerts', system: 'System alerts' } as const)[category];
+                      return <label key={category} className="flex items-center justify-between gap-2 text-charcoal-soft"><span>{label}</span><input type="checkbox" checked={preferences[field]} onChange={(event) => void savePreference({ [field]: event.target.checked })} /></label>;
+                    })}
+                    {preferences && <label className="flex items-center justify-between gap-2 text-charcoal-soft"><span>Urgent alerts only</span><input type="checkbox" checked={preferences.urgent_only} onChange={(event) => void savePreference({ urgent_only: event.target.checked })} /></label>}
+                    {preferencesError && <p role="alert" className="text-[11px] text-red-700">{preferencesError}</p>}
 
                     {/* Active currency */}
                     <div className="flex items-center justify-between gap-2">

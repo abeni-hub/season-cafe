@@ -1,29 +1,20 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 import { ArrowDownCircle, Filter, HandCoins, Plus, Search, Wallet } from 'lucide-react';
-import { PageHeader, DemoBanner, StatCard, dateTimeLabel } from '@/components/bms/shared';
+import { PageHeader, StatCard, dateTimeLabel } from '@/components/bms/shared';
 import { Badge, Button, Card, CardHeader, Input, Modal, Select, Tabs, useToast } from '@/components/ui';
 import { paymentMethods, useAdminStore } from '@/admin/store';
 import { useAdminAuth } from '@/admin/auth';
 import { useI18n } from '@/admin/i18n';
 import { ETHIOPIAN_BANKS, getOrderPaymentStatus, type AdminPaymentMethod, type ExpenseCategory } from '@/types';
-
-const expenseCategories: ExpenseCategory[] = [
-  'ingredients',
-  'packaging',
-  'utilities',
-  'salaries',
-  'rent',
-  'equipment',
-  'transport',
-  'other',
-];
+import { financeApi, type FinanceCategory, type FinanceExpense, type FinancePayment, type FinancialSeries, type FinancialSummary } from '@/services/financeApi';
+import { extractErrorMessage } from '@/services/http';
 
 export function FinancePage() {
-  const { payments, expenses, orders, recordExpense } = useAdminStore();
-  const { hasPermission } = useAdminAuth();
-  const { t, formatEtb, formatMoney } = useI18n();
+  const { orders, activeBranchId, branches, supplierPayments } = useAdminStore();
+  const { hasPermission, currentUser } = useAdminAuth();
+  const { t, formatEtb, formatMoney, language } = useI18n();
   const toast = useToast();
 
   const [tab, setTab] = useState('payments');
@@ -35,46 +26,89 @@ export function FinancePage() {
 
   const [expOpen, setExpOpen] = useState(false);
   const [description, setDescription] = useState('');
-  const [category, setCategory] = useState<ExpenseCategory>('ingredients');
+  const [category, setCategory] = useState('');
   const [amount, setAmount] = useState('');
   const [paidTo, setPaidTo] = useState('');
+  const [expenseMethod, setExpenseMethod] = useState<AdminPaymentMethod>('cash');
+  const [expenseBankName, setExpenseBankName] = useState<string>(ETHIOPIAN_BANKS[0]);
+  const [expenseBranchId, setExpenseBranchId] = useState('');
+  const [expenseCategories, setExpenseCategories] = useState<FinanceCategory[]>([]);
+  const [apiPayments, setApiPayments] = useState<FinancePayment[]>([]);
+  const [apiExpenses, setApiExpenses] = useState<FinanceExpense[]>([]);
+  const [financialSummary, setFinancialSummary] = useState<FinancialSummary | null>(null);
+  const [financialSeries, setFinancialSeries] = useState<FinancialSeries | null>(null);
+  const [seriesMode, setSeriesMode] = useState<'daily' | 'monthly'>('daily');
+  const [outstanding, setOutstanding] = useState<{ customer_orders_receivable_etb: string; purchase_orders_payable_etb: string } | null>(null);
+  const [financeLoading, setFinanceLoading] = useState(false);
+  const [financeError, setFinanceError] = useState<string | null>(null);
+  const [expenseSaving, setExpenseSaving] = useState(false);
+  const [financeRefresh, setFinanceRefresh] = useState(0);
+  const [voidTarget, setVoidTarget] = useState<FinanceExpense | null>(null);
+  const [voidReason, setVoidReason] = useState('');
+  const expenseIdempotencyKey = useRef<string | null>(null);
 
   const canAddExpense = hasPermission('expenses.manage');
+
+  useEffect(() => {
+    if (activeBranchId !== 'all') setExpenseBranchId(activeBranchId);
+    else if (!branches.some((branch) => branch.id === expenseBranchId)) setExpenseBranchId(currentUser?.branchId ?? currentUser?.authorizedBranchIds?.[0] ?? branches[0]?.id ?? '');
+  }, [activeBranchId, branches, currentUser?.branchId, currentUser?.authorizedBranchIds, expenseBranchId]);
 
   const todayStr = new Date().toISOString().slice(0, 10);
   const weekCutoff = Date.now() - 7 * 86_400_000;
   const monthCutoff = Date.now() - 30 * 86_400_000;
 
-  const summary = useMemo(() => {
-    const moneyIn = payments
-      .filter((p) => p.type !== 'refund')
-      .reduce((s, p) => s + p.amount, 0);
-    const refunds = Math.abs(
-      payments.filter((p) => p.type === 'refund').reduce((s, p) => s + p.amount, 0)
-    );
-    const totalReceived = Math.max(0, moneyIn - refunds);
-    const totalExpenses = expenses.reduce((s, e) => s + e.amount, 0);
-    const net = totalReceived - totalExpenses;
-    const outstandingCents = orders
-      .filter((o) => o.status !== 'cancelled')
-      .reduce((s, o) => s + Math.max(0, o.totalCents - o.paidCents), 0);
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      setFinanceLoading(true); setFinanceError(null);
+      const canViewPayments = hasPermission('finance.view') || hasPermission('payments.view');
+      const canViewExpenses = canViewPayments || hasPermission('expenses.manage') || hasPermission('reports.view');
+      const canViewReports = hasPermission('finance.view') || hasPermission('reports.view');
+      const scopedBranch = activeBranchId === 'all' ? undefined : activeBranchId;
+      const [categoriesResult, paymentsResult, expensesResult, summaryResult, seriesResult, outstandingResult] = await Promise.allSettled([
+        canViewExpenses ? financeApi.listCategories() : Promise.resolve([]),
+        canViewPayments ? financeApi.listPayments() : Promise.resolve([]),
+        canViewExpenses ? financeApi.listExpenses() : Promise.resolve([]),
+        canViewReports ? financeApi.summary({ branchId: scopedBranch }) : Promise.resolve(null),
+        canViewReports ? (seriesMode === 'daily' ? financeApi.daily({ branchId: scopedBranch }) : financeApi.monthly({ branchId: scopedBranch })) : Promise.resolve(null),
+        canViewPayments || canViewReports ? financeApi.outstanding() : Promise.resolve(null),
+      ]);
+      if (!active) return;
+      const errors: string[] = [];
+      if (categoriesResult.status === 'fulfilled') setExpenseCategories(categoriesResult.value.filter((item) => item.isActive)); else errors.push(extractErrorMessage(categoriesResult.reason, 'Expense categories could not be loaded.'));
+      if (paymentsResult.status === 'fulfilled') setApiPayments(paymentsResult.value); else errors.push(extractErrorMessage(paymentsResult.reason, 'Payment history could not be loaded.'));
+      if (expensesResult.status === 'fulfilled') setApiExpenses(expensesResult.value); else errors.push(extractErrorMessage(expensesResult.reason, 'Expense history could not be loaded.'));
+      if (summaryResult.status === 'fulfilled') setFinancialSummary(summaryResult.value); else errors.push(extractErrorMessage(summaryResult.reason, 'Financial summary could not be loaded.'));
+      if (seriesResult.status === 'fulfilled') setFinancialSeries(seriesResult.value); else errors.push(extractErrorMessage(seriesResult.reason, 'Financial periods could not be loaded.'));
+      if (outstandingResult.status === 'fulfilled') setOutstanding(outstandingResult.value); else errors.push(extractErrorMessage(outstandingResult.reason, 'Outstanding balances could not be loaded.'));
+      setFinanceError(errors.length ? errors.join(' ') : null); setFinanceLoading(false);
+    };
+    void load();
+    return () => { active = false; };
+  }, [currentUser?.id, activeBranchId, seriesMode, financeRefresh, hasPermission]);
 
-    return { totalReceived, refunds, totalExpenses, net, outstandingCents };
-  }, [payments, expenses, orders]);
+  const branchPayments = apiPayments.filter((payment) => activeBranchId === 'all' || payment.branchId === activeBranchId);
+  const payments = branchPayments.map((payment) => ({
+    id: payment.id, type: payment.type, reference: payment.receiptNumber || payment.orderReference || payment.reference,
+    customerName: payment.customerName, amount: payment.type === 'refund' ? -Math.abs(payment.amountEtb) : payment.amountEtb,
+    method: 'cash' as const, rawMethod: payment.method, bankName: payment.bankName, recordedBy: payment.recordedBy, createdAt: payment.createdAt,
+  }));
+  const expenses = apiExpenses.filter((expense) => activeBranchId === 'all' || expense.branchId === activeBranchId).map((expense) => ({
+    id: expense.id, reference: expense.reference, description: expense.description, category: expense.categorySlug as ExpenseCategory,
+    categoryName: expense.categoryName, categoryNameAm: expense.categoryNameAm, amount: expense.amountEtb, paidTo: expense.paidTo, createdAt: expense.incurredOn, recordedBy: expense.recordedBy, isVoided: expense.isVoided,
+  }));
+  const metrics = financialSummary?.summary;
+  const summary = {
+    totalRevenue: Number(metrics?.total_revenue_etb ?? 0), totalExpenses: Number(metrics?.total_expenses_etb ?? 0),
+    grossProfit: Number(metrics?.gross_profit_etb ?? 0), netProfit: Number(metrics?.net_profit_etb ?? 0),
+    outstandingCents: Math.round(Number(outstanding?.customer_orders_receivable_etb ?? 0) * 100),
+  };
 
   const enrichedPayments = useMemo(() => {
     return payments.map((p) => {
       const linkedOrder = orders.find((o) => o.reference === p.reference);
-      const effectiveRawMethod: AdminPaymentMethod =
-        p.rawMethod ??
-        linkedOrder?.paymentMethod ??
-        (p.method === 'mobile_money'
-          ? 'telebirr'
-          : p.method === 'bank_transfer'
-            ? 'transfer'
-            : p.method === 'card'
-              ? 'card'
-              : 'cash');
+      const effectiveRawMethod: AdminPaymentMethod = p.rawMethod ?? linkedOrder?.paymentMethod ?? 'cash';
       const bank = p.bankName ?? linkedOrder?.bankName;
       const recordedBy = p.recordedBy ?? linkedOrder?.soldBy ?? 'Staff';
       const payStatus = linkedOrder ? getOrderPaymentStatus(linkedOrder) : 'paid';
@@ -115,34 +149,37 @@ export function FinancePage() {
     [filteredPayments]
   );
 
-  const categoryBreakdown = useMemo(() => {
-    const map = new Map<ExpenseCategory, number>();
-    expenses.forEach((e) => {
-      map.set(e.category, (map.get(e.category) ?? 0) + e.amount);
-    });
-    return Array.from(map.entries()).map(([cat, total]) => ({
-      name: t(`expense.${cat}`),
-      total,
-    }));
-  }, [expenses, t]);
+  const categoryBreakdown = useMemo(() => (financialSummary?.expenses_by_category ?? []).map((row) => ({ name: row.category_name, total: Number(row.total_etb) })), [financialSummary]);
 
-  const submitExpense = () => {
+  useEffect(() => {
+    if (!category && expenseCategories.length) setCategory(expenseCategories[0].slug);
+  }, [category, expenseCategories]);
+
+  const submitExpense = async () => {
+    const selectedCategory = expenseCategories.find((item) => item.slug === category);
     const val = Number(amount);
-    if (!description.trim() || !Number.isFinite(val) || val <= 0) {
+    const branchId = activeBranchId !== 'all' ? activeBranchId : expenseBranchId;
+    if (!description.trim() || !selectedCategory || !Number.isFinite(val) || val <= 0 || expenseSaving || !branchId) {
       toast.push('Description and positive amount are required.', 'error');
       return;
     }
-    recordExpense({
-      description: description.trim(),
-      category,
-      amount: val,
-      paidTo: paidTo.trim() || undefined,
-    });
-    setExpOpen(false);
-    setDescription('');
-    setAmount('');
-    setPaidTo('');
-    toast.push('Expense recorded on ledger', 'success');
+    if (expenseMethod === 'transfer' && !expenseBankName.trim()) { toast.push('Select a bank for the transfer.', 'error'); return; }
+    setExpenseSaving(true);
+    expenseIdempotencyKey.current ??= crypto.randomUUID();
+    try {
+      await financeApi.createExpense({ branchId, categoryId: selectedCategory.id, description: description.trim(), amountEtb: val.toFixed(2), paymentMethod: expenseMethod, bankName: expenseMethod === 'transfer' ? expenseBankName : undefined, paidTo: paidTo.trim() || undefined, idempotencyKey: expenseIdempotencyKey.current });
+      expenseIdempotencyKey.current = null; setExpOpen(false); setDescription(''); setAmount(''); setPaidTo(''); setExpenseMethod('cash');
+      toast.push('Expense recorded', 'success'); setFinanceRefresh((count) => count + 1);
+    } catch (error) { toast.push(extractErrorMessage(error, 'Expense could not be recorded.'), 'error'); }
+    finally { setExpenseSaving(false); }
+  };
+
+  const confirmVoidExpense = async () => {
+    if (!voidTarget || !voidReason.trim() || expenseSaving) return;
+    setExpenseSaving(true);
+    try { await financeApi.voidExpense(voidTarget.id, voidReason.trim()); setVoidTarget(null); setVoidReason(''); toast.push('Expense voided with an audit reason.', 'success'); setFinanceRefresh((count) => count + 1); }
+    catch (error) { toast.push(extractErrorMessage(error, 'Expense could not be voided.'), 'error'); }
+    finally { setExpenseSaving(false); }
   };
 
   return (
@@ -158,38 +195,52 @@ export function FinancePage() {
           )
         }
       />
-      <DemoBanner />
+      {financeError && <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">{financeError} <Button size="sm" variant="outline" onClick={() => setFinanceRefresh((count) => count + 1)}>Retry</Button></div>}
+      {financeLoading && <p className="mb-4 text-sm text-charcoal-muted">Loading financial records…</p>}
 
-      <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+      <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-4 mb-6">
         <StatCard
-          label={t('finance.card.received')}
-          value={formatEtb(summary.totalReceived)}
-          sub={t('finance.card.receivedSub')}
+          label={t('finance.card.revenue')}
+          value={financialSummary ? formatEtb(summary.totalRevenue) : '—'}
+          sub="Sales revenue, excluding tax"
           icon={<Wallet className="w-4 h-4" />}
           tone="positive"
         />
         <StatCard
           label={t('finance.card.expenses')}
-          value={formatEtb(summary.totalExpenses)}
-          sub={summary.refunds > 0 ? `${t('orders.refund')}: ${formatEtb(summary.refunds)}` : t('nav.expenses')}
+          value={financialSummary ? formatEtb(summary.totalExpenses) : '—'}
+          sub={t('nav.expenses')}
           icon={<ArrowDownCircle className="w-4 h-4" />}
           tone="negative"
         />
         <StatCard
           label={t('finance.card.balancesDue')}
-          value={formatMoney(summary.outstandingCents)}
+          value={outstanding ? formatMoney(summary.outstandingCents) : '—'}
           sub={t('finance.card.balancesDueSub')}
           icon={<HandCoins className="w-4 h-4" />}
           tone={summary.outstandingCents > 0 ? 'warning' : 'positive'}
         />
         <StatCard
-          label={t('finance.card.net')}
-          value={formatEtb(summary.net)}
-          sub={t('finance.card.netSub')}
+          label={t('finance.card.grossProfit')}
+          value={financialSummary ? formatEtb(summary.grossProfit) : '—'}
+          sub="Revenue less cost of goods sold"
           icon={<Wallet className="w-4 h-4" />}
-          tone={summary.net >= 0 ? 'positive' : 'negative'}
+          tone={summary.grossProfit >= 0 ? 'positive' : 'negative'}
+        />
+        <StatCard
+          label={t('finance.card.netProfit')}
+          value={financialSummary ? formatEtb(summary.netProfit) : '—'}
+          sub="Gross profit less expenses"
+          icon={<Wallet className="w-4 h-4" />}
+          tone={summary.netProfit >= 0 ? 'positive' : 'negative'}
         />
       </div>
+
+      <Card className="p-4 mb-6">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-semibold">{seriesMode === 'daily' ? 'Daily' : 'Monthly'} financial summary</h2><p className="text-xs text-charcoal-muted">Backend revenue, COGS, gross profit, and net profit.</p></div><Select aria-label="Summary period" value={seriesMode} onChange={(event) => setSeriesMode(event.target.value as 'daily' | 'monthly')}><option value="daily">Daily</option><option value="monthly">Monthly</option></Select></div>
+        <div className="h-64"><ResponsiveContainer width="100%" height="100%"><BarChart data={(financialSeries?.periods ?? []).slice(-30).map((row) => ({ period: row.period, revenue: Number(row.total_revenue_etb), cogs: Number(row.total_cogs_etb), grossProfit: Number(row.gross_profit_etb), netProfit: Number(row.net_profit_etb) }))} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}><CartesianGrid strokeDasharray="3 3" stroke="#EDE7DA" vertical={false} /><XAxis dataKey="period" tick={{ fontSize: 10, fill: '#6B6F67' }} /><YAxis tick={{ fontSize: 11, fill: '#6B6F67' }} /><Tooltip contentStyle={{ borderRadius: 12, border: '1px solid #DED5C6', fontSize: 12 }} formatter={(value) => formatEtb(Number(value))} /><Bar dataKey="revenue" name="Revenue" fill="#1E5631" radius={[4, 4, 0, 0]} /><Bar dataKey="cogs" name="COGS" fill="#D39C36" radius={[4, 4, 0, 0]} /><Bar dataKey="grossProfit" name="Gross profit" fill="#4B8B63" radius={[4, 4, 0, 0]} /><Bar dataKey="netProfit" name="Net profit" fill="#A65D3D" radius={[4, 4, 0, 0]} /></BarChart></ResponsiveContainer></div>
+        <p className="mt-2 text-xs text-charcoal-muted">Customer receivables: {formatEtb(Number(outstanding?.customer_orders_receivable_etb ?? 0))} · Supplier payables: {formatEtb(Number(outstanding?.purchase_orders_payable_etb ?? 0))} · Supplier payments: {formatEtb(Number(metrics?.supplier_payments_etb ?? 0))}</p>
+      </Card>
 
       <div className="mb-5">
         <Tabs
@@ -204,6 +255,7 @@ export function FinancePage() {
 
       {tab === 'payments' ? (
         <div className="space-y-4">
+          {activeBranchId === 'all' && <Select label="Branch" value={expenseBranchId} onChange={(event) => setExpenseBranchId(event.target.value)}><option value="">Select a branch</option>{branches.filter((branch) => branch.active).map((branch) => <option key={branch.id} value={branch.id}>{branch.name}</option>)}</Select>}
           {/* Search & Payment Filter Controls */}
           <Card className="p-4 space-y-3">
             <div className="flex flex-wrap items-end gap-3">
@@ -400,13 +452,13 @@ export function FinancePage() {
                 <tbody className="divide-y divide-beige-200">
                   {expenses.map((e) => (
                     <tr key={e.id}>
-                      <td className="px-5 py-3.5 font-medium text-charcoal">{e.description}</td>
+                      <td className="px-5 py-3.5 font-medium text-charcoal">{e.description}<div className="text-xs text-charcoal-muted">{e.reference} · {e.recordedBy}</div></td>
                       <td className="px-5 py-3.5">
-                        <Badge tone="neutral">{t(`expense.${e.category}`)}</Badge>
+                        <Badge tone={e.isVoided ? 'danger' : 'neutral'}>{e.isVoided ? 'Voided' : language === 'am' ? e.categoryNameAm || e.categoryName : e.categoryName}</Badge>
                       </td>
                       <td className="px-5 py-3.5 text-charcoal-muted">{e.paidTo ?? '—'}</td>
                       <td className="px-5 py-3.5 text-xs text-charcoal-muted">{e.createdAt}</td>
-                      <td className="px-5 py-3.5 font-semibold text-terra-600">{formatEtb(e.amount)}</td>
+                      <td className="px-5 py-3.5 font-semibold text-terra-600">{formatEtb(e.amount)}{canAddExpense && !e.isVoided && <Button size="sm" variant="outline" className="ml-2" onClick={() => { setVoidTarget(apiExpenses.find((item) => item.id === e.id) ?? null); setVoidReason(''); }}>Void</Button>}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -438,20 +490,25 @@ export function FinancePage() {
         footer={
           <>
             <Button variant="ghost" onClick={() => setExpOpen(false)}>{t('action.cancel')}</Button>
-            <Button onClick={submitExpense}>{t('action.record')}</Button>
+            <Button disabled={expenseSaving || !category} onClick={() => void submitExpense()}>{expenseSaving ? 'Saving…' : t('action.record')}</Button>
           </>
         }
       >
         <div className="space-y-4">
           <Input label="Description" placeholder="e.g. Generator diesel / Delivery transport" value={description} onChange={(e) => setDescription(e.target.value)} />
-          <Select label="Category" value={category} onChange={(e) => setCategory(e.target.value as ExpenseCategory)}>
+          <Select label="Category" value={category} onChange={(e) => setCategory(e.target.value)}>
             {expenseCategories.map((cat) => (
-              <option key={cat} value={cat}>{t(`expense.${cat}`)}</option>
+              <option key={cat.id} value={cat.slug}>{language === 'am' ? cat.nameAm || cat.name : cat.name}</option>
             ))}
           </Select>
-          <Input label={`Amount (${t('currency.code')})`} type="number" min="1" value={amount} onChange={(e) => setAmount(e.target.value)} />
+          <Input label={`Amount (${t('currency.code')})`} type="number" min="0.01" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} />
+          <Select label={t('pos.paymentMethod')} value={expenseMethod} onChange={(e) => setExpenseMethod(e.target.value as AdminPaymentMethod)}>{paymentMethods.map((method) => <option key={method} value={method}>{t(`payment.${method}`)}</option>)}</Select>
+          {expenseMethod === 'transfer' && <Select label={t('pos.bankName')} value={expenseBankName} onChange={(e) => setExpenseBankName(e.target.value)}>{ETHIOPIAN_BANKS.map((bank) => <option key={bank} value={bank}>{bank}</option>)}</Select>}
           <Input label="Paid To (optional)" value={paidTo} onChange={(e) => setPaidTo(e.target.value)} />
         </div>
+      </Modal>
+      <Modal open={Boolean(voidTarget)} onClose={() => !expenseSaving && setVoidTarget(null)} title="Void expense record" footer={<><Button variant="ghost" onClick={() => setVoidTarget(null)}>Cancel</Button><Button disabled={expenseSaving || !voidReason.trim()} onClick={() => void confirmVoidExpense()}>{expenseSaving ? 'Saving…' : 'Void expense'}</Button></>}>
+        <div className="space-y-3"><p>{voidTarget?.reference}: {voidTarget?.description} · {voidTarget && formatEtb(Number(voidTarget.amountEtb))}</p><Input label="Reason" value={voidReason} onChange={(event) => setVoidReason(event.target.value)} required /></div>
       </Modal>
     </div>
   );

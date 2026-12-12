@@ -42,6 +42,9 @@ import { useAdminAuth } from '@/admin/auth';
 import { useI18n } from '@/admin/i18n';
 import { computeReminderDue } from '@/utils/ethiopianCalendar';
 import { getOrderPaymentStatus, type AdminOrder, type WeekdayKey } from '@/types';
+import { reportingApi, type DashboardReport, type SalesSummary } from '@/services/reportingApi';
+import { extractErrorMessage } from '@/services/http';
+import { coreApi } from '@/services/coreApi';
 
 type DashboardFocusRole = 'owner' | 'cafe' | 'kitchen' | 'inventory';
 
@@ -51,11 +54,6 @@ const businessDateFormatter = new Intl.DateTimeFormat('en-CA', {
   year: 'numeric',
   month: '2-digit',
   day: '2-digit',
-});
-const businessHourFormatter = new Intl.DateTimeFormat('en-GB', {
-  timeZone: BUSINESS_TIME_ZONE,
-  hour: '2-digit',
-  hourCycle: 'h23',
 });
 
 const businessDateKey = (date: Date) => {
@@ -71,9 +69,6 @@ const businessDayAtOffset = (date: Date, offset: number) => {
   return new Date(`${businessDateKey(adjustedDate)}T00:00:00+03:00`);
 };
 
-const businessHour = (date: Date) =>
-  Number(businessHourFormatter.format(date));
-
 export function DashboardPage() {
   const {
     products,
@@ -84,14 +79,11 @@ export function DashboardPage() {
     handovers,
     purchaseOrders,
     movements,
-    activities,
     reportReminders,
     staffAttendance,
     branches,
     branchStocks,
     activeBranchId,
-    dailyTargetEtb,
-    setDailyTargetEtb,
     adjustInventory,
   } = useAdminStore();
   const { currentUser, hasPermission } = useAdminAuth();
@@ -115,10 +107,59 @@ export function DashboardPage() {
   const [roleView, setRoleView] = useState<DashboardFocusRole>(defaultFocus);
   const activeRole: DashboardFocusRole = isOwner ? roleView : defaultFocus;
   const canViewFinancials =
-    hasPermission('finance.view') && (authRole !== 'owner' || activeRole === 'owner');
+    (hasPermission('finance.view') || hasPermission('reports.view')) && (authRole !== 'owner' || activeRole === 'owner');
+
+  const canUseDashboardApi = hasPermission('dashboard.view') || hasPermission('reports.view') || hasPermission('finance.view');
+  const [dashboardReport, setDashboardReport] = useState<DashboardReport | null>(null);
+  const [dashboardSalesReport, setDashboardSalesReport] = useState<SalesSummary | null>(null);
+  const [topSalesReport, setTopSalesReport] = useState<SalesSummary | null>(null);
+  const [dashboardReportError, setDashboardReportError] = useState<string | null>(null);
+  const [dashboardReportLoading, setDashboardReportLoading] = useState(false);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [activityError, setActivityError] = useState<string | null>(null);
+  const [apiActivities, setApiActivities] = useState<Array<{ id: string; actor: string; action: string; target: string; createdAt: string }>>([]);
+  const activities = apiActivities;
+  const canViewTeamHistory = hasPermission('employees.manage') || hasPermission('reports.view') || hasPermission('finance.view');
+
+  useEffect(() => {
+    let active = true;
+    setActivityLoading(true);
+    const filters = { branchId: activeBranchId === 'all' ? undefined : activeBranchId };
+    const request = canViewTeamHistory ? coreApi.listAuditHistory(filters) : coreApi.listActivity(filters);
+    void request.then((rows) => {
+      if (!active) return;
+      setApiActivities(rows.map((row) => ({
+        id: row.id,
+        actor: row.actor_name || row.actor_email || 'System',
+        action: row.action,
+        target: [row.target_type, row.target_id, row.branch_code].filter(Boolean).join(' · '),
+        createdAt: row.created_at,
+      })));
+      setActivityError(null);
+    }).catch((error: unknown) => {
+      if (active) setActivityError(extractErrorMessage(error, 'Activity history could not be loaded.'));
+    }).finally(() => { if (active) setActivityLoading(false); });
+    return () => { active = false; };
+  }, [activeBranchId, currentUser?.id, canViewTeamHistory]);
+  useEffect(() => {
+    if (!canUseDashboardApi) { setDashboardReport(null); setDashboardSalesReport(null); setDashboardReportLoading(false); setDashboardReportError(null); return; }
+    let active = true;
+    setDashboardReportLoading(true); setDashboardReportError(null); setDashboardReport(null); setDashboardSalesReport(null);
+    const branchId = scopedBranchId === 'all' ? undefined : scopedBranchId;
+    const to = businessDateKey(new Date());
+    const from = businessDateKey(businessDayAtOffset(new Date(), -29));
+    Promise.allSettled([reportingApi.dashboard({ branchId }), canViewFinancials ? reportingApi.sales({ branchId, dateFrom: from, dateTo: to }) : Promise.resolve(null)]).then(([dashboard, sales]) => {
+      if (!active) return;
+      const errors: string[] = [];
+      if (dashboard.status === 'fulfilled') setDashboardReport(dashboard.value); else errors.push(extractErrorMessage(dashboard.reason, 'Dashboard report failed to load.'));
+      if (sales.status === 'fulfilled') setDashboardSalesReport(sales.value); else errors.push(extractErrorMessage(sales.reason, 'Sales trend failed to load.'));
+      setDashboardReportError(errors.join(' ') || null); setDashboardReportLoading(false);
+    });
+    return () => { active = false; };
+  }, [canUseDashboardApi, canViewFinancials, currentUser?.id, scopedBranchId, activeRole]);
 
   const [tab, setTab] = useState('overview');
-  const [trendMode, setTrendMode] = useState<'hour' | '7d' | '30d'>('hour');
+  const [trendMode, setTrendMode] = useState<'7d' | '30d'>('7d');
   const [topPeriod, setTopPeriod] = useState<'today' | 'week' | 'month'>('today');
   const [availTipOpen, setAvailTipOpen] = useState(false);
   const availCardRef = useRef<HTMLDivElement>(null);
@@ -156,8 +197,6 @@ export function DashboardPage() {
   const [wdNote, setWdNote] = useState('');
 
   // Quick Daily Target Modal
-  const [targetModalOpen, setTargetModalOpen] = useState(false);
-  const [targetInput, setTargetInput] = useState(String(dailyTargetEtb || 60000));
 
   const nowMs = Date.now();
   const currentDate = new Date(nowMs);
@@ -371,109 +410,34 @@ export function DashboardPage() {
   ]);
 
   // 7-day sparkline series inside Today's Earnings card
-  const earningsSparkline = useMemo(() => {
-    const pts: { day: string; amount: number }[] = [];
-    for (let offset = 6; offset >= 0; offset -= 1) {
-      const iso = businessDateKey(businessDayAtOffset(new Date(nowMs), -offset));
-      const rev = scopedPayments
-        .filter((p) => businessDateKey(new Date(p.createdAt)) === iso)
-        .reduce((s, p) => s + p.amount, 0);
-      pts.push({ day: iso.slice(5), amount: Math.round(rev) });
-    }
-    return pts;
-  }, [scopedPayments, nowMs]);
+  const earningsSparkline = useMemo(() => dashboardReport?.sales_trend_last_7_days.map((point) => ({
+    day: point.date.slice(5), amount: Number(point.net_cash_etb),
+  })) ?? [], [dashboardReport]);
 
   // Sales Trend Chart Data: Today by hour / 7 days / 30 days
   const salesTrendSeries = useMemo(() => {
-    if (trendMode === 'hour') {
-      const buckets: { label: string; revenue: number }[] = [];
-      for (let hr = 0; hr < 24; hr += 1) {
-        const rev = scopedPayments
-          .filter(
-            (p) =>
-              businessDateKey(new Date(p.createdAt)) === todayStr &&
-              businessHour(new Date(p.createdAt)) === hr
-          )
-          .reduce((s, p) => s + p.amount, 0);
-        buckets.push({ label: `${String(hr).padStart(2, '0')}:00`, revenue: Math.round(rev) });
-      }
-      return buckets;
-    }
+    const dailyRows = trendMode === '7d'
+      ? dashboardReport?.sales_trend_last_7_days.map((row) => ({ date: row.date, revenue: row.revenue_etb })) ?? []
+      : dashboardSalesReport?.daily_sales.map((row) => ({ date: row.date, revenue: row.total_revenue_etb })) ?? [];
+    return dailyRows.map((row) => ({ label: row.date, revenue: Number(row.revenue) }));
+  }, [trendMode, dashboardReport, dashboardSalesReport]);
 
-    const numDays = trendMode === '7d' ? 7 : 30;
-    const days: { label: string; revenue: number }[] = [];
-    for (let offset = numDays - 1; offset >= 0; offset -= 1) {
-      const d = businessDayAtOffset(new Date(nowMs), -offset);
-      const iso = businessDateKey(d);
-      const label =
-        trendMode === '7d'
-          ? offset === 0
-            ? t('dashboard.period.today')
-            : d.toLocaleDateString(language === 'am' ? 'am-ET' : 'en-GB', {
-                weekday: 'short',
-                timeZone: BUSINESS_TIME_ZONE,
-              })
-          : `${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))}`;
-      const rev = scopedPayments
-        .filter((p) => businessDateKey(new Date(p.createdAt)) === iso)
-        .reduce((s, p) => s + p.amount, 0);
-      days.push({ label, revenue: Math.round(rev) });
-    }
-    return days;
-  }, [trendMode, scopedPayments, todayStr, nowMs, t, language]);
+  useEffect(() => {
+    if (!canViewFinancials) { setTopSalesReport(null); return; }
+    let active = true;
+    const offset = topPeriod === 'today' ? 0 : topPeriod === 'week' ? 6 : 29;
+    const from = businessDateKey(businessDayAtOffset(new Date(), -offset));
+    const to = businessDateKey(new Date());
+    reportingApi.sales({ branchId: scopedBranchId === 'all' ? undefined : scopedBranchId, dateFrom: from, dateTo: to })
+      .then((report) => { if (active) setTopSalesReport(report); })
+      .catch(() => { if (active) setTopSalesReport(null); });
+    return () => { active = false; };
+  }, [canViewFinancials, topPeriod, scopedBranchId, currentUser?.id]);
 
-  const topRankingFor = useCallback(
-    (list: AdminOrder[]) => {
-      const counts = new Map<
-        string,
-        { productId?: string; name: string; units: number; revenueCents: number }
-      >();
-      for (const ord of list) {
-        const itemsTotalCents = ord.lines.reduce(
-          (sum, line) => sum + line.quantity * line.unitPriceCents,
-          0
-        );
-        const discountCents = Math.min(
-          itemsTotalCents,
-          Math.max(
-            0,
-            ord.discountCents ??
-              Math.round(itemsTotalCents * ((ord.discountPercent ?? 0) / 100))
-          )
-        );
-        const netRevenueRatio =
-          itemsTotalCents > 0 ? (itemsTotalCents - discountCents) / itemsTotalCents : 0;
-        for (const line of ord.lines) {
-          if (line.productId === 'custom-spec' || line.productId === 'custom-inquiry') continue;
-          const p = products.find((item) => item.id === line.productId);
-          const label = p ? productName(p) : line.productName;
-          const key = line.productId || line.productName;
-          const prev = counts.get(key) ?? {
-            productId: p?.id,
-            name: label,
-            units: 0,
-            revenueCents: 0,
-          };
-          counts.set(key, {
-            productId: prev.productId,
-            name: label,
-            units: prev.units + line.quantity,
-            revenueCents:
-              prev.revenueCents +
-              Math.round(line.quantity * line.unitPriceCents * netRevenueRatio),
-          });
-        }
-      }
-      return Array.from(counts.values()).sort((a, b) => b.units - a.units);
-    },
-    [products, productName]
-  );
-
-  const topToday = useMemo(() => topRankingFor(metrics.todaySalesOrders), [topRankingFor, metrics.todaySalesOrders]);
-  const topWeek = useMemo(() => topRankingFor(metrics.weekSalesOrders), [topRankingFor, metrics.weekSalesOrders]);
-  const topMonth = useMemo(() => topRankingFor(metrics.monthSalesOrders), [topRankingFor, metrics.monthSalesOrders]);
-
-  const activeTopList = (topPeriod === 'today' ? topToday : topPeriod === 'week' ? topWeek : topMonth).slice(0, 5);
+  const activeTopList = (topSalesReport?.top_selling_products ?? []).map((row) => {
+    const product = products.find((candidate) => candidate.variants?.some((variant) => variant.sku === row.sku));
+    return { productId: product?.id, name: row.name, units: Number(row.units_sold), revenueCents: Math.round(Number(row.revenue_etb) * 100) };
+  }).slice(0, 5);
   const maxTopUnits = Math.max(1, ...activeTopList.map((item) => item.units));
 
   const uniqueActors = useMemo(
@@ -540,20 +504,22 @@ export function DashboardPage() {
     toast.push(`Withdrew ${qty} ${selectedItem.unit} of ${selectedItem.name} from Home Bakery`, 'success');
   };
 
-  const todayEarningsEtb = Math.round(metrics.todayEarningsCents / 100);
+  const dashboardEarnings = dashboardReport?.earnings;
+  const dashboardInventory = dashboardReport?.inventory;
+  const dashboardProduction = dashboardReport?.production;
+  const serverDailyTargetEtb = Number(dashboardEarnings?.daily_target_etb ?? 0);
   const activeStockBranch = branches.find((branch) => branch.id === scopedBranchId);
   const activeStockBranchLabel =
     language === 'am' && activeStockBranch?.nameAm
       ? activeStockBranch.nameAm
       : activeStockBranch?.name;
-  const stockSummary =
-    scopedBranchId === 'all'
-      ? `${metrics.totalCafeStock} ${t('location.cafe')} · ${metrics.totalHomeStock} ${t('dashboard.kpi.inHome')}`
-      : activeStockBranchLabel ?? t('dashboard.kpi.productsAvailable');
-  const targetPct =
-    dailyTargetEtb > 0
-      ? Math.max(0, Math.min(100, Math.round((todayEarningsEtb / dailyTargetEtb) * 100)))
-      : 0;
+  const stockSummary = dashboardInventory
+    ? `Raw: ${formatEtb(Number(dashboardInventory.raw_materials_valuation_etb))} · Finished: ${formatEtb(Number(dashboardInventory.finished_products_valuation_etb))}`
+    : 'Stock report unavailable';
+  const dashboardLowStockCount = dashboardInventory
+    ? dashboardInventory.raw_low_stock_count + dashboardInventory.finished_low_stock_count
+    : null;
+  const targetPct = Math.max(0, Math.min(100, Math.round(Number(dashboardEarnings?.daily_target_achievement_percent ?? 0))));
 
   type AttentionSeverity = 'critical' | 'warning' | 'info';
   interface AttentionItem {
@@ -743,6 +709,9 @@ export function DashboardPage() {
         }
       />
 
+      {dashboardReportError && <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{dashboardReportError}</div>}
+      {dashboardReportLoading && <p className="mb-3 text-sm text-charcoal-muted">Loading dashboard report…</p>}
+
       <div className="mb-6">
         <Tabs
           tabs={[
@@ -769,31 +738,32 @@ export function DashboardPage() {
                   </p>
                   <div className="mt-1.5 flex flex-wrap items-baseline gap-3">
                     <p className="font-display text-3xl sm:text-4xl font-bold text-charcoal">
-                      {formatMoney(metrics.todayEarningsCents)}
+                      {dashboardReport ? formatEtb(Number(dashboardEarnings?.today_net_cash_etb ?? 0)) : '—'}
                     </p>
                     <span
                       className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                        metrics.vsYesterdayPct >= 0
+                        Number(dashboardEarnings?.vs_yesterday_percent ?? 0) >= 0
                           ? 'bg-green-50 text-green-800 border border-green-200'
                           : 'bg-red-50 text-terra-600 border border-red-200'
                       }`}
                     >
-                      {metrics.vsYesterdayPct >= 0 ? (
+                      {Number(dashboardEarnings?.vs_yesterday_percent ?? 0) >= 0 ? (
                         <TrendingUp className="w-3.5 h-3.5" />
                       ) : (
                         <TrendingDown className="w-3.5 h-3.5" />
                       )}
-                      {metrics.vsYesterdayPct > 0 ? `+${metrics.vsYesterdayPct}%` : `${metrics.vsYesterdayPct}%`}{' '}
+                      {Number(dashboardEarnings?.vs_yesterday_percent ?? 0) > 0 ? `+${dashboardEarnings?.vs_yesterday_percent}%` : `${dashboardEarnings?.vs_yesterday_percent ?? '0.00'}%`}{' '}
                       {t('dashboard.kpi.vsYesterday')}
                     </span>
                   </div>
+                  {canViewFinancials && <p className="mt-1 text-xs text-charcoal-muted">Revenue today: {dashboardReport ? formatEtb(Number(dashboardEarnings?.today_revenue_etb ?? 0)) : '—'}</p>}
                   <div className="mt-3 grid grid-cols-3 gap-2 border-t border-beige-100 pt-2">
                     <div className="min-w-0">
                       <p className="text-[11px] leading-snug text-charcoal-muted">
                         {t('dashboard.kpi.ordersToday')}
                       </p>
                       <p className="mt-1 text-xs font-semibold tabular-nums text-charcoal">
-                        {metrics.todayOrdersCount}
+                        {dashboardReport ? dashboardReport.orders_and_sales.today_pos_sales_count + dashboardReport.orders_and_sales.today_customer_orders_count : '—'}
                       </p>
                     </div>
                     <div className="min-w-0">
@@ -801,7 +771,7 @@ export function DashboardPage() {
                         {t('dashboard.fin.weeklySales')}
                       </p>
                       <p className="mt-1 whitespace-nowrap text-xs font-semibold tabular-nums text-charcoal">
-                        {formatMoney(metrics.weeklyEarningsCents)}
+                        {dashboardReport ? formatEtb(Number(dashboardEarnings?.last_7_days_net_cash_etb ?? 0)) : '—'}
                       </p>
                     </div>
                     <div className="min-w-0">
@@ -809,7 +779,7 @@ export function DashboardPage() {
                         {t('dashboard.fin.monthlySales')}
                       </p>
                       <p className="mt-1 whitespace-nowrap text-xs font-semibold tabular-nums text-charcoal">
-                        {formatMoney(metrics.monthlyEarningsCents)}
+                        {dashboardReport ? formatEtb(Number(dashboardEarnings?.last_30_days_net_cash_etb ?? 0)) : '—'}
                       </p>
                     </div>
                   </div>
@@ -838,25 +808,13 @@ export function DashboardPage() {
                 </div>
               </div>
 
-              {dailyTargetEtb > 0 && (
+              {serverDailyTargetEtb > 0 && (
                 <div className="pt-2 border-t border-beige-100 space-y-1.5">
                   <div className="flex items-center justify-between text-xs">
                     <span className="text-charcoal-muted">
                       {t('dashboard.kpi.dailyTarget')}:{' '}
-                      <strong className="text-charcoal">{formatEtb(dailyTargetEtb)}</strong> ({targetPct}%)
+                      <strong className="text-charcoal">{formatEtb(serverDailyTargetEtb)}</strong> ({targetPct}%)
                     </span>
-                    {isOwner && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setTargetInput(String(dailyTargetEtb));
-                          setTargetModalOpen(true);
-                        }}
-                        className="text-[11px] font-semibold text-green-800 hover:underline"
-                      >
-                        {t('action.edit')}
-                      </button>
-                    )}
                   </div>
                   <div className="h-2 w-full rounded-full bg-beige-100 overflow-hidden">
                     <div
@@ -881,17 +839,17 @@ export function DashboardPage() {
                   <ClipboardList className="w-4 h-4 text-charcoal-muted" />
                 </div>
                 <p className="mt-2 font-display text-3xl font-bold text-charcoal">
-                  {metrics.totalOrders}
+                  {dashboardReport?.orders_and_sales.active_customer_orders_count ?? '—'}
                 </p>
                 <p className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-xs font-medium text-charcoal-soft">
-                  <span>{metrics.pendingOrdersCount} {t('dashboard.kpi.pendingOrders')}</span>
-                  <span>{metrics.completedOrdersCount} {t('dashboard.kpi.completedOrders')}</span>
+                  <span>{dashboardReport?.orders_and_sales.today_pos_sales_count ?? '—'} {t('dashboard.kpi.posSalesToday')}</span>
+                  <span>{dashboardReport?.orders_and_sales.today_customer_orders_count ?? '—'} {t('dashboard.kpi.customerOrdersToday')}</span>
                 </p>
                 {canViewFinancials && (
-                  <div className={`mt-1 space-y-0.5 text-xs font-medium ${metrics.unpaidBalanceCents > 0 ? 'text-terra-600' : 'text-green-800'}`}>
-                    <p>{metrics.balanceDueOrdersCount} {t('dashboard.kpi.ordersOwing')}</p>
+                  <div className={`mt-1 space-y-0.5 text-xs font-medium ${Number(dashboardReport?.orders_and_sales.unpaid_orders_balance_etb ?? 0) > 0 ? 'text-terra-600' : 'text-green-800'}`}>
+                    <p>{dashboardReport?.orders_and_sales.unpaid_orders_count ?? '—'} {t('dashboard.kpi.ordersOwing')}</p>
                     <p className="tabular-nums">
-                      {formatMoney(metrics.unpaidBalanceCents)} {t('dashboard.kpi.balanceDueSuffix')}
+                      {dashboardReport ? formatEtb(Number(dashboardReport.orders_and_sales.unpaid_orders_balance_etb)) : '—'} {t('dashboard.kpi.balanceDueSuffix')}
                     </p>
                   </div>
                 )}
@@ -912,26 +870,25 @@ export function DashboardPage() {
                     {t('dashboard.kpi.lowStock')}
                   </p>
                   <AlertTriangle
-                    className={`w-4 h-4 ${metrics.lowStockTotal > 0 ? 'text-terra-600' : 'text-green-700'}`}
+                    className={`w-4 h-4 ${(dashboardLowStockCount ?? 0) > 0 ? 'text-terra-600' : 'text-green-700'}`}
                   />
                 </div>
                 <p
                   className={`mt-2 font-display text-3xl font-bold ${
-                    metrics.lowStockTotal > 0 ? 'text-terra-600' : 'text-green-800'
+                    (dashboardLowStockCount ?? 0) > 0 ? 'text-terra-600' : 'text-green-800'
                   }`}
                 >
-                  {metrics.lowStockTotal}
+                  {dashboardLowStockCount ?? '—'}
                 </p>
                 <p className="mt-1.5 text-xs text-charcoal-muted">
-                  {metrics.outOfStockProductCount} {t('dashboard.kpi.outOfStockProducts')} ·{' '}
-                  {metrics.lowRawItems.length} {t('dashboard.kpi.criticalIngredients')}
+                  {dashboardInventory ? `${dashboardInventory.finished_low_stock_count} ${t('dashboard.kpi.outOfStockProducts')} · ${dashboardInventory.raw_low_stock_count} ${t('dashboard.kpi.criticalIngredients')}` : 'Inventory report unavailable'}
                 </p>
               </div>
               <Link
                 to="/bms/inventory"
                 className="mt-4 pt-3 border-t border-beige-100 text-xs font-semibold text-green-800 hover:underline inline-flex items-center gap-1"
               >
-                {t('dashboard.kpi.restockingAlerts')} ({metrics.restockingAlertCount}) <ArrowRight className="w-3.5 h-3.5" />
+                {t('dashboard.kpi.restockingAlerts')} ({dashboardLowStockCount ?? '—'}) <ArrowRight className="w-3.5 h-3.5" />
               </Link>
             </Card>
           </div>
@@ -1002,7 +959,6 @@ export function DashboardPage() {
                   >
                     {(
                       [
-                        { id: 'hour', label: t('dashboard.fin.byHour') },
                         { id: '7d', label: t('dashboard.fin.days7') },
                         { id: '30d', label: t('dashboard.fin.days30') },
                       ] as const
@@ -1022,14 +978,14 @@ export function DashboardPage() {
                   </div>
                 }
               />
-              <div className="h-56 sm:h-64 mt-2 min-w-0">
+          <div className="h-56 sm:h-64 mt-2 min-w-0">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={salesTrendSeries} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#EDE7DA" vertical={false} />
                     <XAxis
                       dataKey="label"
                       tick={{ fontSize: 10, fill: '#6B6F67' }}
-                      interval={trendMode === 'hour' ? 3 : trendMode === '30d' ? 4 : 0}
+                      interval={trendMode === '30d' ? 4 : 0}
                     />
                     <YAxis
                       width={82}
@@ -1062,6 +1018,7 @@ export function DashboardPage() {
                     />
                   </AreaChart>
                 </ResponsiveContainer>
+            {!salesTrendSeries.length && <p className="mt-2 text-center text-xs text-charcoal-muted">No sales data for the selected period.</p>}
               </div>
             </Card>}
 
@@ -1269,18 +1226,18 @@ export function DashboardPage() {
           {/* e) Secondary Smaller KPI Row: Total Shop Stock, Orders in Kitchen, Stock Availability */}
           <div className="grid sm:grid-cols-3 gap-4">
             <StatCard
-              label={t('dashboard.kpi.finishedStock')}
-              value={`${metrics.totalVisibleFinishedStock} ${t('dashboard.kpi.itemsUnit')}`}
+              label={t('dashboard.kpi.inventoryValuation')}
+              value={dashboardInventory ? formatEtb(Number(dashboardInventory.total_inventory_cost_valuation_etb)) : '—'}
               sub={stockSummary}
               icon={<Store className="w-4 h-4" />}
             />
 
             <StatCard
               label={t('dashboard.kpi.kitchenOrders')}
-              value={String(metrics.queueOrders.length)}
-              sub={`${metrics.delayedOrders.length} ${t('dashboard.kpi.delayed')}`}
+              value={dashboardProduction ? String(dashboardProduction.kitchen_orders_queued + dashboardProduction.kitchen_orders_preparing + dashboardProduction.kitchen_orders_ready) : '—'}
+              sub={`${dashboardProduction?.kitchen_orders_overdue ?? '—'} ${t('dashboard.kpi.delayed')}`}
               icon={<ChefHat className="w-4 h-4" />}
-              tone={metrics.delayedOrders.length > 0 ? 'negative' : undefined}
+              tone={(dashboardProduction?.kitchen_orders_overdue ?? 0) > 0 ? 'negative' : undefined}
             />
 
             <div ref={availCardRef} className="bg-white rounded-card border border-beige-200 shadow-soft p-5 relative">
@@ -1307,10 +1264,10 @@ export function DashboardPage() {
               </div>
               <p
                 className={`mt-2 font-display text-2xl font-semibold ${
-                  metrics.availabilityPct >= 75 ? 'text-green-700' : 'text-gold-500'
+                  Number(dashboardInventory?.finished_availability_percent ?? 0) >= 75 ? 'text-green-700' : 'text-gold-500'
                 }`}
               >
-                {metrics.inStockProductCount}/{metrics.cakeItems.length} ({metrics.availabilityPct}%)
+                {dashboardInventory ? `${dashboardInventory.finished_availability_percent}%` : '—'}
               </p>
               <p className="mt-1 text-xs text-charcoal-muted">{t('dashboard.kpi.productsAvailable')}</p>
               {availTipOpen && (
@@ -1594,6 +1551,8 @@ export function DashboardPage() {
                   }
                 />
                 <div className="space-y-3 mt-3">
+                  {activityError && <p role="alert" className="text-xs text-red-700">{activityError}</p>}
+                  {activityLoading && activities.length === 0 && <p className="text-sm text-charcoal-muted">Loading activity…</p>}
                   {activities.slice(0, 6).map((act) => (
                     <div key={act.id} className="flex items-start gap-2.5 text-sm">
                       <Clock className="w-4 h-4 text-charcoal-muted mt-0.5 shrink-0" />
@@ -1607,6 +1566,7 @@ export function DashboardPage() {
                     </div>
                   ))}
                 </div>
+                {!activityLoading && !activityError && activities.length === 0 && <p className="mt-3 text-sm text-charcoal-muted">No activity recorded yet.</p>}
               </Card>
             </div>
           )}
@@ -1651,6 +1611,8 @@ export function DashboardPage() {
               action={<Activity className="w-4 h-4 text-green-800" />}
             />
             <div className="overflow-x-auto">
+              {activityError && <p role="alert" className="p-4 text-sm text-red-700">{activityError}</p>}
+              {activityLoading && activities.length === 0 && <p className="p-5 text-sm text-charcoal-muted">Loading activity history…</p>}
               <table className="w-full text-sm min-w-[700px]">
                 <thead>
                   <tr className="border-b border-beige-200 bg-beige-100/60 text-left">
@@ -1738,39 +1700,6 @@ export function DashboardPage() {
         </div>
       </Modal>
 
-      {/* Edit Daily Earnings Target Modal */}
-      <Modal
-        open={targetModalOpen}
-        onClose={() => setTargetModalOpen(false)}
-        title={t('settings.dailyTarget')}
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setTargetModalOpen(false)}>
-              {t('action.cancel')}
-            </Button>
-            <Button
-              onClick={() => {
-                setDailyTargetEtb(Number(targetInput || 0));
-                setTargetModalOpen(false);
-                toast.push('Daily target updated', 'success');
-              }}
-            >
-              {t('action.save')}
-            </Button>
-          </>
-        }
-      >
-        <Input
-          id="dashboard-daily-target"
-          name="dailyTargetEtb"
-          label={t('settings.dailyTarget')}
-          type="number"
-          min="0"
-          step="1000"
-          value={targetInput}
-          onChange={(e) => setTargetInput(e.target.value)}
-        />
-      </Modal>
     </div>
   );
 }

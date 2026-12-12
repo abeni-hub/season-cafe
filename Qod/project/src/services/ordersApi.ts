@@ -21,7 +21,7 @@ export interface OrderCreateInput {
   branchId: string; customerId?: string; customerName: string; customerPhone?: string; kind: AdminOrder['kind']; customType?: CustomOrderType;
   sourceChannel?: AdminOrder['sourceChannel']; fulfillmentChannel?: AdminOrder['fulfillmentChannel']; status: 'inquiry' | 'quoted' | 'confirmed';
   deliveryDate?: string; deliveryAddress?: string; notes?: string; depositEtb?: number; paymentMethod?: AdminPaymentMethod;
-  bankName?: string; idempotencyKey: string; lines: Array<{ productId?: string; description: string; quantity: number; unitPriceEtb: number }>;
+  bankName?: string; cashTenderedEtb?: number; discountPercent?: number; idempotencyKey: string; lines: Array<{ productId?: string; description: string; quantity: number; unitPriceEtb: number; shopQuantity?: number; kitchenQuantity?: number }>;
 }
 const n = (value: string | null | undefined) => Number(value ?? 0);
 const mapCustomer = (row: CustomerDto): Customer => ({
@@ -69,9 +69,9 @@ export const ordersApi = {
       customer_phone: input.customerPhone ?? '', kind: input.kind, custom_type: input.customType ?? '',
       source_channel: input.sourceChannel ?? 'phone', fulfillment_channel: input.fulfillmentChannel ?? 'via_shop',
       status: input.status, delivery_date: input.deliveryDate || null, delivery_address: input.deliveryAddress ?? '', notes: input.notes ?? '',
-      deposit_etb: input.depositEtb ?? 0, payment_method: input.paymentMethod ?? null, bank_name: input.bankName ?? '',
+      deposit_etb: input.depositEtb ?? 0, payment_method: input.paymentMethod ?? null, cash_tendered_etb: input.cashTenderedEtb, discount_percent: input.discountPercent ?? 0, bank_name: input.bankName ?? '',
       idempotency_key: input.idempotencyKey,
-      lines: input.lines.map((line) => ({ ...(line.productId ? { product_id: line.productId } : {}), description: line.description, quantity: line.quantity, unit_price_etb: line.unitPriceEtb })),
+      lines: input.lines.map((line) => ({ ...(line.productId ? { product_id: line.productId } : {}), description: line.description, quantity: line.quantity, unit_price_etb: line.unitPriceEtb, ...(line.shopQuantity !== undefined ? { shop_quantity: line.shopQuantity } : {}), ...(line.kitchenQuantity !== undefined ? { kitchen_quantity: line.kitchenQuantity } : {}) })),
     }));
   },
   async updateOrder(id: string, patch: { deliveryDate?: string | null; dueAt?: string | null; notes?: string; deliveryAddress?: string; customerPhone?: string }): Promise<AdminOrder> {

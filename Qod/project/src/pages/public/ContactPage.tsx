@@ -4,7 +4,7 @@ import { MapPin, Phone, Mail, Clock, MessageSquare } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { Input, Textarea, Select, Button, Spinner } from '@/components/ui';
 import { Reveal, StaggerGroup, StaggerItem } from '@/components/shared/Motion';
-import { createInquiry } from '@/services/api';
+import { websiteApi } from '@/services/websiteApi';
 import { useToast } from '@/components/ui';
 
 interface FormValues {
@@ -27,7 +27,13 @@ export function ContactPage() {
   const onSubmit: SubmitHandler<FormValues> = async (data) => {
     setSubmitting(true);
     try {
-      await createInquiry({ ...data, type: 'general' });
+      await websiteApi.submitInquiry({
+        name: data.name,
+        email: data.email,
+        phone: data.phone,
+        type: 'general',
+        message: `Subject: ${data.subject}\n\n${data.message}`,
+      });
       setSent(true);
       reset();
       toast.push('Message sent — we will reply within one working day.', 'success');

@@ -16,31 +16,37 @@ import {
   Truck,
   X,
 } from 'lucide-react';
-import { PageHeader, DemoBanner, dateTimeLabel } from '@/components/bms/shared';
+import { PageHeader, dateTimeLabel } from '@/components/bms/shared';
 import { Button, Card, Select, Badge, Modal, Input, Tabs, useToast } from '@/components/ui';
 import { ProductArt } from '@/components/shared/ProductArt';
 import { paymentMethods, useAdminStore } from '@/admin/store';
 import { useAdminAuth } from '@/admin/auth';
 import { useI18n } from '@/admin/i18n';
 import { ETHIOPIAN_BANKS, getOrderPaymentStatus, type AdminOrder, type AdminPaymentMethod, type InventoryLocation, type Product } from '@/types';
+import { posApi, saleAsOrder, type PosCartSnapshot, type PosProduct, type PosSaleRecord } from '@/services/posApi';
+import { ordersApi } from '@/services/ordersApi';
+import { extractErrorMessage } from '@/services/http';
 
 interface CartLine {
   productId: string;
   quantity: number;
+  variantId?: string;
+  cartItemId?: string;
 }
 
 export function PosPage() {
   const { currentUser, hasPermission } = useAdminAuth();
   const {
-    products,
     customers,
     orders,
     handovers,
     activeBranchId,
     availableProductStock,
-    createSale,
-    recordOrderPayment,
-    advanceKitchen,
+    branches,
+    reloadInventory,
+    createBackendOrder,
+    payBackendOrder,
+    progressBackendKitchen,
     confirmShopReceipt,
     requestShopRefill,
     dispatchShopHandover,
@@ -53,6 +59,24 @@ export function PosPage() {
   const [activeTab, setActiveTab] = useState(
     searchParams.get('tab') === 'dispatches' ? 'dispatches' : 'sale'
   );
+  const [posProducts, setPosProducts] = useState<PosProduct[]>([]);
+  const [productLoading, setProductLoading] = useState(false);
+  const [productError, setProductError] = useState<string | null>(null);
+  const [catalogReloadKey, setCatalogReloadKey] = useState(0);
+  const [cartSnapshot, setCartSnapshot] = useState<PosCartSnapshot | null>(null);
+  const [cartBusy, setCartBusy] = useState(false);
+  const [saleBusy, setSaleBusy] = useState(false);
+  const saleRequestKey = useRef<string | null>(null);
+  const [salesHistory, setSalesHistory] = useState<PosSaleRecord[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [receiptSaleId, setReceiptSaleId] = useState<string | null>(null);
+  const [refundTarget, setRefundTarget] = useState<PosSaleRecord | null>(null);
+  const [refundAmountEtb, setRefundAmountEtb] = useState('');
+  const [refundReason, setRefundReason] = useState('');
+  const [cancelTarget, setCancelTarget] = useState<PosSaleRecord | null>(null);
+  const [cancelReason, setCancelReason] = useState('');
+  const [saleActionBusy, setSaleActionBusy] = useState(false);
   const [location, setLocation] = useState<InventoryLocation>('cafe');
   const [mode, setMode] = useState<'shelf' | 'kitchen'>('shelf');
   const [splitMode, setSplitMode] = useState<'rest' | 'all'>('rest');
@@ -116,20 +140,61 @@ export function PosPage() {
   const canDeliver = hasPermission('orders.deliver');
   const canRecordPayment = hasPermission('payments.manage');
 
-  const cafeBranchId =
-    currentUser?.branchId && currentUser.branchId !== 'br-hq'
-      ? currentUser.branchId
-      : activeBranchId !== 'all' && activeBranchId !== 'br-hq'
-        ? activeBranchId
-        : 'br-bole';
-  const saleBranchId = location === 'home_bakery' ? 'br-hq' : cafeBranchId;
-  const stockAtSelected = (productId: string) => availableProductStock(productId, location, saleBranchId);
+  const products: PosProduct[] = posProducts;
+  const canAccessBranch = (branchId: string) => Boolean(currentUser?.hasGlobalBranchAccess || currentUser?.allBranchesAccess || currentUser?.branchId === branchId || currentUser?.authorizedBranchIds?.includes(branchId));
+  const hqBranchId = branches.find((branch) => branch.code.toUpperCase() === 'HQ' && canAccessBranch(branch.id))?.id ?? '';
+  const cafeBranchId = currentUser?.branchId && branches.some((branch) => branch.id === currentUser.branchId && branch.type !== 'kitchen_hub' && canAccessBranch(branch.id))
+    ? currentUser.branchId
+    : activeBranchId !== 'all' && branches.some((branch) => branch.id === activeBranchId && branch.type !== 'kitchen_hub' && canAccessBranch(branch.id))
+      ? activeBranchId : branches.find((branch) => (branch.type === 'cafe_branch' || branch.type === 'combined') && canAccessBranch(branch.id))?.id ?? '';
+  const saleBranchId = location === 'home_bakery' ? hqBranchId : cafeBranchId;
+  const stockAtSelected = (productId: string) => posProducts.find((product) => product.id === productId)?.stockQuantity ?? 0;
+
+  useEffect(() => {
+    if (location === 'cafe' && !cafeBranchId && hqBranchId) setLocation('home_bakery');
+    else if (location === 'home_bakery' && !hqBranchId && cafeBranchId) setLocation('cafe');
+  }, [location, cafeBranchId, hqBranchId]);
+
+  useEffect(() => {
+    if (!saleBranchId) { setPosProducts([]); return; }
+    let active = true;
+    setProductLoading(true); setProductError(null);
+    const timer = window.setTimeout(() => {
+      posApi.searchProducts({ branchId: saleBranchId, query: productSearch, category: catFilter })
+        .then((rows) => { if (active) setPosProducts(rows); })
+        .catch((error) => { if (active) { setPosProducts([]); setProductError(extractErrorMessage(error, 'Products could not be loaded.')); } })
+        .finally(() => { if (active) setProductLoading(false); });
+    }, productSearch.trim() ? 180 : 0);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [saleBranchId, productSearch, catFilter, catalogReloadKey]);
+
+  const applyCartSnapshot = (snapshot: PosCartSnapshot) => {
+    setCartSnapshot(snapshot);
+    setCart(snapshot.items.map((item) => ({ productId: item.productId, quantity: item.quantity, variantId: item.variantId, cartItemId: item.id })));
+  };
+
+  useEffect(() => {
+    if (!saleBranchId || mode !== 'shelf') return;
+    let active = true;
+    posApi.getCart(saleBranchId).then((snapshot) => { if (active) applyCartSnapshot(snapshot); })
+      .catch((error) => { if (active) toast.push(extractErrorMessage(error, 'POS cart could not be loaded.'), 'error'); });
+    return () => { active = false; };
+  }, [saleBranchId, mode]);
+
+  const reloadSalesHistory = async () => {
+    setHistoryLoading(true); setHistoryError(null);
+    try { setSalesHistory(await posApi.listSales()); }
+    catch (error) { setSalesHistory([]); setHistoryError(extractErrorMessage(error, 'Sales history could not be loaded.')); }
+    finally { setHistoryLoading(false); }
+  };
+  useEffect(() => { if (hasPermission('pos.use')) void reloadSalesHistory(); }, [hasPermission, currentUser?.id]);
+
   const stockAtOther = (productId: string) =>
     location === 'cafe'
       ? availableProductStock(productId, 'home_bakery', 'br-hq')
       : availableProductStock(productId, 'cafe', cafeBranchId);
 
-  const subtotalCents = useMemo(
+  const localSubtotalCents = useMemo(
     () =>
       cart.reduce((sum, item) => {
         const p = products.find((x) => x.id === item.productId);
@@ -154,8 +219,21 @@ export function PosPage() {
   const cartItemLabel = cartItemCount === 1 ? t('pos.itemInCart') : t('pos.itemsInCart');
 
   const effectiveDiscount = isOwner ? discountPercent : Math.min(10, discountPercent);
-  const discountCents = Math.round((subtotalCents * effectiveDiscount) / 100);
-  const totalCents = Math.max(0, subtotalCents - discountCents);
+  useEffect(() => {
+    if (mode !== 'shelf' || !saleBranchId || !cartSnapshot || cartBusy) return;
+    const timer = window.setTimeout(() => {
+      posApi.updateCartMetadata(saleBranchId, {
+        customerId: customerId || undefined,
+        customerName: customers.find((customer) => customer.id === customerId)?.name ?? customerName,
+        discountPercent: effectiveDiscount,
+      }).then(setCartSnapshot).catch((error) => toast.push(extractErrorMessage(error, 'Cart totals could not be refreshed.'), 'error'));
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [mode, saleBranchId, customerId, customerName, effectiveDiscount]);
+  const usingServerCartTotals = mode === 'shelf' && cartSnapshot?.branchId === saleBranchId;
+  const subtotalCents = usingServerCartTotals ? Math.round(cartSnapshot.subtotalEtb * 100) : localSubtotalCents;
+  const discountCents = usingServerCartTotals ? Math.round(cartSnapshot.discountEtb * 100) : Math.round((subtotalCents * effectiveDiscount) / 100);
+  const totalCents = usingServerCartTotals ? Math.round(cartSnapshot.totalEtb * 100) : Math.max(0, subtotalCents - discountCents);
   const depositValueCents = Math.round(Number(kitchenDepositEtb || 0) * 100);
   const invalidKitchenDeposit =
     mode === 'kitchen' &&
@@ -203,6 +281,12 @@ export function PosPage() {
         toast.push(`Only ${shelfQty} in ${t(`location.${location}`)} stock.`, 'warning');
         return;
       }
+      if (!saleBranchId || !product.variantId || cartBusy) return;
+      setCartBusy(true);
+      void posApi.addCartItem(saleBranchId, product.variantId).then(applyCartSnapshot)
+        .catch((error) => toast.push(extractErrorMessage(error, 'Could not add this product to the server cart.'), 'error'))
+        .finally(() => setCartBusy(false));
+      return;
     }
 
     setCart((prev) =>
@@ -215,6 +299,19 @@ export function PosPage() {
   };
 
   const updateCartQty = (productId: string, delta: number) => {
+    if (mode === 'shelf') {
+      const line = cart.find((item) => item.productId === productId);
+      if (!line?.cartItemId || !saleBranchId || cartBusy) return;
+      const targetQty = line.quantity + delta;
+      setCartBusy(true);
+      const request = targetQty <= 0
+        ? posApi.removeCartItem(saleBranchId, line.cartItemId)
+        : posApi.updateCartItem(saleBranchId, line.cartItemId, targetQty);
+      void request.then(applyCartSnapshot)
+        .catch((error) => toast.push(extractErrorMessage(error, 'Could not update the server cart.'), 'error'))
+        .finally(() => setCartBusy(false));
+      return;
+    }
     const shelfQty = stockAtSelected(productId);
     setCart((prev) =>
       prev
@@ -222,7 +319,6 @@ export function PosPage() {
           if (c.productId !== productId) return c;
           const nextQty = c.quantity + delta;
           if (nextQty <= 0) return null;
-          if (mode === 'shelf' && nextQty > shelfQty) return c;
           return { ...c, quantity: Math.min(999, nextQty) };
         })
         .filter((x): x is CartLine => Boolean(x))
@@ -230,7 +326,19 @@ export function PosPage() {
   };
 
   const handleSwitchMode = (nextMode: 'shelf' | 'kitchen') => {
+    if (nextMode === mode) return;
     setMode(nextMode);
+    if (nextMode === 'shelf' && saleBranchId) {
+      setCartBusy(true);
+      void posApi.getCart(saleBranchId).then(applyCartSnapshot)
+        .catch((error) => toast.push(extractErrorMessage(error, 'POS cart could not be restored.'), 'error'))
+        .finally(() => setCartBusy(false));
+    } else if (nextMode === 'kitchen' && saleBranchId) {
+      setCartBusy(true);
+      void posApi.clearCart(saleBranchId).then(setCartSnapshot)
+        .catch((error) => toast.push(extractErrorMessage(error, 'Could not clear the suspended shelf cart.'), 'error'))
+        .finally(() => setCartBusy(false));
+    }
     if (nextMode === 'shelf') {
       setScheduled(false);
       setCart((prev) =>
@@ -248,59 +356,79 @@ export function PosPage() {
 
   const handleLocationChange = (nextLoc: InventoryLocation) => {
     setLocation(nextLoc);
-    if (mode === 'shelf') {
-      setCart((prev) =>
-        prev
-          .map((line) => {
-            const branchId = nextLoc === 'home_bakery' ? 'br-hq' : cafeBranchId;
-            const avail = availableProductStock(line.productId, nextLoc, branchId);
-            return avail > 0 ? { ...line, quantity: Math.min(line.quantity, avail) } : null;
-          })
-          .filter((x): x is CartLine => Boolean(x))
-      );
-    }
   };
 
-  const submitSale = () => {
+  const clearCurrentCart = () => {
+    if (mode === 'shelf' && saleBranchId) {
+      setCartBusy(true);
+      void posApi.clearCart(saleBranchId).then(applyCartSnapshot)
+        .catch((error) => toast.push(extractErrorMessage(error, 'Could not clear the server cart.'), 'error'))
+        .finally(() => setCartBusy(false));
+    } else setCart([]);
+    saleRequestKey.current = null;
+  };
+
+  const submitSale = async () => {
     const selectedCustomer = customers.find((customer) => customer.id === customerId);
-    const res = createSale({
-      customerName: (selectedCustomer?.name ?? customerName.trim()) || 'Walk-in customer',
-      customerId: selectedCustomer?.id,
-      cart,
-      location,
-      branchId: saleBranchId,
-      mode,
-      kitchenRequestMode: splitMode,
-      fulfillmentChannel: mode === 'kitchen' && directKitchen ? 'direct_kitchen' : 'via_shop',
-      discountPercent: effectiveDiscount,
-      deliveryDate: mode === 'kitchen' && scheduled ? deliveryDate : undefined,
-      deliveryAddress: mode === 'kitchen' && scheduled ? deliveryAddress : undefined,
-      paidOnOrder: mode === 'shelf' ? true : kitchenPayMode !== 'pickup',
-      depositCents: mode === 'kitchen' && kitchenPayMode === 'partial' ? depositValueCents : undefined,
-      paymentMethod,
-      bankName: paymentMethod === 'transfer' ? bankName : undefined,
-    });
-
-    if (!res.ok) {
-      toast.push(res.error, 'error');
-      return;
-    }
-
-    setReceipt(res.order);
-    setCart([]);
-    setCustomerName('');
-    setCustomerId('');
-    setCashTendered('');
-    setKitchenDepositEtb('');
-    setDiscountPercent(0);
-    setDirectKitchen(false);
-    setMobileCartOpen(false);
-    toast.push(
-      mode === 'shelf'
-        ? `${res.order.reference} completed`
-        : `${res.order.reference} queued in Kitchen`,
-      'success'
-    );
+    if (!cart.length || !saleBranchId || saleBusy) return;
+    setSaleBusy(true);
+    try {
+      const key = saleRequestKey.current ?? (saleRequestKey.current = globalThis.crypto.randomUUID());
+      let completed: AdminOrder;
+      if (mode === 'shelf') {
+        await posApi.updateCartMetadata(saleBranchId, {
+          customerId: selectedCustomer?.id,
+          customerName: selectedCustomer?.name ?? customerName.trim(),
+          discountPercent: effectiveDiscount,
+        });
+        const sale = await posApi.checkout({
+          branchId: saleBranchId,
+          customerId: selectedCustomer?.id,
+          customerName: (selectedCustomer?.name ?? customerName.trim()) || 'Walk-in customer',
+          discountPercent: effectiveDiscount,
+          method: paymentMethod,
+          cashTenderedEtb: paymentMethod === 'cash' && cashTendered.trim() ? Number(cashTendered) : undefined,
+          bankName: paymentMethod === 'transfer' ? bankName : undefined,
+          idempotencyKey: key,
+        });
+        completed = saleAsOrder(sale);
+        setReceiptSaleId(sale.id);
+        void reloadSalesHistory();
+        void reloadInventory();
+        void posApi.searchProducts({ branchId: saleBranchId, query: productSearch, category: catFilter }).then(setPosProducts);
+      } else {
+        setReceiptSaleId(null);
+        const lines = cart.map((line) => {
+          const product = products.find((item) => item.id === line.productId);
+          const shopQuantity = splitMode === 'rest' ? Math.min(stockAtSelected(line.productId), line.quantity) : 0;
+          return {
+            productId: line.productId, description: product?.name ?? line.productId, quantity: line.quantity,
+            unitPriceEtb: product?.price ?? 0, shopQuantity, kitchenQuantity: line.quantity - shopQuantity,
+          };
+        });
+        const kitchenOrder = await createBackendOrder({
+          branchId: saleBranchId, customerId: selectedCustomer?.id,
+          customerName: (selectedCustomer?.name ?? customerName.trim()) || 'Walk-in customer', customerPhone: selectedCustomer?.phone,
+          kind: 'regular', sourceChannel: 'pos', fulfillmentChannel: directKitchen ? 'direct_kitchen' : 'via_shop',
+          status: 'confirmed', deliveryDate: scheduled ? deliveryDate : undefined,
+          deliveryAddress: scheduled ? deliveryAddress : undefined, discountPercent: effectiveDiscount,
+          depositEtb: kitchenPayMode === 'full' ? totalCents / 100 : kitchenPayMode === 'partial' ? depositValueCents / 100 : 0,
+          paymentMethod: paymentMethod, cashTenderedEtb: paymentMethod === 'cash' && cashTendered.trim() ? Number(cashTendered) : undefined,
+          bankName: paymentMethod === 'transfer' ? bankName : undefined, idempotencyKey: key, lines,
+        });
+        completed = kitchenOrder;
+      }
+      saleRequestKey.current = null;
+      setReceipt(completed);
+      setCart([]);
+      setCartSnapshot(null);
+      setCustomerName(''); setCustomerId(''); setCashTendered(''); setKitchenDepositEtb('');
+      setDiscountPercent(0); setDirectKitchen(false); setMobileCartOpen(false);
+      toast.push(mode === 'shelf' ? `${completed.reference} completed` : `${completed.reference} queued in Kitchen`, 'success');
+    } catch (error) {
+      toast.push(extractErrorMessage(error, 'Checkout failed. No sale or order was confirmed; the cart is still available to retry.'), 'error');
+      if (mode === 'shelf') void posApi.getCart(saleBranchId).then(applyCartSnapshot).catch(() => undefined);
+    } finally { setSaleBusy(false); }
   };
 
   const openDeliveryPayment = (order: AdminOrder) => {
@@ -312,7 +440,7 @@ export function PosPage() {
     setDeliveryPaymentBank(order.bankName ?? ETHIOPIAN_BANKS[0]);
   };
 
-  const submitDeliveryPayment = () => {
+  const submitDeliveryPayment = async () => {
     if (!deliveryPaymentOrder) return;
     const amount = Number(deliveryPaymentAmount);
     const balanceCents = Math.max(
@@ -323,19 +451,51 @@ export function PosPage() {
       toast.push(t('pos.invalidPayment'), 'error');
       return;
     }
-    const result = recordOrderPayment(deliveryPaymentOrder.id, {
-      amountCents: Math.round(amount * 100),
+    try {
+    await payBackendOrder(deliveryPaymentOrder.id, {
+      amountEtb: amount,
       method: deliveryPaymentMethod,
       bankName: deliveryPaymentMethod === 'transfer' ? deliveryPaymentBank : undefined,
-      type: 'order_balance',
     });
-    if (!result.ok) {
-      toast.push(result.error, 'error');
-      return;
-    }
     toast.push(t('pos.paymentRecorded'), 'success');
     setDeliveryPaymentOrder(null);
     setDeliveryPaymentAmount('');
+    } catch { toast.push('Payment could not be saved.', 'error'); }
+  };
+
+  const viewSaleReceipt = async (sale: PosSaleRecord) => {
+    try {
+      await posApi.receipt(sale.id);
+      setReceiptSaleId(sale.id);
+      setReceipt(saleAsOrder(sale));
+    } catch (error) { toast.push(extractErrorMessage(error, 'Receipt could not be loaded.'), 'error'); }
+  };
+  const printReceipt = async () => {
+    if (!receiptSaleId) { window.print(); return; }
+    try { await posApi.printReceipt(receiptSaleId); window.print(); }
+    catch (error) { toast.push(extractErrorMessage(error, 'Receipt print could not be recorded.'), 'error'); }
+  };
+  const confirmSaleCancel = async () => {
+    if (!cancelTarget || !cancelReason.trim() || saleActionBusy) return;
+    setSaleActionBusy(true);
+    try {
+      await posApi.cancelSale(cancelTarget.id, { reason: cancelReason.trim(), refundMethod: cancelTarget.method, bankName: cancelTarget.bankName });
+      toast.push(`${cancelTarget.receiptNumber} cancelled`, 'success'); setCancelTarget(null); setCancelReason('');
+      await Promise.all([reloadSalesHistory(), reloadInventory()]);
+    } catch (error) { toast.push(extractErrorMessage(error, 'Sale cancellation failed.'), 'error'); }
+    finally { setSaleActionBusy(false); }
+  };
+  const confirmSaleRefund = async () => {
+    if (!refundTarget || !refundReason.trim() || saleActionBusy) return;
+    const amount = Number(refundAmountEtb);
+    if (!Number.isFinite(amount) || amount <= 0 || amount > refundTarget.refundableEtb) { toast.push('Enter a refund amount within the refundable balance.', 'error'); return; }
+    setSaleActionBusy(true);
+    try {
+      await posApi.refundSale(refundTarget.id, { amountEtb: amount, reason: refundReason.trim(), method: refundTarget.method, bankName: refundTarget.bankName });
+      toast.push(`Refund recorded for ${refundTarget.receiptNumber}`, 'success'); setRefundTarget(null); setRefundReason(''); setRefundAmountEtb('');
+      await reloadSalesHistory();
+    } catch (error) { toast.push(extractErrorMessage(error, 'Refund failed.'), 'error'); }
+    finally { setSaleActionBusy(false); }
   };
 
   const openRefillModal = (product: Product) => {
@@ -421,7 +581,6 @@ export function PosPage() {
           </Button>
         }
       />
-      <DemoBanner />
 
       <div className="mb-5">
         <Tabs
@@ -431,6 +590,7 @@ export function PosPage() {
               label: `${t('nav.pos')} (${mode === 'shelf' ? t('pos.shelfSale') : t('pos.sendKitchen')})`,
             },
             { id: 'dispatches', label: `${t('pos.dispatches')} (${pendingDispatchCount})` },
+            { id: 'sales-history', label: 'Sales history' },
           ]}
           active={activeTab}
           onChange={(tab) => {
@@ -440,7 +600,16 @@ export function PosPage() {
         />
       </div>
 
-      {activeTab === 'sale' ? (
+      {activeTab === 'sales-history' ? (
+        <Card className="p-4 space-y-4">
+          <div className="flex items-center justify-between"><h2 className="font-semibold">Sales history</h2><Button variant="outline" onClick={() => void reloadSalesHistory()}>Refresh</Button></div>
+          {historyError && <p role="alert" className="text-sm text-red-700">{historyError}</p>}
+          {historyLoading ? <p className="text-sm text-charcoal-muted">Loading sales…</p> : salesHistory.length === 0 ? <p className="text-sm text-charcoal-muted">No sales found.</p> :
+            <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="text-left border-b"><th className="p-2">Receipt</th><th className="p-2">Customer</th><th className="p-2">Date</th><th className="p-2">Total</th><th className="p-2">Status</th><th className="p-2">Actions</th></tr></thead><tbody>
+              {salesHistory.map((sale) => <tr key={sale.id} className="border-b border-beige-100"><td className="p-2 font-medium">{sale.receiptNumber}</td><td className="p-2">{sale.customerName}</td><td className="p-2">{dateTimeLabel(sale.createdAt)}</td><td className="p-2">{formatEtb(sale.totalEtb)}</td><td className="p-2">{sale.status}</td><td className="p-2"><div className="flex gap-2"><Button size="sm" variant="outline" onClick={() => void viewSaleReceipt(sale)}>Receipt</Button>{hasPermission('orders.manage') && sale.status !== 'cancelled' && <><Button size="sm" variant="outline" onClick={() => { setCancelTarget(sale); setCancelReason(''); }}>Cancel</Button>{sale.refundableEtb > 0 && <Button size="sm" variant="outline" onClick={() => { setRefundTarget(sale); setRefundAmountEtb(sale.refundableEtb.toFixed(2)); setRefundReason(''); }}>Refund</Button>}</>}</div></td></tr>)}
+            </tbody></table></div>}
+        </Card>
+      ) : activeTab === 'sale' ? (
         <div className="grid lg:grid-cols-[1fr_360px] gap-6 items-start pb-20 lg:pb-0">
           <div>
             {/* Regular products bar + Location dropdown + Mode switcher */}
@@ -483,8 +652,8 @@ export function PosPage() {
                   onChange={(e) => handleLocationChange(e.target.value as InventoryLocation)}
                   aria-label={t('pos.sellingFrom')}
                 >
-                  <option value="cafe">Sell from {t('location.cafe')}</option>
-                  <option value="home_bakery">Sell from {t('location.home_bakery')}</option>
+                  {cafeBranchId && <option value="cafe">Sell from {t('location.cafe')}</option>}
+                  {hqBranchId && <option value="home_bakery">Sell from {t('location.home_bakery')}</option>}
                 </Select>
               </div>
             </div>
@@ -603,6 +772,8 @@ export function PosPage() {
             </div>
 
             {/* Product Grid */}
+            {productLoading && <p className="mb-3 text-sm text-charcoal-muted">Loading products…</p>}
+            {productError && <div role="alert" className="mb-3 flex items-center justify-between rounded-lg bg-red-50 p-3 text-sm text-red-800">{productError}<Button variant="outline" onClick={() => { setProductError(null); setCatalogReloadKey((key) => key + 1); }}>Retry</Button></div>}
             <div className="grid sm:grid-cols-2 md:grid-cols-3 gap-4">
               {filteredProducts.map((p) => {
                 const shelfStock = stockAtSelected(p.id);
@@ -1214,9 +1385,9 @@ export function PosPage() {
                         size="sm"
                         icon={<CheckCircle2 className="w-4 h-4" />}
                         onClick={() => {
-                          const result = advanceKitchen(order.id, 'delivered');
-                          if (!result.ok) toast.push(result.error, 'error');
-                          else toast.push(`${order.reference} handed to customer`, 'success');
+                          void progressBackendKitchen(order.id, 'delivered')
+                            .then(() => toast.push(`${order.reference} handed to customer`, 'success'))
+                            .catch((error) => toast.push(extractErrorMessage(error, 'Order could not be marked delivered.'), 'error'));
                         }}
                       >
                         {t('pos.markDelivered')}
@@ -1292,6 +1463,13 @@ export function PosPage() {
         </div>
       </Modal>
 
+      <Modal open={Boolean(cancelTarget)} onClose={() => !saleActionBusy && setCancelTarget(null)} title="Cancel sale">
+        <div className="space-y-3"><p>Cancel {cancelTarget?.receiptNumber} and restore its stock?</p><Input label="Reason" value={cancelReason} onChange={(event) => setCancelReason(event.target.value)} required /><div className="flex justify-end gap-2"><Button variant="outline" onClick={() => setCancelTarget(null)}>Keep sale</Button><Button disabled={saleActionBusy || !cancelReason.trim()} onClick={() => void confirmSaleCancel()}>{saleActionBusy ? 'Saving…' : 'Confirm cancellation'}</Button></div></div>
+      </Modal>
+      <Modal open={Boolean(refundTarget)} onClose={() => !saleActionBusy && setRefundTarget(null)} title="Refund sale">
+        <div className="space-y-3"><p>Refundable: {refundTarget ? formatEtb(refundTarget.refundableEtb) : '—'}</p><Input label="Amount (ETB)" type="number" min="0.01" max={refundTarget?.refundableEtb} step="0.01" value={refundAmountEtb} onChange={(event) => setRefundAmountEtb(event.target.value)} required /><Input label="Reason" value={refundReason} onChange={(event) => setRefundReason(event.target.value)} required /><div className="flex justify-end gap-2"><Button variant="outline" onClick={() => setRefundTarget(null)}>Close</Button><Button disabled={saleActionBusy || !refundReason.trim()} onClick={() => void confirmSaleRefund()}>{saleActionBusy ? 'Saving…' : 'Confirm refund'}</Button></div></div>
+      </Modal>
+
       {/* Printable Receipt Modal (Portaled to document.body cleanly!) */}
       <Modal
         open={Boolean(receipt)}
@@ -1299,7 +1477,7 @@ export function PosPage() {
         title={receipt ? `${t('pos.receiptComplete')} · ${receipt.reference}` : ''}
         footer={
           <>
-            <Button variant="outline" icon={<Printer className="w-4 h-4" />} onClick={() => window.print()}>
+            <Button variant="outline" icon={<Printer className="w-4 h-4" />} onClick={() => void printReceipt()}>
               Print
             </Button>
             <Button onClick={() => setReceipt(null)}>{t('pos.newSale')}</Button>

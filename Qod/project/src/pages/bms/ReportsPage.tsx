@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   ResponsiveContainer,
@@ -21,9 +21,10 @@ import {
   Printer,
   Trash2,
 } from 'lucide-react';
-import { PageHeader, DemoBanner } from '@/components/bms/shared';
+import { PageHeader } from '@/components/bms/shared';
 import { Badge, Button, Card, CardHeader, Input, Modal, Select, Tabs, useToast } from '@/components/ui';
 import { useAdminStore } from '@/admin/store';
+import { useAdminAuth } from '@/admin/auth';
 import { useI18n } from '@/admin/i18n';
 import {
   ETHIOPIAN_MONTHS,
@@ -31,34 +32,91 @@ import {
   formatEthiopianDate,
 } from '@/utils/ethiopianCalendar';
 import type { ReportReminder } from '@/types';
-
-const monthlySeries = [
-  { month: 'Jul', sales: 145, expenses: 78 },
-  { month: 'Aug', sales: 168, expenses: 86 },
-  { month: 'Sep', sales: 184, expenses: 92 },
-  { month: 'Oct', sales: 205, expenses: 98 },
-  { month: 'Nov', sales: 232, expenses: 112 },
-];
+import { reportingApi, type BranchComparison, type InventorySummary, type ProductionSummary, type RevenueCogsReport, type SalesSummary } from '@/services/reportingApi';
+import { financeApi, type FinancialSeries, type FinancialSummary, type OutstandingBalances } from '@/services/financeApi';
+import { extractErrorMessage } from '@/services/http';
 
 export function ReportsPage() {
   const {
-    products,
-    orders,
-    inventory,
-    expenses,
-    batches,
     reportReminders,
     createReportReminder,
     markReminderCompleted,
     deleteReportReminder,
+    activeBranchId,
   } = useAdminStore();
-  const { t, formatEtb, formatMoney, productName, language } = useI18n();
+  const { hasPermission, currentUser } = useAdminAuth();
+  const { t, formatEtb, formatMoney, language } = useI18n();
   const toast = useToast();
   const [searchParams] = useSearchParams();
 
   const [tab, setTab] = useState<'overview' | 'reminders'>(
     searchParams.get('tab') === 'reminders' ? 'reminders' : 'overview'
   );
+  const initialTo = new Date().toISOString().slice(0, 10);
+  const initialFrom = new Date(Date.now() - 29 * 86_400_000).toISOString().slice(0, 10);
+  const [dateFrom, setDateFrom] = useState(initialFrom);
+  const [dateTo, setDateTo] = useState(initialTo);
+  const [appliedFilters, setAppliedFilters] = useState({ dateFrom: initialFrom, dateTo: initialTo });
+  const [financial, setFinancial] = useState<FinancialSummary | null>(null);
+  const [salesReport, setSalesReport] = useState<SalesSummary | null>(null);
+  const [inventoryReport, setInventoryReport] = useState<InventorySummary | null>(null);
+  const [productionReport, setProductionReport] = useState<ProductionSummary | null>(null);
+  const [revenueCogs, setRevenueCogs] = useState<RevenueCogsReport | null>(null);
+  const [branchReport, setBranchReport] = useState<BranchComparison | null>(null);
+  const [monthlyReport, setMonthlyReport] = useState<FinancialSeries | null>(null);
+  const [balancesReport, setBalancesReport] = useState<OutstandingBalances | null>(null);
+  const [reportLoading, setReportLoading] = useState(false);
+  const [reportError, setReportError] = useState<string | null>(null);
+  const [exportType, setExportType] = useState<'financial_summary' | 'sales_summary' | 'inventory_summary' | 'production_summary' | 'branch_comparison'>('financial_summary');
+  const [exporting, setExporting] = useState(false);
+
+  const canViewReports = hasPermission('reports.view') || hasPermission('finance.view');
+  useEffect(() => {
+    if (!canViewReports) return;
+    let active = true;
+    setReportLoading(true); setReportError(null);
+    setFinancial(null); setSalesReport(null); setInventoryReport(null); setProductionReport(null);
+    setRevenueCogs(null); setBranchReport(null); setMonthlyReport(null); setBalancesReport(null);
+    const filters = { branchId: activeBranchId === 'all' ? undefined : activeBranchId, ...appliedFilters };
+    Promise.allSettled([
+      reportingApi.financial(filters), reportingApi.sales(filters), reportingApi.inventory(filters),
+      reportingApi.production(filters), reportingApi.revenueCogs(filters), reportingApi.branchComparison(filters),
+      financeApi.monthly(filters), financeApi.outstanding(),
+    ]).then((results) => {
+      if (!active) return;
+      const errors: string[] = [];
+      const [fin, sales, inventoryResult, production, rev, branch, monthly, balances] = results;
+      if (fin.status === 'fulfilled') setFinancial(fin.value); else errors.push(extractErrorMessage(fin.reason, 'Financial report failed to load.'));
+      if (sales.status === 'fulfilled') setSalesReport(sales.value); else errors.push(extractErrorMessage(sales.reason, 'Sales report failed to load.'));
+      if (inventoryResult.status === 'fulfilled') setInventoryReport(inventoryResult.value); else errors.push(extractErrorMessage(inventoryResult.reason, 'Inventory report failed to load.'));
+      if (production.status === 'fulfilled') setProductionReport(production.value); else errors.push(extractErrorMessage(production.reason, 'Production report failed to load.'));
+      if (rev.status === 'fulfilled') setRevenueCogs(rev.value); else errors.push(extractErrorMessage(rev.reason, 'Revenue and COGS report failed to load.'));
+      if (branch.status === 'fulfilled') setBranchReport(branch.value); else errors.push(extractErrorMessage(branch.reason, 'Branch comparison failed to load.'));
+      if (monthly.status === 'fulfilled') setMonthlyReport(monthly.value); else errors.push(extractErrorMessage(monthly.reason, 'Monthly financial report failed to load.'));
+      if (balances.status === 'fulfilled') setBalancesReport(balances.value); else errors.push(extractErrorMessage(balances.reason, 'Outstanding balances failed to load.'));
+      setReportError(errors.length ? errors.join(' ') : null); setReportLoading(false);
+    });
+    return () => { active = false; };
+  }, [canViewReports, currentUser?.id, activeBranchId, appliedFilters]);
+
+  const applyDateFilters = () => {
+    const validDate = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`)) && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
+    if (!validDate(dateFrom) || !validDate(dateTo) || dateFrom > dateTo) {
+      setReportError('Enter valid dates and make sure the start date is not after the end date.'); return;
+    }
+    setAppliedFilters({ dateFrom, dateTo });
+  };
+
+  const downloadReport = async (format: 'xlsx' | 'pdf') => {
+    if (!canViewReports || reportLoading || exporting) return;
+    setExporting(true);
+    try {
+      const file = await reportingApi.export({ branchId: activeBranchId === 'all' ? undefined : activeBranchId, ...appliedFilters, reportType: exportType, format });
+      const url = URL.createObjectURL(file.blob); const link = document.createElement('a'); link.href = url;
+      link.download = file.filename || `season-cake-${exportType}.${format}`; link.click(); URL.revokeObjectURL(url);
+    } catch (error) { toast.push(extractErrorMessage(error, 'Report export failed.'), 'error'); }
+    finally { setExporting(false); }
+  };
 
   const [remModalOpen, setRemModalOpen] = useState(false);
   const [remTitle, setRemTitle] = useState('');
@@ -96,92 +154,12 @@ export function ReportsPage() {
     (r) => r.isOverdue || r.isDueToday || r.isDueSoon
   ).length;
 
-  const metrics = useMemo(() => {
-    const activeOrders = orders.filter((o) => o.status !== 'cancelled');
-    const grossRevenueCents = activeOrders.reduce((s, o) => s + o.totalCents, 0);
-    const collectedCents = activeOrders.reduce((s, o) => s + o.paidCents, 0);
-    const estimatedCogsCents = activeOrders.reduce(
-      (s, o) =>
-        s +
-        o.lines.reduce((ls, l) => {
-          const p = products.find((item) => item.id === l.productId);
-          return ls + (p ? p.costPerUnit * 100 * l.quantity : 0);
-        }, 0),
-      0
-    );
-
-    const homeStockCents = inventory.reduce((s, i) => s + i.homeQty * i.unitCostCents, 0);
-    const cafeStockCents = inventory.reduce((s, i) => s + i.cafeQty * i.unitCostCents, 0);
-    const expenseSpend = expenses.reduce((s, e) => s + e.amount, 0);
-    const totalProduced = batches.reduce((s, b) => s + b.quantity, 0);
-    const totalWastage = batches.reduce((s, b) => s + b.wastage, 0);
-
-    return {
-      grossRevenueCents,
-      collectedCents,
-      estimatedCogsCents,
-      grossMarginCents: Math.max(0, grossRevenueCents - estimatedCogsCents),
-      homeStockCents,
-      cafeStockCents,
-      totalStockCents: homeStockCents + cafeStockCents,
-      expenseSpend,
-      totalProduced,
-      totalWastage,
-    };
-  }, [orders, products, inventory, expenses, batches]);
-
-  const productStats = useMemo(
-    () =>
-      products.map((p) => {
-        const units = orders
-          .filter((o) => o.status !== 'cancelled')
-          .reduce(
-            (s, o) =>
-              s +
-              o.lines
-                .filter((l) => l.productId === p.id)
-                .reduce((ls, l) => ls + l.quantity, 0),
-            0
-          );
-        const revK = Number(((units * p.price) / 1000).toFixed(1));
-        return { name: productName(p), units, revenue: revK };
-      }),
-    [products, orders, productName]
-  );
-
-  const sixMonthSeries = useMemo(
-    () => [
-      ...monthlySeries,
-      {
-        month: 'Current',
-        sales: Math.max(20, Math.round(metrics.collectedCents / 100 / 1000)),
-        expenses: Math.max(10, Math.round(metrics.expenseSpend / 1000)),
-      },
-    ],
-    [metrics.collectedCents, metrics.expenseSpend]
-  );
-
-  const exportCsv = () => {
-    const header = ['Reference', 'Kind', 'Customer', 'Status', 'Total ETB', 'Paid ETB', 'Location', 'Date'];
-    const rows = orders.map((o) => [
-      o.reference,
-      o.kind,
-      `"${o.customerName.replace(/"/g, '""')}"`,
-      o.status,
-      String(Math.round(o.totalCents / 100)),
-      String(Math.round(o.paidCents / 100)),
-      o.sourceLocation,
-      o.createdAt.slice(0, 10),
-    ]);
-    const csv = [header.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `season-cake-report-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
+  const monthlyChartData = monthlyReport?.periods.map((row) => ({
+    month: row.period, sales: Number(row.total_revenue_etb) / 1000,
+    expenses: Number(row.total_expenses_etb) / 1000, cogs: Number(row.total_cogs_etb) / 1000,
+  })) ?? [];
+  const productStats = revenueCogs?.product_profitability.map((row) => ({ name: row.name, units: Number(row.units_sold), revenue: Number(row.revenue_etb) / 1000 })) ?? [];
+  const unpaidOrders = balancesReport?.unpaid_orders ?? [];
 
   const handleSaveReminder = () => {
     if (!remTitle.trim()) {
@@ -209,10 +187,6 @@ export function ReportsPage() {
     toast.push('Compliance report reminder added', 'success');
   };
 
-  const unpaidOrders = orders
-    .filter((o) => o.status !== 'cancelled' && o.totalCents > o.paidCents)
-    .sort((a, b) => (b.totalCents - b.paidCents) - (a.totalCents - a.paidCents));
-
   const ethTodayLabel = formatEthiopianDate(new Date(), language);
 
   return (
@@ -225,16 +199,18 @@ export function ReportsPage() {
             <Button size="sm" variant="outline" icon={<Plus className="w-4 h-4" />} onClick={() => setRemModalOpen(true)}>
               {t('reports.addReminder')}
             </Button>
-            <Button variant="outline" size="sm" icon={<Download className="w-4 h-4" />} onClick={exportCsv}>
-              {t('reports.export')}
-            </Button>
+            {canViewReports && <><Select aria-label="Export report type" value={exportType} onChange={(event) => setExportType(event.target.value as typeof exportType)}><option value="financial_summary">Financial summary</option><option value="sales_summary">Sales summary</option><option value="inventory_summary">Inventory summary</option><option value="production_summary">Production summary</option><option value="branch_comparison">Branch comparison</option></Select><Button disabled={exporting} variant="outline" size="sm" icon={<Download className="w-4 h-4" />} onClick={() => void downloadReport('xlsx')}>Excel</Button><Button disabled={exporting} variant="outline" size="sm" onClick={() => void downloadReport('pdf')}>PDF</Button></>}
             <Button size="sm" icon={<Printer className="w-4 h-4" />} onClick={() => window.print()}>
               {t('reports.print')}
             </Button>
           </div>
         }
       />
-      <DemoBanner />
+      {tab === 'overview' && canViewReports && <div className="mb-5 space-y-3">
+        <Card className="p-4 flex flex-wrap items-end gap-3"><div><Input label="From" type="date" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} /></div><div><Input label="To" type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} /></div><Button onClick={applyDateFilters}>Apply dates</Button><span className="text-xs text-charcoal-muted">Branch scope: {activeBranchId === 'all' ? 'all branches you can access' : 'selected branch'}</span></Card>
+        {reportError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{reportError}<Button size="sm" variant="outline" className="ml-3" onClick={() => setAppliedFilters({ ...appliedFilters })}>Retry</Button></div>}
+        {reportLoading && <p className="text-sm text-charcoal-muted">Loading verified reports…</p>}
+      </div>}
 
       <div className="mb-6">
         <Tabs
@@ -358,64 +334,78 @@ export function ReportsPage() {
             ))}
           </div>
         </div>
+      ) : !canViewReports ? (
+        <Card className="p-6 text-sm text-charcoal-muted">You do not have permission to view reporting data.</Card>
       ) : (
         <>
-          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+          <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-4 mb-6">
             <Card className="p-4">
-              <p className="text-xs uppercase tracking-wider text-charcoal-muted">Gross Order Value</p>
+              <p className="text-xs uppercase tracking-wider text-charcoal-muted">Revenue (excluding tax)</p>
               <p className="font-display text-2xl font-semibold text-charcoal mt-1">
-                {formatMoney(metrics.grossRevenueCents)}
+                {financial ? formatEtb(Number(financial.summary.total_revenue_etb)) : '—'}
               </p>
               <p className="text-xs text-green-700 mt-1">
-                Collected: {formatMoney(metrics.collectedCents)}
+                Collected: {salesReport ? formatEtb(Number(salesReport.net_payment_receipts_etb)) : '—'}
               </p>
             </Card>
             <Card className="p-4">
-              <p className="text-xs uppercase tracking-wider text-charcoal-muted">Est. COGS & Margin</p>
+              <p className="text-xs uppercase tracking-wider text-charcoal-muted">Gross profit</p>
               <p className="font-display text-2xl font-semibold text-green-800 mt-1">
-                {formatMoney(metrics.grossMarginCents)}
+                {financial ? formatEtb(Number(financial.summary.gross_profit_etb)) : '—'}
               </p>
               <p className="text-xs text-charcoal-muted mt-1">
-                COGS: {formatMoney(metrics.estimatedCogsCents)}
+                COGS: {financial ? formatEtb(Number(financial.summary.total_cogs_etb)) : '—'} · Net profit: {financial ? formatEtb(Number(financial.summary.net_profit_etb)) : '—'}
               </p>
             </Card>
             <Card className="p-4">
               <p className="text-xs uppercase tracking-wider text-charcoal-muted">Stock Valuation</p>
               <p className="font-display text-2xl font-semibold text-charcoal mt-1">
-                {formatMoney(metrics.totalStockCents)}
+                {inventoryReport ? formatEtb(Number(inventoryReport.total_inventory_cost_valuation_etb)) : '—'}
               </p>
               <p className="text-xs text-charcoal-muted mt-1">
-                Home: {formatMoney(metrics.homeStockCents)} · Café: {formatMoney(metrics.cafeStockCents)}
+                Raw materials: {inventoryReport ? formatEtb(Number(inventoryReport.raw_materials.total_valuation_etb)) : '—'} · Finished goods: {inventoryReport ? formatEtb(Number(inventoryReport.finished_products.total_cost_valuation_etb)) : '—'}
               </p>
+            </Card>
+            <Card className="p-4">
+              <p className="text-xs uppercase tracking-wider text-charcoal-muted">Sales volume</p>
+              <p className="font-display text-2xl font-semibold text-charcoal mt-1">{salesReport ? salesReport.pos_sales_count + salesReport.customer_orders_count : '—'}</p>
+              <p className="text-xs text-charcoal-muted mt-1">POS sales: {salesReport?.pos_sales_count ?? '—'} · Customer orders: {salesReport?.customer_orders_count ?? '—'}</p>
             </Card>
             <Card className="p-4">
               <p className="text-xs uppercase tracking-wider text-charcoal-muted">Production Yield</p>
               <p className="font-display text-2xl font-semibold text-charcoal mt-1">
-                {metrics.totalProduced} units
+                {productionReport ? `${productionReport.total_good_quantity} units` : '—'}
               </p>
               <p className="text-xs text-charcoal-muted mt-1">
-                Recorded wastage: {metrics.totalWastage} units
+                Wastage: {productionReport?.total_wastage_quantity ?? '—'} · Yield: {productionReport?.yield_rate_percent ?? '—'}%
               </p>
             </Card>
           </div>
 
+          <Card className="mb-6 overflow-hidden">
+            <CardHeader title="Branch comparison" subtitle="Backend financial, inventory, and production totals for branches in your authorized scope." />
+            <div className="overflow-x-auto"><table className="w-full text-sm min-w-[900px]"><thead><tr className="border-b bg-beige-100/60 text-left">{['BRANCH', 'REVENUE', 'COGS', 'GROSS PROFIT', 'EXPENSES', 'NET PROFIT', 'RECEIVABLES', 'PAYABLES'].map((heading) => <th className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-charcoal-muted" key={heading}>{heading}</th>)}</tr></thead><tbody className="divide-y divide-beige-100">{(branchReport?.branches ?? []).map((branch) => <tr key={branch.branch_id}><td className="px-4 py-2.5 font-medium">{branch.branch_name} <span className="text-xs text-charcoal-muted">{branch.branch_code}</span></td><td className="px-4 py-2.5">{formatEtb(Number(branch.total_revenue_etb))}</td><td className="px-4 py-2.5">{formatEtb(Number(branch.total_cogs_etb))}</td><td className="px-4 py-2.5">{formatEtb(Number(branch.gross_profit_etb))}</td><td className="px-4 py-2.5">{formatEtb(Number(branch.total_expenses_etb))}</td><td className="px-4 py-2.5 font-semibold">{formatEtb(Number(branch.net_profit_etb))}</td><td className="px-4 py-2.5">{formatEtb(Number(branch.receivables_etb))}</td><td className="px-4 py-2.5">{formatEtb(Number(branch.payables_etb))}</td></tr>)}{!branchReport?.branches.length && <tr><td colSpan={8} className="px-4 py-6 text-center text-sm text-charcoal-muted">No branch data for this scope and period.</td></tr>}</tbody></table></div>
+          </Card>
+
           <div className="grid lg:grid-cols-2 gap-6 mb-6">
             <Card className="p-5">
               <CardHeader
-                title="Sales vs expenses"
-                subtitle={`Six-month overview (${language === 'am' ? 'ብር' : 'ETB'} thousands)`}
+                title="Revenue, COGS & expenses"
+                subtitle={`Monthly backend totals (${language === 'am' ? 'ብር' : 'ETB'} thousands)`}
               />
               <div className="h-64 mt-3">
                 <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={sixMonthSeries} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
+                  <AreaChart data={monthlyChartData} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#EDE7DA" vertical={false} />
                     <XAxis dataKey="month" tick={{ fontSize: 11, fill: '#6B6F67' }} />
                     <YAxis tick={{ fontSize: 11, fill: '#6B6F67' }} />
                     <Tooltip contentStyle={{ borderRadius: 12, border: '1px solid #DED5C6', fontSize: 12 }} />
                     <Area type="monotone" dataKey="sales" stroke="#42634D" fill="#42634D" fillOpacity={0.22} />
                     <Area type="monotone" dataKey="expenses" stroke="#A65D3D" fill="#A65D3D" fillOpacity={0.18} />
+                    <Area type="monotone" dataKey="cogs" stroke="#D39C36" fill="#D39C36" fillOpacity={0.12} />
                   </AreaChart>
                 </ResponsiveContainer>
+                {!monthlyChartData.length && <p className="mt-2 text-center text-xs text-charcoal-muted">No financial series for the selected dates.</p>}
               </div>
             </Card>
 
@@ -443,7 +433,7 @@ export function ReportsPage() {
                 <table className="w-full text-sm">
                   <thead>
                     <tr className="border-b border-beige-200 bg-beige-100/60 text-left">
-                      {['PRODUCT', 'ORDERED QTY', 'UNIT PRICE', 'REVENUE'].map((h) => (
+                      {['PRODUCT', 'UNITS SOLD', 'REVENUE', 'COGS', 'GROSS PROFIT'].map((h) => (
                         <th key={h} className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-charcoal-muted">
                           {h}
                         </th>
@@ -451,23 +441,23 @@ export function ReportsPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-beige-100">
-                    {products.map((p, i) => (
-                      <tr key={p.id}>
-                        <td className="px-4 py-2.5 font-medium">{productName(p)}</td>
-                        <td className="px-4 py-2.5">{productStats[i]?.units ?? 0}</td>
-                        <td className="px-4 py-2.5 text-charcoal-muted">{formatEtb(p.price)}</td>
-                        <td className="px-4 py-2.5 font-semibold">
-                          {formatEtb((productStats[i]?.units ?? 0) * p.price)}
-                        </td>
+                    {(revenueCogs?.product_profitability ?? []).map((product) => (
+                      <tr key={product.sku}>
+                        <td className="px-4 py-2.5 font-medium">{product.name} <span className="text-xs text-charcoal-muted">{product.sku}</span></td>
+                        <td className="px-4 py-2.5">{product.units_sold}</td>
+                        <td className="px-4 py-2.5 font-semibold">{formatEtb(Number(product.revenue_etb))}</td>
+                        <td className="px-4 py-2.5 text-charcoal-muted">{formatEtb(Number(product.cogs_etb))}</td>
+                        <td className="px-4 py-2.5">{formatEtb(Number(product.gross_profit_etb))}</td>
                       </tr>
                     ))}
+                    {(!revenueCogs?.product_profitability.length) && <tr><td colSpan={5} className="px-4 py-6 text-center text-sm text-charcoal-muted">No product sales for the selected dates.</td></tr>}
                   </tbody>
                 </table>
               </div>
             </Card>
 
             <Card className="overflow-hidden">
-              <CardHeader title="Orders With Unpaid Balance" subtitle="Click any order to collect remaining payment." />
+              <CardHeader title="Orders With Unpaid Balance" subtitle="Backend outstanding customer orders." />
               <div className="divide-y divide-beige-100">
                 {unpaidOrders.slice(0, 6).map((o) => (
                   <Link
@@ -476,12 +466,12 @@ export function ReportsPage() {
                     className="px-5 py-3 flex items-center justify-between text-sm hover:bg-cream-50"
                   >
                     <div>
-                      <p className="font-mono font-semibold text-green-800">{o.reference} · <span className="font-sans text-charcoal">{o.customerName}</span></p>
-                      <p className="text-xs text-charcoal-muted">{t(`order.${o.kind}`)}</p>
+                      <p className="font-mono font-semibold text-green-800">{o.reference} · <span className="font-sans text-charcoal">{o.customer_name}</span></p>
+                      <p className="text-xs text-charcoal-muted">Outstanding customer order</p>
                     </div>
                     <div className="text-right">
-                      <p className="font-semibold text-terra-600">{formatMoney(o.totalCents - o.paidCents)}</p>
-                      <Badge tone="warning">{t(`status.${o.status}`)}</Badge>
+                      <p className="font-semibold text-terra-600">{formatEtb(Number(o.balance_due_etb))}</p>
+                      <Badge tone="warning">{o.payment_status}</Badge>
                     </div>
                   </Link>
                 ))}

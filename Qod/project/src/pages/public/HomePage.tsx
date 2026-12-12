@@ -3,9 +3,11 @@ import { ArrowRight, Quote, Phone, Sparkles, Wheat, HeartHandshake } from 'lucid
 import { motion, useReducedMotion } from 'framer-motion';
 import { ProductArt } from '@/components/shared/ProductArt';
 import { Reveal, StaggerGroup, StaggerItem, Parallax } from '@/components/shared/Motion';
-import { getProducts } from '@/services/api';
+import { catalogApi } from '@/services/catalogApi';
+import { websiteApi } from '@/services/websiteApi';
 import { useEffect, useState } from 'react';
 import type { Product } from '@/types';
+import type { WebsiteSettings } from '@/types';
 import { Skeleton } from '@/components/ui';
 
 const heroImage = 'https://images.pexels.com/photos/10507819/pexels-photo-10507819.jpeg?auto=compress&cs=tinysrgb&w=1600';
@@ -24,14 +26,21 @@ function SectionHeading({ eyebrow, title, center = false }: { eyebrow: string; t
 export function HomePage() {
   const [products, setProducts] = useState<Product[] | null>(null);
   const [productsError, setProductsError] = useState(false);
+  const [settings, setSettings] = useState<WebsiteSettings | null>(null);
+  const [settingsError, setSettingsError] = useState(false);
   const reduced = useReducedMotion();
 
   useEffect(() => {
-    getProducts().then(setProducts).catch(() => {
+    catalogApi.listPublicProducts().then(setProducts).catch(() => {
       setProductsError(true);
       setProducts([]);
     });
+    websiteApi.getSettings().then(setSettings).catch(() => setSettingsError(true));
   }, []);
+
+  const featuredProducts = products && settings?.featuredProductIds.length
+    ? settings.featuredProductIds.map((id) => products.find((product) => product.id === id)).filter((product): product is Product => Boolean(product))
+    : products?.slice(0, 7);
 
   return (
     <div>
@@ -67,14 +76,13 @@ export function HomePage() {
               variants={{ hidden: { opacity: 0, y: 30 }, show: { opacity: 1, y: 0 } }}
               className="font-display text-[clamp(2.5rem,6vw,4.5rem)] font-semibold leading-[1.05] text-cream-100 text-balance"
             >
-              Custard cakes worth gathering around.
+              {settings?.heroTitle || 'Custard cakes worth gathering around.'}
             </motion.h1>
             <motion.p
               variants={{ hidden: { opacity: 0, y: 20 }, show: { opacity: 1, y: 0 } }}
               className="mt-6 text-cream-200/90 text-lg leading-relaxed max-w-md"
             >
-              Seven classics perfected daily — and bespoke celebration cakes, corporate dessert tables and
-              institutional supply, crafted with the same hand.
+              {settings?.heroSubtitle || 'Seven classics perfected daily — and bespoke celebration cakes, corporate dessert tables and institutional supply, crafted with the same hand.'}
             </motion.p>
             <motion.div
               variants={{ hidden: { opacity: 0, y: 20 }, show: { opacity: 1, y: 0 } }}
@@ -111,6 +119,13 @@ export function HomePage() {
         </motion.div>
       </section>
 
+      {settings?.bannerText && (
+        <aside className="bg-terra-50 border-y border-terra-100 px-4 py-3 text-center text-sm text-terra-800" aria-label="Announcement">
+          {settings.bannerText}
+        </aside>
+      )}
+      {settingsError && <p role="status" className="sr-only">Website content settings could not be loaded.</p>}
+
       {/* ── Seven products ─────────────────────────────────────────── */}
       <section className="max-w-6xl mx-auto px-4 sm:px-6 py-24">
         <div className="flex flex-wrap items-end justify-between gap-4 mb-12">
@@ -122,7 +137,7 @@ export function HomePage() {
           </Reveal>
         </div>
         <StaggerGroup className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
-          {(products ?? Array.from({ length: 7 })).map((p, i) =>
+          {(featuredProducts ?? Array.from({ length: 7 })).map((p, i) =>
             !p ? (
               <Skeleton key={i} className="h-80 rounded-card" />
             ) : (

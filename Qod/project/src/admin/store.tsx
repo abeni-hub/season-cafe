@@ -13,7 +13,6 @@ import {
   applyFifoConsumption,
   orderLine,
   readLedgerState,
-  resetLedgerState,
   subscribeLedger,
   toLegacyPaymentMethod,
   updateLedgerState,
@@ -52,8 +51,6 @@ import type {
   StaffAttendanceMember,
   StockTransfer,
   Supplier,
-  WebsiteInquiry,
-  WebsiteSettings,
   WeekdayKey,
 } from '@/types';
 
@@ -231,8 +228,6 @@ interface StoreValue {
   customers: Customer[];
   expenses: Expense[];
   payments: PaymentRecord[];
-  inquiries: WebsiteInquiry[];
-  websiteSettings: WebsiteSettings;
   notifications: AdminNotification[];
   activities: AdminActivity[];
   movements: AdminStockMovement[];
@@ -247,9 +242,7 @@ interface StoreValue {
   reloadBranches: () => Promise<void>;
   activeBranchId: string;
   branchStocks: Record<string, Record<string, number>>;
-  dailyTargetEtb: number;
-  minimumDepositPercent: number;
-  lastBackupAt?: string;
+  minimumDepositPercent?: number;
   soundEnabled: boolean;
   setSoundEnabled: (enabled: boolean) => void;
   playTestChime: (urgency?: 'normal' | 'urgent') => void;
@@ -308,8 +301,6 @@ interface StoreValue {
   createCustomer: (input: Omit<Customer, 'id' | 'createdAt' | 'outstandingBalance' | 'totalOrders'>) => Customer;
   updateCustomer: (id: string, patch: Partial<Customer>) => void;
   recordExpense: (input: { description: string; category: ExpenseCategory; amount: number; paidTo?: string }) => Expense;
-  markInquiryHandled: (id: string, handled: boolean) => void;
-  updateWebsiteSettings: (patch: Partial<WebsiteSettings>) => void;
   markNotificationRead: (id: string) => void;
   markAllNotificationsRead: (department: AdminRole) => void;
   upsertStaffAttendance: (
@@ -340,11 +331,6 @@ interface StoreValue {
     quantity: number;
     note?: string;
   }) => ActionResult;
-  setDailyTargetEtb: (targetEtb: number) => void;
-  setMinimumDepositPercent: (percent: number) => void;
-  markBackupCompleted: () => void;
-  importLedgerBackup: (jsonRaw: string) => ActionResult;
-  resetDemoData: () => void;
 }
 
 const StoreContext = createContext<StoreValue | null>(null);
@@ -881,8 +867,6 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
       customers: apiCustomers,
       expenses: state.expenses,
       payments: senderRole === 'kitchen' ? [] : state.payments,
-      inquiries: state.inquiries,
-      websiteSettings: state.websiteSettings,
       notifications: state.notifications,
       activities: state.activities,
       movements: state.movements,
@@ -897,9 +881,7 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
       reloadBranches,
       activeBranchId: activeBranchIdState,
       branchStocks: state.branchStocks,
-      dailyTargetEtb: state.dailyTargetEtb ?? 60000,
-      minimumDepositPercent: state.minimumDepositPercent ?? 50,
-      lastBackupAt: state.lastBackupAt,
+      minimumDepositPercent: branches.find((branch) => branch.id === (activeBranchIdState === 'all' ? currentUser?.branchId : activeBranchIdState))?.operationalSettings?.minimumDepositPercent,
       soundEnabled,
       setSoundEnabled,
       playTestChime: (urgency = 'normal') => triggerAlertChime(urgency),

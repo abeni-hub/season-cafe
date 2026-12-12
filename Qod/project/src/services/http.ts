@@ -386,6 +386,13 @@ export const apiClient = {
   delete: <T = void>(path: string, options?: RequestOptions) =>
     requestJson<T>('DELETE', path, undefined, options),
 
+  async getFile(path: string, options?: RequestOptions): Promise<{ blob: Blob; filename?: string }> {
+    const response = await performRequest('GET', path, undefined, options);
+    const disposition = response.headers.get('Content-Disposition') ?? '';
+    const filename = disposition.match(/filename\*?=(?:UTF-8''|\")?([^;\"]+)/i)?.[1]?.trim();
+    return { blob: await response.blob(), filename: filename ? decodeURIComponent(filename) : undefined };
+  },
+
   async getAllPages<T>(path: string, options?: RequestOptions): Promise<T[]> {
     const items: T[] = [];
     const baseQuery = { page_size: 100, ...(options?.query ?? {}) };
