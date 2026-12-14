@@ -35,7 +35,9 @@ def test_seed_demo_data_refuses_production_settings():
 @pytest.mark.django_db
 def test_seed_demo_data_is_idempotent_and_available_through_authorized_apis(monkeypatch):
     password = "LocalDemoOnly!2938"
+    staff_password = "LocalStaffOnly!2938"
     monkeypatch.setenv("SEASON_CAKE_DEMO_OWNER_PASSWORD", password)
+    monkeypatch.setenv("SEASON_CAKE_DEMO_STAFF_PASSWORD", staff_password)
 
     call_command("seed_demo_data", stdout=StringIO())
     counts_after_first_run = {
@@ -59,6 +61,14 @@ def test_seed_demo_data_is_idempotent_and_available_through_authorized_apis(monk
     owner = User.objects.get(email="demo-owner@seasoncake.example")
     assert owner.is_superuser
     assert owner.check_password(password)
+    for email in (
+        "demo-manager@seasoncake.example",
+        "demo-cashier@seasoncake.example",
+        "demo-baker@seasoncake.example",
+        "demo-inventory@seasoncake.example",
+    ):
+        assert User.objects.get(email=email).check_password(staff_password)
+
     batch = ProductionBatch.objects.get(idempotency_key="season-cake-demo-v1-production")
     assert batch.status == ProductionStatus.COMPLETED
     assert batch.ingredients_consumed
@@ -95,6 +105,21 @@ def test_seed_demo_data_is_idempotent_and_available_through_authorized_apis(monk
         for model in counts_after_first_run
     } == counts_after_first_run
     assert FinishedProductStock.objects.get(pk=hq_stock.pk).quantity == hq_stock.quantity
+
+    password = "LocalDemoOwnerUpdated!2938"
+    staff_password = "LocalStaffUpdated!2938"
+    monkeypatch.setenv("SEASON_CAKE_DEMO_OWNER_PASSWORD", password)
+    monkeypatch.setenv("SEASON_CAKE_DEMO_STAFF_PASSWORD", staff_password)
+    call_command("seed_demo_data", stdout=StringIO())
+    owner.refresh_from_db()
+    assert owner.check_password(password)
+    for email in (
+        "demo-manager@seasoncake.example",
+        "demo-cashier@seasoncake.example",
+        "demo-baker@seasoncake.example",
+        "demo-inventory@seasoncake.example",
+    ):
+        assert User.objects.get(email=email).check_password(staff_password)
 
     owner_client = APIClient()
     login = owner_client.post(

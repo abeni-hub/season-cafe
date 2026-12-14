@@ -85,6 +85,7 @@ class Command(BaseCommand):
             return
 
         owner_password = os.environ.get("SEASON_CAKE_DEMO_OWNER_PASSWORD", "")
+        staff_password = os.environ.get("SEASON_CAKE_DEMO_STAFF_PASSWORD", "")
         if not User.objects.filter(email=OWNER_EMAIL).exists() and not owner_password:
             raise CommandError(
                 "Set SEASON_CAKE_DEMO_OWNER_PASSWORD to a strong development-only password "
@@ -93,7 +94,7 @@ class Command(BaseCommand):
 
         with transaction.atomic():
             owner, branches, staff, supplier, materials, products = self._seed_foundation(
-                owner_password
+                owner_password, staff_password
             )
             self._seed_purchasing(owner, branches["HQ"], supplier, materials)
             self._seed_recipes(owner, products, materials)
@@ -146,7 +147,7 @@ class Command(BaseCommand):
             f"{label}={model.objects.count()}" for label, model in counts
         ))
 
-    def _seed_foundation(self, owner_password):
+    def _seed_foundation(self, owner_password, staff_password):
         owner = User.objects.filter(email=OWNER_EMAIL).first()
         if owner is None:
             owner = User.objects.create_superuser(
@@ -156,6 +157,10 @@ class Command(BaseCommand):
                 role=UserRole.OWNER,
                 all_branches_access=True,
             )
+        elif owner_password and not owner.check_password(owner_password):
+            owner.set_password(owner_password)
+            owner.token_version += 1
+            owner.save(update_fields=["password", "token_version", "updated_at"])
 
         branch_specs = (
             ("DEMO-HQ", "Season Cake Home Bakery & Kitchen", BranchType.KITCHEN_HUB),
@@ -195,7 +200,14 @@ class Command(BaseCommand):
                     "is_active": True,
                 },
             )
-            if created:
+            if staff_password and not user.check_password(staff_password):
+                user.set_password(staff_password)
+                if not created:
+                    user.token_version += 1
+                    user.save(update_fields=["password", "token_version", "updated_at"])
+                else:
+                    user.save(update_fields=["password"])
+            elif created:
                 user.set_unusable_password()
                 user.save(update_fields=["password"])
             StaffProfile.objects.get_or_create(

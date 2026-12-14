@@ -604,7 +604,7 @@ def start_production_batch(
     _assert_branch_access(actor, batch.branch)
     with transaction.atomic():
         locked = (
-            ProductionBatch.objects.select_for_update()
+            ProductionBatch.objects.select_for_update(of=("self",))
             .select_related("branch", "product", "product__unit", "variant", "recipe")
             .get(pk=batch.pk)
         )
@@ -696,7 +696,7 @@ def complete_production_batch(
     _assert_branch_access(actor, batch.branch)
     with transaction.atomic():
         locked = (
-            ProductionBatch.objects.select_for_update()
+            ProductionBatch.objects.select_for_update(of=("self",))
             .select_related("branch", "product", "product__unit", "variant", "recipe")
             .get(pk=batch.pk)
         )
