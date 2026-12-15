@@ -242,6 +242,31 @@ def test_pos_product_search_filters_and_permissions(pos_env):
     assert inv_client.get("/api/v1/orders/pos/products/").status_code == 403
 
 
+def test_pos_product_search_handles_null_and_zero_reorder_levels(pos_env):
+    bole = pos_env["bole"]
+    FinishedProductStock.objects.filter(
+        branch=bole,
+        variant=pos_env["cake_variant"],
+    ).update(quantity=Decimal("4.000"), reorder_level=None)
+    FinishedProductStock.objects.filter(
+        branch=bole,
+        variant=pos_env["mille_variant"],
+    ).update(reorder_level=Decimal("0.000"))
+
+    cashier_client = _auth_client(pos_env["bole_cashier"])
+    resp = cashier_client.get("/api/v1/orders/pos/products/")
+    assert resp.status_code == 200
+    by_sku = {item["sku"]: item for item in resp.json()}
+
+    # Nullable stock reorder_level falls back to branch_settings.default_low_stock_threshold (5.000)
+    assert by_sku["vanilla-custard-std"]["reorder_level"] == "5.000"
+    assert by_sku["vanilla-custard-std"]["low_stock"] is True
+
+    # Explicit 0.000 override is preserved rather than treated as missing
+    assert by_sku["mille-kg"]["reorder_level"] == "0.000"
+    assert by_sku["mille-kg"]["low_stock"] is False
+
+
 def test_pos_cart_lifecycle_stock_and_discount_rules(pos_env):
     cashier_client = _auth_client(pos_env["bole_cashier"])
     owner_client = _auth_client(pos_env["owner"])

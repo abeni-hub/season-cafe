@@ -273,10 +273,10 @@ class PosProductSearchView(APIView):
         for variant in variant_list:
             stock = stock_by_variant.get(variant.id)
             qty = quantize_qty(stock.quantity) if stock is not None else Decimal("0.000")
-            reorder = (
-                quantize_qty(stock.reorder_level)
-                if stock is not None and stock.reorder_level > Decimal("0.000")
-                else quantize_qty(branch_settings.default_low_stock_threshold)
+            reorder = quantize_qty(
+                stock.reorder_level
+                if stock is not None and stock.reorder_level is not None
+                else branch_settings.default_low_stock_threshold
             )
             is_in_stock = bool(variant.product.available and (qty > Decimal("0.000") or branch_settings.allow_negative_stock))
             if in_stock_only and not is_in_stock:

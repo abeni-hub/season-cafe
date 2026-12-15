@@ -43,6 +43,7 @@ export function PosPage() {
     activeBranchId,
     availableProductStock,
     branches,
+    productCategories,
     reloadInventory,
     createBackendOrder,
     payBackendOrder,
@@ -52,7 +53,7 @@ export function PosPage() {
     dispatchShopHandover,
     transferStock,
   } = useAdminStore();
-  const { t, formatMoney, formatEtb, productName } = useI18n();
+  const { language, t, formatMoney, formatEtb, productName } = useI18n();
   const toast = useToast();
   const [searchParams] = useSearchParams();
 
@@ -142,11 +143,27 @@ export function PosPage() {
 
   const products: PosProduct[] = posProducts;
   const canAccessBranch = (branchId: string) => Boolean(currentUser?.hasGlobalBranchAccess || currentUser?.allBranchesAccess || currentUser?.branchId === branchId || currentUser?.authorizedBranchIds?.includes(branchId));
-  const hqBranchId = branches.find((branch) => branch.code.toUpperCase() === 'HQ' && canAccessBranch(branch.id))?.id ?? '';
-  const cafeBranchId = currentUser?.branchId && branches.some((branch) => branch.id === currentUser.branchId && branch.type !== 'kitchen_hub' && canAccessBranch(branch.id))
-    ? currentUser.branchId
-    : activeBranchId !== 'all' && branches.some((branch) => branch.id === activeBranchId && branch.type !== 'kitchen_hub' && canAccessBranch(branch.id))
-      ? activeBranchId : branches.find((branch) => (branch.type === 'cafe_branch' || branch.type === 'combined') && canAccessBranch(branch.id))?.id ?? '';
+  const resolvePosBranchId = (matcher: (branch: (typeof branches)[number]) => boolean) => {
+    if (
+      currentUser?.branchId &&
+      branches.some((branch) => branch.id === currentUser.branchId && matcher(branch) && canAccessBranch(branch.id))
+    ) {
+      return currentUser.branchId;
+    }
+    if (
+      activeBranchId !== 'all' &&
+      branches.some((branch) => branch.id === activeBranchId && matcher(branch) && canAccessBranch(branch.id))
+    ) {
+      return activeBranchId;
+    }
+    return branches.find((branch) => matcher(branch) && canAccessBranch(branch.id))?.id ?? '';
+  };
+  const hqBranchId = resolvePosBranchId(
+    (branch) => branch.type === 'kitchen_hub' || branch.code.toUpperCase() === 'HQ'
+  );
+  const cafeBranchId = resolvePosBranchId(
+    (branch) => branch.type === 'cafe_branch' || branch.type === 'combined'
+  );
   const saleBranchId = location === 'home_bakery' ? hqBranchId : cafeBranchId;
   const stockAtSelected = (productId: string) => posProducts.find((product) => product.id === productId)?.stockQuantity ?? 0;
 
@@ -191,7 +208,7 @@ export function PosPage() {
 
   const stockAtOther = (productId: string) =>
     location === 'cafe'
-      ? availableProductStock(productId, 'home_bakery', 'br-hq')
+      ? availableProductStock(productId, 'home_bakery', hqBranchId || 'br-hq')
       : availableProductStock(productId, 'cafe', cafeBranchId);
 
   const localSubtotalCents = useMemo(
@@ -499,7 +516,7 @@ export function PosPage() {
   };
 
   const openRefillModal = (product: Product) => {
-    const homeStock = availableProductStock(product.id, 'home_bakery', 'br-hq');
+    const homeStock = availableProductStock(product.id, 'home_bakery', hqBranchId || 'br-hq');
     setRefillTarget(product);
     setRefillQty(String(homeStock > 0 ? Math.min(10, homeStock) : 10));
     setRefillNote('');
@@ -766,7 +783,12 @@ export function PosPage() {
                       : 'bg-white text-charcoal-soft border-beige-200 hover:bg-beige-100'
                   }`}
                 >
-                  {cat === 'all' ? t('common.all') : t(`cat.${cat}`)}
+                  {(() => {
+                    if (cat === 'all') return t('common.all');
+                    const matched = productCategories.find((category) => category.slug === cat);
+                    const fallback = matched ? (language === 'am' ? matched.nameAm || matched.name : matched.name) : cat;
+                    return t(`cat.${cat}`, fallback);
+                  })()}
                 </button>
               ))}
             </div>
