@@ -578,6 +578,10 @@ export interface StaffAttendanceMember {
   phone?: string;
   branchId?: string;
   restDay: WeekdayKey;
+  workStartTime: string;
+  workEndTime: string;
+  breakStartTime?: string;
+  breakEndTime?: string;
   todayStatus: 'working' | 'rest_day' | 'absent';
   lastUpdatedDate: string;
   active: boolean;

@@ -572,10 +572,61 @@ def get_dashboard_summary(
             "expenses_by_category": fin_summary["expenses_by_category"],
         }
 
+    # Selected filter period revenue & trend (defaults to today when date_from/date_to omitted)
+    selected_from = date_from or today
+    selected_to = date_to or today
+    range_days = (selected_to - selected_from).days + 1
+    period_granularity = "monthly" if range_days > 90 else "daily"
+    period_series = get_period_financial_series(
+        scoped_branch_ids=scoped_branch_ids,
+        granularity=period_granularity,
+        date_from=selected_from,
+        date_to=selected_to,
+    )
+    period_totals = period_series["totals"]
+    period_map = {row["period"]: row for row in period_series["periods"]}
+    period_trend: list[dict[str, Any]] = []
+    if period_granularity == "daily" and range_days <= 35:
+        cur = selected_from
+        while cur <= selected_to:
+            key = cur.isoformat()
+            row = period_map.get(key)
+            period_trend.append(
+                {
+                    "date": key,
+                    "revenue_etb": row["total_revenue_etb"] if row else "0.00",
+                    "net_cash_etb": row["net_payment_receipts_etb"] if row else "0.00",
+                    "sales_count": (row["pos_sales_count"] + row["customer_orders_count"]) if row else 0,
+                }
+            )
+            cur += timedelta(days=1)
+    else:
+        for row in period_series["periods"]:
+            period_trend.append(
+                {
+                    "date": row["period"],
+                    "revenue_etb": row["total_revenue_etb"],
+                    "net_cash_etb": row["net_payment_receipts_etb"],
+                    "sales_count": row["pos_sales_count"] + row["customer_orders_count"],
+                }
+            )
+
     return {
         "as_of_date": today.isoformat(),
         "branch_count": branches_qs.count(),
         "financials_visible": can_view_financials,
+        "period": {
+            "date_from": selected_from.isoformat(),
+            "date_to": selected_to.isoformat(),
+            "granularity": period_granularity,
+            "revenue_etb": period_totals["total_revenue_etb"],
+            "pos_revenue_etb": period_totals["pos_revenue_etb"],
+            "customer_orders_revenue_etb": period_totals["customer_orders_revenue_etb"],
+            "pos_sales_count": period_totals["pos_sales_count"],
+            "customer_orders_count": period_totals["customer_orders_count"],
+            "total_sales_count": period_totals["pos_sales_count"] + period_totals["customer_orders_count"],
+            "trend": period_trend,
+        },
         "earnings": {
             "today_net_cash_etb": str(today_win["cash_net"]),
             "today_revenue_etb": str(today_win["revenue"]),

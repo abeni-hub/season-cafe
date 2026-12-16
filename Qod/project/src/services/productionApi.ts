@@ -120,6 +120,27 @@ export const productionApi = {
       idempotency_key: input.idempotencyKey,
     }));
   },
+  async logCompleteBatch(input: {
+    branchId: string;
+    variantId: string;
+    plannedQuantity: number;
+    goodQuantity?: number;
+    wastageQuantity?: number;
+    consumeRecipe: boolean;
+    notes?: string;
+    idempotencyKey: string;
+  }): Promise<ProductionBatchRecord> {
+    return mapBatch(await apiClient.post<BatchDto>('/production/batches/log-complete/', {
+      branch_id: input.branchId,
+      variant_id: input.variantId,
+      planned_quantity: input.plannedQuantity,
+      good_quantity: input.goodQuantity ?? input.plannedQuantity,
+      wastage_quantity: input.wastageQuantity ?? 0,
+      consume_recipe: input.consumeRecipe,
+      notes: input.notes ?? '',
+      idempotency_key: input.idempotencyKey,
+    }));
+  },
   async startBatch(id: string): Promise<ProductionBatchRecord> { return mapBatch(await apiClient.post<BatchDto>(`/production/batches/${id}/start/`)); },
   async qualityCheck(id: string): Promise<ProductionBatchRecord> { return mapBatch(await apiClient.post<BatchDto>(`/production/batches/${id}/quality-check/`)); },
   async completeBatch(id: string, goodQuantity: number, wastageQuantity: number): Promise<ProductionBatchRecord> {

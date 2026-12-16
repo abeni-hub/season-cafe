@@ -1,3 +1,4 @@
+from datetime import time
 from typing import Any, ClassVar
 
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
@@ -231,6 +232,10 @@ class StaffProfile(UUIDModel, TimestampedModel):
         choices=Weekday.choices,
         default=Weekday.MONDAY,
     )
+    work_start_time = models.TimeField(default=time(8, 0))
+    work_end_time = models.TimeField(default=time(17, 0))
+    break_start_time = models.TimeField(null=True, blank=True, default=time(12, 30))
+    break_end_time = models.TimeField(null=True, blank=True, default=time(13, 30))
     today_status = models.CharField(
         max_length=16,
         choices=AttendanceStatus.choices,

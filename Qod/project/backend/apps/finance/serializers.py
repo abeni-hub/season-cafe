@@ -112,6 +112,12 @@ class ExpenseSerializer(serializers.ModelSerializer):
     payment_method_display = serializers.CharField(
         source="get_payment_method_display", read_only=True
     )
+    balance_due_etb = serializers.DecimalField(
+        max_digits=14, decimal_places=2, read_only=True
+    )
+    payment_status_display = serializers.CharField(
+        source="get_payment_status_display", read_only=True
+    )
 
     class Meta:
         model = Expense
@@ -127,6 +133,10 @@ class ExpenseSerializer(serializers.ModelSerializer):
             "supplier_id",
             "description",
             "amount_etb",
+            "paid_amount_etb",
+            "balance_due_etb",
+            "payment_status",
+            "payment_status_display",
             "payment_method",
             "payment_method_display",
             "bank_name",
@@ -172,6 +182,13 @@ class ExpenseWriteSerializer(serializers.Serializer):
         decimal_places=2,
         min_value=Decimal("0.01"),
     )
+    paid_amount_etb = serializers.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        allow_null=True,
+    )
     payment_method = serializers.ChoiceField(
         choices=PaymentMethod.choices,
         default=PaymentMethod.CASH,
@@ -215,7 +232,38 @@ class ExpenseWriteSerializer(serializers.Serializer):
                     {"category_slug": f"Unknown expense category slug '{slug}'."}
                 )
             attrs["category"] = category
+        paid = attrs.get("paid_amount_etb")
+        total = attrs.get("amount_etb")
+        if paid is not None and total is not None and paid > total:
+            raise serializers.ValidationError(
+                {"paid_amount_etb": "Paid amount cannot exceed total expense amount."}
+            )
         return attrs
+
+
+class ExpensePaymentRecordSerializer(serializers.Serializer):
+    amount_etb = serializers.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        min_value=Decimal("0.01"),
+    )
+    payment_method = serializers.ChoiceField(
+        choices=PaymentMethod.choices,
+        default=PaymentMethod.CASH,
+    )
+    bank_name = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=120,
+        default="",
+    )
+    external_reference = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=120,
+        default="",
+    )
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
 
 
 class ExpenseVoidSerializer(serializers.Serializer):

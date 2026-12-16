@@ -26,6 +26,7 @@ from apps.finance.models import (
 from apps.finance.serializers import (
     ExpenseCategorySerializer,
     ExpenseCategoryWriteSerializer,
+    ExpensePaymentRecordSerializer,
     ExpenseSerializer,
     ExpenseVoidSerializer,
     ExpenseWriteSerializer,
@@ -38,6 +39,7 @@ from apps.finance.services import (
     ensure_default_expense_categories,
     get_outstanding_balances_summary,
     record_expense,
+    record_expense_payment,
     update_expense_category,
     void_expense,
 )
@@ -220,8 +222,9 @@ class ExpenseViewSet(viewsets.ModelViewSet):
         "retrieve": ("finance.view", "expenses.manage", "reports.view"),
         "create": ("expenses.manage",),
         "void": ("expenses.manage",),
+        "record_payment": ("expenses.manage",),
     }
-    filterset_fields = ("category", "payment_method", "is_voided", "supplier")
+    filterset_fields = ("category", "payment_method", "payment_status", "is_voided", "supplier")
     search_fields = ("reference", "description", "paid_to", "external_reference")
     ordering_fields = ("incurred_on", "created_at", "amount_etb")
 
@@ -277,6 +280,8 @@ class ExpenseViewSet(viewsets.ModelViewSet):
             return ExpenseWriteSerializer
         if self.action == "void":
             return ExpenseVoidSerializer
+        if self.action == "record_payment":
+            return ExpensePaymentRecordSerializer
         return ExpenseSerializer
 
     @extend_schema(tags=["Finance"], request=ExpenseWriteSerializer, responses={201: ExpenseSerializer})
@@ -296,6 +301,7 @@ class ExpenseViewSet(viewsets.ModelViewSet):
             category=data["category"],
             description=data["description"],
             amount_etb=data["amount_etb"],
+            paid_amount_etb=data.get("paid_amount_etb"),
             payment_method=data.get("payment_method", PaymentMethod.CASH),
             bank_name=data.get("bank_name", ""),
             external_reference=data.get("external_reference", ""),
@@ -322,6 +328,30 @@ class ExpenseViewSet(viewsets.ModelViewSet):
             request=request._request,
         )
         hydrated = self._hydrated_queryset().get(pk=voided.pk)
+        return Response(ExpenseSerializer(hydrated).data)
+
+    @extend_schema(
+        tags=["Finance"],
+        request=ExpensePaymentRecordSerializer,
+        responses={200: ExpenseSerializer},
+    )
+    @action(detail=True, methods=["post"], url_path="record-payment")
+    def record_payment(self, request: Request, pk=None) -> Response:
+        expense = self.get_object()
+        serializer = ExpensePaymentRecordSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        updated = record_expense_payment(
+            actor=request.user,
+            expense=expense,
+            amount_etb=data["amount_etb"],
+            payment_method=data.get("payment_method", PaymentMethod.CASH),
+            bank_name=data.get("bank_name", ""),
+            external_reference=data.get("external_reference", ""),
+            notes=data.get("notes", ""),
+            request=request._request,
+        )
+        hydrated = self._hydrated_queryset().get(pk=updated.pk)
         return Response(ExpenseSerializer(hydrated).data)
 
 

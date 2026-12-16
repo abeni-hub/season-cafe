@@ -13,8 +13,8 @@ import { PosPage } from '@/pages/bms/PosPage';
 import { OrdersPage } from '@/pages/bms/OrdersPage';
 import { ProductsManagePage } from '@/pages/bms/ProductsManagePage';
 import { InventoryPage } from '@/pages/bms/InventoryPage';
-import { RecipesPage } from '@/pages/bms/RecipesPage';
 import { ProductionPage } from '@/pages/bms/ProductionPage';
+import { ActivityLogPage } from '@/pages/bms/ActivityLogPage';
 import { FinancePage } from '@/pages/bms/FinancePage';
 import { StaffPage } from '@/pages/bms/StaffPage';
 import { ReportsPage } from '@/pages/bms/ReportsPage';
@@ -129,7 +129,8 @@ export default function App() {
                   <Route element={<RequirePermission permission="production.view" />}><Route path="production" element={<ProductionPage />} /></Route>
                   <Route element={<RequirePermission permission="products.view" />}><Route path="products" element={<ProductsManagePage />} /></Route>
                   <Route element={<RequirePermission permission="inventory.view" />}><Route path="inventory" element={<InventoryPage />} /></Route>
-                  <Route element={<RequirePermission permission="recipes.manage" />}><Route path="recipes" element={<RecipesPage />} /></Route>
+                  <Route path="recipes" element={<Navigate to="/bms/products" replace />} />
+                  <Route path="activity" element={<ActivityLogPage />} />
                   <Route element={<RequirePermission anyOf={['finance.view', 'payments.view', 'expenses.manage']} />}><Route path="finance" element={<FinancePage />} /></Route>
                   <Route element={<RequirePermission permission="reports.view" />}><Route path="reports" element={<ReportsPage />} /></Route>
                   <Route element={<RequirePermission permission="employees.manage" />}><Route path="branches" element={<BranchesPage />} /><Route path="staff" element={<StaffPage />} /></Route>

@@ -264,3 +264,50 @@ def test_staff_profile_branch_isolation_and_user_branch_assignment(branch_setup)
     assert assigned["role"] == UserRole.INVENTORY_STAFF
     assert {b["code"] for b in assigned["authorized_branches"]} == {"BOLE"}
     assert AuditLog.objects.filter(action="user.branch_assigned", target_id=cashier_id).exists()
+
+
+@pytest.mark.django_db
+def test_staff_profile_work_hours_and_break_validation(branch_setup):
+    owner_client = _client_for(branch_setup["owner"])
+    bole = branch_setup["bole"]
+
+    # Create staff with explicit shift and break window
+    resp = owner_client.post(
+        "/api/v1/accounts/staff-profiles/",
+        {
+            "branch_id": str(bole.id),
+            "full_name": "Meron Tadesse",
+            "role": UserRole.PRODUCTION_STAFF,
+            "role_title": "Pastry Chef",
+            "rest_day": "wed",
+            "work_start_time": "06:30",
+            "work_end_time": "14:30",
+            "break_start_time": "10:30",
+            "break_end_time": "11:15",
+        },
+        format="json",
+    )
+    assert resp.status_code == 201
+    data = resp.json()
+    assert data["work_start_time"] == "06:30"
+    assert data["work_end_time"] == "14:30"
+    assert data["break_start_time"] == "10:30"
+    assert data["break_end_time"] == "11:15"
+
+    # Invalid break outside working hours rejected
+    bad_resp = owner_client.post(
+        "/api/v1/accounts/staff-profiles/",
+        {
+            "branch_id": str(bole.id),
+            "full_name": "Invalid Break",
+            "role": UserRole.CASHIER,
+            "role_title": "Cashier",
+            "rest_day": "sun",
+            "work_start_time": "08:00",
+            "work_end_time": "16:00",
+            "break_start_time": "15:30",
+            "break_end_time": "16:30",
+        },
+        format="json",
+    )
+    assert bad_resp.status_code == 400

@@ -642,3 +642,36 @@ def test_excel_pdf_and_csv_report_exports_and_authorization(report_env):
     assert "Top Products" in csv_text
     assert "VC-STD" in csv_text
     assert AuditLog.objects.filter(action="reporting.report_exported").count() >= 3
+
+
+def test_dashboard_period_filters_and_weekly_yearly_series(report_env):
+    owner_client = _auth_client(report_env["owner"])
+    today = timezone.localdate()
+    today_iso = today.isoformat()
+    week_ago_iso = (today - timedelta(days=9)).isoformat()
+
+    # Dashboard defaults to today in `period` while week range includes yesterday + 8 days ago
+    today_dash = owner_client.get(
+        f"/api/v1/reporting/dashboard/?branch_id=all&date_from={today_iso}&date_to={today_iso}"
+    )
+    assert today_dash.status_code == 200
+    assert Decimal(today_dash.json()["period"]["revenue_etb"]) == Decimal("3000.00")
+
+    range_dash = owner_client.get(
+        f"/api/v1/reporting/dashboard/?branch_id=all&date_from={week_ago_iso}&date_to={today_iso}"
+    )
+    assert range_dash.status_code == 200
+    assert Decimal(range_dash.json()["period"]["revenue_etb"]) == Decimal("7000.00")
+    assert len(range_dash.json()["period"]["trend"]) == 10
+
+    weekly = owner_client.get(
+        f"/api/v1/reporting/weekly-summary/?branch_id=all&date_from={week_ago_iso}&date_to={today_iso}"
+    )
+    assert weekly.status_code == 200
+    assert weekly.json()["granularity"] == "weekly"
+    assert Decimal(weekly.json()["totals"]["total_revenue_etb"]) == Decimal("7000.00")
+
+    yearly = owner_client.get("/api/v1/reporting/yearly-summary/?branch_id=all")
+    assert yearly.status_code == 200
+    assert yearly.json()["granularity"] == "yearly"
+    assert any(p["period"] == str(today.year) for p in yearly.json()["periods"])

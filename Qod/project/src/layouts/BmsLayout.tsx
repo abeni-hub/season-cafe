@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { NavLink, Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
 import {
+  Activity,
   LayoutDashboard,
   ShoppingCart,
   ChefHat,
   ClipboardList,
   CakeSlice,
   Boxes,
-  CookingPot,
   Factory,
   Wallet,
   UserCog,
@@ -291,7 +291,6 @@ export function BmsLayout() {
       items: [
         { to: '/bms/products', labelKey: 'nav.products', icon: <CakeSlice className="w-[17px] h-[17px]" />, permission: 'products.view' },
         { to: '/bms/inventory', labelKey: 'nav.inventory', icon: <Boxes className="w-[17px] h-[17px]" />, permission: 'inventory.view', badge: lowStockCount, badgeTooltip: t('nav.tooltip.inventory') },
-        { to: '/bms/recipes', labelKey: 'nav.recipes', icon: <CookingPot className="w-[17px] h-[17px]" />, permission: 'recipes.manage' },
       ],
     },
     {
@@ -303,6 +302,12 @@ export function BmsLayout() {
         { to: '/bms/staff', labelKey: 'nav.staff', icon: <UserCog className="w-[17px] h-[17px]" />, permission: 'employees.manage' },
         { to: '/bms/content', labelKey: 'nav.content', icon: <Globe className="w-[17px] h-[17px]" />, permission: 'website.manage' },
         { to: '/bms/settings', labelKey: 'nav.settings', icon: <Settings className="w-[17px] h-[17px]" />, permission: 'employees.manage' },
+      ],
+    },
+    {
+      titleKey: 'nav.group.audit',
+      items: [
+        { to: '/bms/activity', labelKey: 'nav.activity', icon: <Activity className="w-[17px] h-[17px]" /> },
       ],
     },
   ];

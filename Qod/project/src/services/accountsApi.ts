@@ -20,6 +20,10 @@ export interface ApiStaffProfileDto {
   role_title: string;
   phone: string;
   rest_day: WeekdayKey;
+  work_start_time?: string;
+  work_end_time?: string;
+  break_start_time?: string | null;
+  break_end_time?: string | null;
   today_status: StaffAttendanceMember['todayStatus'];
   last_updated_date: string;
   is_active: boolean;
@@ -37,6 +41,10 @@ export function mapStaffProfile(raw: ApiStaffProfileDto): StaffAttendanceMember 
     phone: raw.phone || undefined,
     branchId: raw.branch_id,
     restDay: raw.rest_day,
+    workStartTime: (raw.work_start_time || '08:00').slice(0, 5),
+    workEndTime: (raw.work_end_time || '17:00').slice(0, 5),
+    breakStartTime: raw.break_start_time ? raw.break_start_time.slice(0, 5) : undefined,
+    breakEndTime: raw.break_end_time ? raw.break_end_time.slice(0, 5) : undefined,
     todayStatus: raw.today_status,
     lastUpdatedDate: raw.last_updated_date,
     active: Boolean(raw.is_active),
@@ -175,6 +183,10 @@ export const accountsApi = {
     roleTitle: string;
     phone?: string;
     restDay: WeekdayKey;
+    workStartTime?: string;
+    workEndTime?: string;
+    breakStartTime?: string | null;
+    breakEndTime?: string | null;
     todayStatus?: StaffAttendanceMember['todayStatus'];
     active?: boolean;
   }): Promise<StaffAttendanceMember> {
@@ -186,6 +198,10 @@ export const accountsApi = {
       role_title: input.roleTitle.trim(),
       phone: (input.phone ?? '').trim(),
       rest_day: input.restDay,
+      work_start_time: input.workStartTime ?? '08:00',
+      work_end_time: input.workEndTime ?? '17:00',
+      break_start_time: input.breakStartTime || null,
+      break_end_time: input.breakEndTime || null,
       today_status: input.todayStatus ?? 'working',
       is_active: input.active ?? true,
     });
@@ -202,6 +218,10 @@ export const accountsApi = {
       roleTitle: string;
       phone: string;
       restDay: WeekdayKey;
+      workStartTime: string;
+      workEndTime: string;
+      breakStartTime: string | null;
+      breakEndTime: string | null;
       todayStatus: StaffAttendanceMember['todayStatus'];
       active: boolean;
     }>
@@ -214,6 +234,10 @@ export const accountsApi = {
     if (patch.roleTitle !== undefined) payload.role_title = patch.roleTitle.trim();
     if (patch.phone !== undefined) payload.phone = patch.phone.trim();
     if (patch.restDay !== undefined) payload.rest_day = patch.restDay;
+    if (patch.workStartTime !== undefined) payload.work_start_time = patch.workStartTime;
+    if (patch.workEndTime !== undefined) payload.work_end_time = patch.workEndTime;
+    if (patch.breakStartTime !== undefined) payload.break_start_time = patch.breakStartTime || null;
+    if (patch.breakEndTime !== undefined) payload.break_end_time = patch.breakEndTime || null;
     if (patch.todayStatus !== undefined) payload.today_status = patch.todayStatus;
     if (patch.active !== undefined) payload.is_active = patch.active;
 

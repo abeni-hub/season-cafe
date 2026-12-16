@@ -334,6 +334,7 @@ def record_expense(
     category: ExpenseCategory,
     description: str,
     amount_etb: Decimal,
+    paid_amount_etb: Decimal | None = None,
     payment_method: str = PaymentMethod.CASH,
     bank_name: str = "",
     external_reference: str = "",
@@ -357,13 +358,32 @@ def record_expense(
     if quantized_amount <= Decimal("0.00"):
         raise DomainError("Expense amount must be greater than zero.", code="invalid_expense_amount")
 
-    payment_details = validate_payment_details(
-        payment_method=payment_method,
-        total_etb=quantized_amount,
-        bank_name=bank_name,
-        external_reference=external_reference,
-        is_refund=True,
+    quantized_paid = (
+        quantize_etb(paid_amount_etb) if paid_amount_etb is not None else quantized_amount
     )
+    if quantized_paid < Decimal("0.00") or quantized_paid > quantized_amount:
+        raise DomainError(
+            "Paid amount must be between 0.00 and the total expense amount.",
+            code="invalid_paid_amount",
+        )
+
+    if quantized_paid > Decimal("0.00"):
+        payment_details = validate_payment_details(
+            payment_method=payment_method,
+            total_etb=quantized_paid,
+            bank_name=bank_name,
+            external_reference=external_reference,
+            is_refund=True,
+        )
+    else:
+        method = (payment_method or PaymentMethod.CASH).strip().lower()
+        if method not in PaymentMethod.values:
+            raise DomainError(f"Unsupported payment method '{payment_method}'.", code="invalid_payment_method")
+        payment_details = {
+            "payment_method": method,
+            "bank_name": (bank_name or "").strip(),
+            "external_reference": (external_reference or "").strip(),
+        }
     resolved_date = incurred_on or timezone.localdate()
     normalized_key = (idempotency_key or "").strip() or None
 
@@ -386,6 +406,7 @@ def record_expense(
                     supplier=supplier,
                     description=cleaned_description,
                     amount_etb=quantized_amount,
+                    paid_amount_etb=quantized_paid,
                     payment_method=payment_details["payment_method"],
                     bank_name=payment_details["bank_name"],
                     external_reference=payment_details["external_reference"],
@@ -413,10 +434,90 @@ def record_expense(
                 "reference": expense.reference,
                 "category": category.slug,
                 "amount_etb": str(expense.amount_etb),
+                "paid_amount_etb": str(expense.paid_amount_etb),
+                "payment_status": expense.payment_status,
                 "payment_method": expense.payment_method,
             },
         )
         return expense
+
+
+def record_expense_payment(
+    *,
+    actor: User,
+    expense: Expense,
+    amount_etb: Decimal,
+    payment_method: str = PaymentMethod.CASH,
+    bank_name: str = "",
+    external_reference: str = "",
+    notes: str = "",
+    request: HttpRequest | None = None,
+) -> Expense:
+    """Record a partial or final settlement payment against an unpaid/partially paid expense."""
+    _assert_finance_branch_access(actor, expense.branch)
+    quantized_amount = quantize_etb(amount_etb)
+    if quantized_amount <= Decimal("0.00"):
+        raise DomainError("Payment amount must be greater than zero.", code="invalid_payment_amount")
+
+    payment_details = validate_payment_details(
+        payment_method=payment_method,
+        total_etb=quantized_amount,
+        bank_name=bank_name,
+        external_reference=external_reference,
+        is_refund=True,
+    )
+
+    with transaction.atomic():
+        locked = Expense.objects.select_for_update().select_related("branch", "category").get(
+            pk=expense.pk
+        )
+        if locked.is_voided:
+            raise DomainError(
+                "Voided expenses cannot accept settlement payments.",
+                code="expense_voided",
+                status_code=status.HTTP_409_CONFLICT,
+            )
+        remaining = locked.balance_due_etb
+        if remaining <= Decimal("0.00"):
+            raise DomainError(
+                "This expense is already fully paid.",
+                code="expense_already_paid",
+                status_code=status.HTTP_409_CONFLICT,
+            )
+        if quantized_amount > remaining:
+            raise DomainError(
+                f"Payment ({quantized_amount} ETB) exceeds remaining expense balance ({remaining} ETB).",
+                code="payment_exceeds_balance",
+            )
+
+        current_paid = locked.paid_amount_etb if locked.paid_amount_etb is not None else locked.amount_etb
+        locked.paid_amount_etb = quantize_etb(current_paid + quantized_amount)
+        locked.payment_method = payment_details["payment_method"]
+        if payment_details["bank_name"]:
+            locked.bank_name = payment_details["bank_name"]
+        if payment_details["external_reference"]:
+            locked.external_reference = payment_details["external_reference"]
+        note_line = (notes or "").strip()
+        if note_line:
+            locked.notes = f"{locked.notes}\n{note_line}".strip()
+        locked.save()
+
+        record_audit_log(
+            action="finance.expense_payment_recorded",
+            actor=actor,
+            target_type="expense",
+            target_id=str(locked.id),
+            branch=locked.branch,
+            request=request,
+            metadata={
+                "reference": locked.reference,
+                "payment_amount_etb": str(quantized_amount),
+                "paid_amount_etb": str(locked.paid_amount_etb),
+                "payment_status": locked.payment_status,
+                "payment_method": locked.payment_method,
+            },
+        )
+        return locked
 
 
 def void_expense(

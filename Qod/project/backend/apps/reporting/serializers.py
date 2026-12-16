@@ -283,10 +283,24 @@ class DashboardTrendPointSerializer(serializers.Serializer):
     sales_count = serializers.IntegerField()
 
 
+class DashboardPeriodSerializer(serializers.Serializer):
+    date_from = serializers.CharField()
+    date_to = serializers.CharField()
+    granularity = serializers.CharField()
+    revenue_etb = serializers.CharField()
+    pos_revenue_etb = serializers.CharField()
+    customer_orders_revenue_etb = serializers.CharField()
+    pos_sales_count = serializers.IntegerField()
+    customer_orders_count = serializers.IntegerField()
+    total_sales_count = serializers.IntegerField()
+    trend = DashboardTrendPointSerializer(many=True)
+
+
 class DashboardSummaryResponseSerializer(serializers.Serializer):
     as_of_date = serializers.CharField()
     branch_count = serializers.IntegerField()
     financials_visible = serializers.BooleanField()
+    period = DashboardPeriodSerializer()
     earnings = DashboardEarningsSerializer()
     orders_and_sales = DashboardOrdersSerializer()
     inventory = DashboardInventorySerializer()

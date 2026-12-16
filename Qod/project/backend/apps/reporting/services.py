@@ -1,5 +1,5 @@
 from collections import defaultdict
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -317,6 +317,16 @@ def get_financial_summary(
     }
 
 
+def _period_key_for_granularity(value: date, granularity: str) -> str:
+    if granularity == "weekly":
+        return (value - timedelta(days=value.weekday())).isoformat()
+    if granularity == "monthly":
+        return value.strftime("%Y-%m")
+    if granularity == "yearly":
+        return value.strftime("%Y")
+    return value.isoformat()
+
+
 def get_period_financial_series(
     *,
     scoped_branch_ids: set | None,
@@ -324,18 +334,16 @@ def get_period_financial_series(
     date_from: date | None = None,
     date_to: date | None = None,
 ) -> dict[str, Any]:
-    """Return daily (YYYY-MM-DD) or monthly (YYYY-MM) financial breakdowns plus totals."""
+    """Return daily, weekly, monthly, or yearly financial breakdowns plus totals."""
     dataset = _collect_financial_dataset(
         scoped_branch_ids=scoped_branch_ids,
         date_from=date_from,
         date_to=date_to,
     )
-    key_fn = (
-        (lambda d: d.strftime("%Y-%m"))
-        if granularity == "monthly"
-        else (lambda d: d.isoformat())
+    overall, grouped, _, _ = _populate_buckets(
+        dataset=dataset,
+        key_fn=lambda d: _period_key_for_granularity(d, granularity),
     )
-    overall, grouped, _, _ = _populate_buckets(dataset=dataset, key_fn=key_fn)
 
     periods = [
         {"period": period_key, **_finalize_bucket(grouped[period_key])}

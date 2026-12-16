@@ -26,6 +26,12 @@ class PaymentTransactionType(models.TextChoices):
     REFUND = "refund", "Refund / Reversal"
 
 
+class ExpensePaymentStatus(models.TextChoices):
+    UNPAID = "unpaid", "Unpaid"
+    PARTIAL = "partial", "Partially Paid"
+    PAID = "paid", "Paid"
+
+
 ETHIOPIAN_BANKS: tuple[str, ...] = (
     "Commercial Bank of Ethiopia (CBE)",
     "Bank of Abyssinia",
@@ -178,6 +184,19 @@ class Expense(UUIDModel, TimestampedModel):
         decimal_places=2,
         validators=[MinValueValidator(Decimal("0.01"))],
     )
+    paid_amount_etb = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
+    payment_status = models.CharField(
+        max_length=16,
+        choices=ExpensePaymentStatus.choices,
+        default=ExpensePaymentStatus.PAID,
+        db_index=True,
+    )
     payment_method = models.CharField(
         max_length=24,
         choices=PaymentMethod.choices,
@@ -223,3 +242,22 @@ class Expense(UUIDModel, TimestampedModel):
 
     def __str__(self) -> str:
         return f"{self.reference} · {self.category.name}: ETB {self.amount_etb}"
+
+    @property
+    def balance_due_etb(self) -> Decimal:
+        paid = self.paid_amount_etb if self.paid_amount_etb is not None else self.amount_etb
+        return max(Decimal("0.00"), (self.amount_etb - paid).quantize(Decimal("0.01")))
+
+    def compute_payment_status(self) -> str:
+        paid = self.paid_amount_etb if self.paid_amount_etb is not None else self.amount_etb
+        if paid <= Decimal("0.00"):
+            return ExpensePaymentStatus.UNPAID
+        if paid >= self.amount_etb:
+            return ExpensePaymentStatus.PAID
+        return ExpensePaymentStatus.PARTIAL
+
+    def save(self, *args, **kwargs):
+        if self.paid_amount_etb is None:
+            self.paid_amount_etb = self.amount_etb
+        self.payment_status = self.compute_payment_status()
+        super().save(*args, **kwargs)

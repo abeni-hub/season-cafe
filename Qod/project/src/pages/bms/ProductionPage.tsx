@@ -35,7 +35,7 @@ export function ProductionPage() {
 
   const [bakeProductId, setBakeProductId] = useState(products[0]?.id ?? 'vanilla-custard');
   const [bakeQty, setBakeQty] = useState('12');
-  const [bakeDest, setBakeDest] = useState<'cafe' | 'home_bakery'>('cafe');
+  const [bakeMode, setBakeMode] = useState<'complete' | 'plan'>('complete');
   const [consumeRecipe, setConsumeRecipe] = useState(true);
   const [productionBranchId, setProductionBranchId] = useState('');
 
@@ -69,15 +69,44 @@ export function ProductionPage() {
     }
     setBatchBusy(true);
     try {
-      const created = await productionApi.createBatch({
-        branchId: productionBranchId, variantId: variant.id, quantity, consumeRecipe,
-        notes: bakeDest === 'cafe' ? 'Planned for café transfer after production.' : 'Production stock batch.',
-        idempotencyKey: batchCreateKey.current ?? (batchCreateKey.current = globalThis.crypto.randomUUID()),
-      });
-      batchCreateKey.current = null;
-      setProductionBatches((prev) => [created, ...prev]); setBakeOpen(false);
-      toast.push(`${created.reference} planned. Start it when the kitchen is ready.`, 'success');
-    } catch { toast.push('Production plan failed. No stock was changed.', 'error'); }
+      const idempotencyKey =
+        batchCreateKey.current ?? (batchCreateKey.current = globalThis.crypto.randomUUID());
+      if (bakeMode === 'complete') {
+        const created = await productionApi.logCompleteBatch({
+          branchId: productionBranchId,
+          variantId: variant.id,
+          plannedQuantity: quantity,
+          goodQuantity: quantity,
+          wastageQuantity: 0,
+          consumeRecipe,
+          notes: 'Completed direct production batch.',
+          idempotencyKey,
+        });
+        batchCreateKey.current = null;
+        setProductionBatches((prev) => [created, ...prev]);
+        await reloadInventory();
+        setBakeOpen(false);
+        toast.push(
+          consumeRecipe
+            ? `${created.reference}: Baked ${quantity} units and consumed recipe raw materials.`
+            : `${created.reference}: Baked ${quantity} units into finished stock.`,
+          'success'
+        );
+      } else {
+        const created = await productionApi.createBatch({
+          branchId: productionBranchId,
+          variantId: variant.id,
+          quantity,
+          consumeRecipe,
+          notes: 'Planned production batch.',
+          idempotencyKey,
+        });
+        batchCreateKey.current = null;
+        setProductionBatches((prev) => [created, ...prev]);
+        setBakeOpen(false);
+        toast.push(`${created.reference} planned. Start it when the kitchen is ready.`, 'success');
+      }
+    } catch { toast.push('Production batch failed. No stock was changed.', 'error'); }
     finally { setBatchBusy(false); }
   };
 
@@ -331,24 +360,48 @@ export function ProductionPage() {
         </div>
       </Modal>
 
-      {/* Single-Step Bake / Send Modal */}
+      {/* Single-Step Make / Plan Batch Modal */}
       <Modal
         open={bakeOpen}
         onClose={() => setBakeOpen(false)}
-        title="Plan Production Batch"
-        subtitle="Planning does not change stock. Starting the batch consumes its recipe ingredients once."
+        title={bakeMode === 'complete' ? 'Make / Bake Now' : 'Plan Production Batch'}
+        subtitle={
+          bakeMode === 'complete'
+            ? 'Completes the batch immediately, consumes recipe ingredients, and adds finished stock.'
+            : 'Planning does not change stock. Starting the batch consumes its recipe ingredients once.'
+        }
         footer={
           <>
             <Button variant="ghost" onClick={() => setBakeOpen(false)}>
               {t('action.cancel')}
             </Button>
             <Button disabled={batchBusy} icon={<Factory className="w-4 h-4" />} onClick={handleBakeSubmit}>
-              {batchBusy ? 'Saving…' : 'Plan batch'}
+              {batchBusy ? 'Saving…' : bakeMode === 'complete' ? 'Make & Consume Materials' : 'Plan batch'}
             </Button>
           </>
         }
       >
         <div className="space-y-4">
+          <div className="inline-flex rounded-lg border border-beige-200 bg-cream-50 p-1 w-full">
+            <button
+              type="button"
+              onClick={() => setBakeMode('complete')}
+              className={`flex-1 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                bakeMode === 'complete' ? 'bg-green-900 text-cream-100' : 'text-charcoal-soft hover:text-charcoal'
+              }`}
+            >
+              Make &amp; Complete Now
+            </button>
+            <button
+              type="button"
+              onClick={() => setBakeMode('plan')}
+              className={`flex-1 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                bakeMode === 'plan' ? 'bg-green-900 text-cream-100' : 'text-charcoal-soft hover:text-charcoal'
+              }`}
+            >
+              Plan for Later
+            </button>
+          </div>
           <Select label="Product" value={bakeProductId} onChange={(e) => setBakeProductId(e.target.value)}>
             {products.map((p) => (
               <option key={p.id} value={p.id}>

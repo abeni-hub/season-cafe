@@ -735,3 +735,71 @@ def test_known_sample_data_pnl_cogs_daily_monthly_reports_and_isolation(fin_env)
     assert monthly_resp.json()["totals"]["gross_profit_etb"] == "6300.00"
     assert monthly_resp.json()["totals"]["total_expenses_etb"] == "2050.00"
     assert monthly_resp.json()["totals"]["net_profit_etb"] == "4250.00"
+
+
+@pytest.mark.django_db
+def test_expense_payment_status_filtering_and_settlement(fin_env):
+    owner_client = _auth_client(fin_env["owner"])
+    bole_id = str(fin_env["bole"].id)
+
+    # 1. Record an unpaid expense (paid_amount_etb = 0.00)
+    unpaid_resp = owner_client.post(
+        "/api/v1/finance/expenses/",
+        {
+            "branch_id": bole_id,
+            "category_slug": "utilities",
+            "description": "Unpaid Water Invoice",
+            "amount_etb": "500.00",
+            "paid_amount_etb": "0.00",
+            "payment_method": PaymentMethod.CASH,
+            "paid_to": "AAWSA",
+        },
+        format="json",
+    )
+    assert unpaid_resp.status_code == 201
+    unpaid_exp = unpaid_resp.json()
+    assert unpaid_exp["payment_status"] == "unpaid"
+    assert unpaid_exp["paid_amount_etb"] == "0.00"
+    assert unpaid_exp["balance_due_etb"] == "500.00"
+
+    # 2. Record a partial payment (200.00 -> partial, 300.00 balance due)
+    partial_pay = owner_client.post(
+        f"/api/v1/finance/expenses/{unpaid_exp['id']}/record-payment/",
+        {"amount_etb": "200.00", "payment_method": PaymentMethod.TELEBIRR},
+        format="json",
+    )
+    assert partial_pay.status_code == 200
+    assert partial_pay.json()["payment_status"] == "partial"
+    assert partial_pay.json()["paid_amount_etb"] == "200.00"
+    assert partial_pay.json()["balance_due_etb"] == "300.00"
+
+    # Filter by payment_status=partial vs paid
+    partial_list = owner_client.get(
+        f"/api/v1/finance/expenses/?branch_id={bole_id}&payment_status=partial"
+    )
+    assert partial_list.status_code == 200
+    assert [row["id"] for row in partial_list.json()["results"]] == [unpaid_exp["id"]]
+    assert (
+        owner_client.get(
+            f"/api/v1/finance/expenses/?branch_id={bole_id}&payment_status=paid"
+        ).json()["count"]
+        == 0
+    )
+
+    # 3. Overpayment rejected
+    overpay = owner_client.post(
+        f"/api/v1/finance/expenses/{unpaid_exp['id']}/record-payment/",
+        {"amount_etb": "400.00", "payment_method": PaymentMethod.CASH},
+        format="json",
+    )
+    assert overpay.status_code == 400
+
+    # 4. Settle remaining 300.00 -> paid
+    full_pay = owner_client.post(
+        f"/api/v1/finance/expenses/{unpaid_exp['id']}/record-payment/",
+        {"amount_etb": "300.00", "payment_method": PaymentMethod.CASH},
+        format="json",
+    )
+    assert full_pay.status_code == 200
+    assert full_pay.json()["payment_status"] == "paid"
+    assert full_pay.json()["balance_due_etb"] == "0.00"

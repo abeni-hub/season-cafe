@@ -2502,6 +2502,10 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
             roleTitle: input.roleTitle,
             phone: input.phone,
             restDay: input.restDay,
+            workStartTime: input.workStartTime,
+            workEndTime: input.workEndTime,
+            breakStartTime: input.breakStartTime ?? null,
+            breakEndTime: input.breakEndTime ?? null,
             todayStatus: input.todayStatus,
             active: input.active,
           });
@@ -2516,6 +2520,10 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
           roleTitle: input.roleTitle,
           phone: input.phone,
           restDay: input.restDay,
+          workStartTime: input.workStartTime,
+          workEndTime: input.workEndTime,
+          breakStartTime: input.breakStartTime ?? null,
+          breakEndTime: input.breakEndTime ?? null,
           todayStatus: input.todayStatus,
           active: input.active,
         });

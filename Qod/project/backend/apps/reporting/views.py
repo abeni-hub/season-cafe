@@ -116,6 +116,50 @@ class MonthlyFinancialSummaryView(APIView):
         )
 
 
+class WeeklyFinancialSummaryView(APIView):
+    """Weekly revenue, COGS, gross profit, expenses, and cash summary time series."""
+
+    permission_classes = (IsAuthenticated, require_permissions("reports.view", "finance.view"))
+
+    @extend_schema(
+        tags=["Reporting"],
+        parameters=_REPORTING_QUERY_PARAMS,
+        responses={200: PeriodFinancialSeriesResponseSerializer},
+    )
+    def get(self, request: Request) -> Response:
+        scoped_branch_ids, date_from, date_to = _extract_report_filters(request)
+        return Response(
+            get_period_financial_series(
+                scoped_branch_ids=scoped_branch_ids,
+                granularity="weekly",
+                date_from=date_from,
+                date_to=date_to,
+            )
+        )
+
+
+class YearlyFinancialSummaryView(APIView):
+    """Yearly revenue, COGS, gross profit, expenses, and cash summary time series."""
+
+    permission_classes = (IsAuthenticated, require_permissions("reports.view", "finance.view"))
+
+    @extend_schema(
+        tags=["Reporting"],
+        parameters=_REPORTING_QUERY_PARAMS,
+        responses={200: PeriodFinancialSeriesResponseSerializer},
+    )
+    def get(self, request: Request) -> Response:
+        scoped_branch_ids, date_from, date_to = _extract_report_filters(request)
+        return Response(
+            get_period_financial_series(
+                scoped_branch_ids=scoped_branch_ids,
+                granularity="yearly",
+                date_from=date_from,
+                date_to=date_to,
+            )
+        )
+
+
 class RevenueAndCogsReportView(APIView):
     """Detailed revenue by channel/order kind and product-level COGS & gross profit."""
 

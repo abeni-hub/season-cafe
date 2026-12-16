@@ -252,6 +252,10 @@ class StaffProfileSerializer(serializers.ModelSerializer):
     branch_id = serializers.UUIDField(read_only=True)
     user_id = serializers.UUIDField(read_only=True, allow_null=True)
     role_display = serializers.CharField(source="get_role_display", read_only=True)
+    work_start_time = serializers.TimeField(format="%H:%M", read_only=True)
+    work_end_time = serializers.TimeField(format="%H:%M", read_only=True)
+    break_start_time = serializers.TimeField(format="%H:%M", read_only=True, allow_null=True)
+    break_end_time = serializers.TimeField(format="%H:%M", read_only=True, allow_null=True)
 
     class Meta:
         model = StaffProfile
@@ -266,6 +270,10 @@ class StaffProfileSerializer(serializers.ModelSerializer):
             "role_title",
             "phone",
             "rest_day",
+            "work_start_time",
+            "work_end_time",
+            "break_start_time",
+            "break_end_time",
             "today_status",
             "last_updated_date",
             "is_active",
@@ -286,6 +294,28 @@ class StaffProfileWriteSerializer(serializers.ModelSerializer):
         required=False,
         allow_null=True,
     )
+    work_start_time = serializers.TimeField(
+        format="%H:%M",
+        input_formats=["%H:%M", "%H:%M:%S"],
+        required=False,
+    )
+    work_end_time = serializers.TimeField(
+        format="%H:%M",
+        input_formats=["%H:%M", "%H:%M:%S"],
+        required=False,
+    )
+    break_start_time = serializers.TimeField(
+        format="%H:%M",
+        input_formats=["%H:%M", "%H:%M:%S"],
+        required=False,
+        allow_null=True,
+    )
+    break_end_time = serializers.TimeField(
+        format="%H:%M",
+        input_formats=["%H:%M", "%H:%M:%S"],
+        required=False,
+        allow_null=True,
+    )
 
     class Meta:
         model = StaffProfile
@@ -297,6 +327,10 @@ class StaffProfileWriteSerializer(serializers.ModelSerializer):
             "role_title",
             "phone",
             "rest_day",
+            "work_start_time",
+            "work_end_time",
+            "break_start_time",
+            "break_end_time",
             "today_status",
             "is_active",
         )
@@ -309,6 +343,47 @@ class StaffProfileWriteSerializer(serializers.ModelSerializer):
             if qs.exists():
                 raise serializers.ValidationError("This user already has a staff profile.")
         return value
+
+    def validate(self, attrs):
+        work_start = attrs.get(
+            "work_start_time",
+            getattr(self.instance, "work_start_time", None),
+        )
+        work_end = attrs.get(
+            "work_end_time",
+            getattr(self.instance, "work_end_time", None),
+        )
+        break_start = attrs.get(
+            "break_start_time",
+            getattr(self.instance, "break_start_time", None),
+        )
+        break_end = attrs.get(
+            "break_end_time",
+            getattr(self.instance, "break_end_time", None),
+        )
+
+        if work_start is not None and work_end is not None and work_start >= work_end:
+            raise serializers.ValidationError(
+                {"work_end_time": "Work end time must be after work start time."}
+            )
+        if (break_start is None) != (break_end is None):
+            raise serializers.ValidationError(
+                {"break_end_time": "Provide both break start and break end times."}
+            )
+        if break_start is not None and break_end is not None:
+            if break_start >= break_end:
+                raise serializers.ValidationError(
+                    {"break_end_time": "Break end time must be after break start time."}
+                )
+            if work_start is not None and break_start < work_start:
+                raise serializers.ValidationError(
+                    {"break_start_time": "Break cannot start before working hours."}
+                )
+            if work_end is not None and break_end > work_end:
+                raise serializers.ValidationError(
+                    {"break_end_time": "Break cannot end after working hours."}
+                )
+        return attrs
 
 
 class StaffAttendanceSerializer(serializers.Serializer):

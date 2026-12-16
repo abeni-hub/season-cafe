@@ -85,6 +85,10 @@ interface MemberDraft {
   phone: string;
   branchId: string;
   restDay: WeekdayKey;
+  workStartTime: string;
+  workEndTime: string;
+  breakStartTime: string;
+  breakEndTime: string;
   active: boolean;
 }
 
@@ -95,6 +99,10 @@ const emptyMemberDraft: MemberDraft = {
   phone: '',
   branchId: '',
   restDay: 'mon',
+  workStartTime: '08:00',
+  workEndTime: '17:00',
+  breakStartTime: '12:30',
+  breakEndTime: '13:30',
   active: true,
 };
 
@@ -281,6 +289,10 @@ export function StaffPage() {
       phone: m.phone ?? '',
       branchId: m.branchId ?? branches[0]?.id ?? '',
       restDay: m.restDay,
+      workStartTime: m.workStartTime || '08:00',
+      workEndTime: m.workEndTime || '17:00',
+      breakStartTime: m.breakStartTime ?? '',
+      breakEndTime: m.breakEndTime ?? '',
       active: m.active,
     });
     setMemberOpen(true);
@@ -301,6 +313,10 @@ export function StaffPage() {
         phone: memberDraft.phone.trim() || undefined,
         branchId: memberDraft.branchId,
         restDay: memberDraft.restDay,
+        workStartTime: memberDraft.workStartTime || '08:00',
+        workEndTime: memberDraft.workEndTime || '17:00',
+        breakStartTime: memberDraft.breakStartTime || undefined,
+        breakEndTime: memberDraft.breakEndTime || undefined,
         todayStatus:
           editingMember?.todayStatus ?? (memberDraft.restDay === todayKey ? 'rest_day' : 'working'),
         active: memberDraft.active,
@@ -427,60 +443,93 @@ export function StaffPage() {
               </Badge>
             </Card>
 
-            <Card className="p-5">
+            <Card className="overflow-hidden">
               <CardHeader
-                title={t('staff.weeklyMatrix')}
-                subtitle={t('staff.weeklyMatrixSub')}
+                title="Weekly Working Hours &amp; Break Timetable"
+                subtitle="Daily shift hours, break slot, and weekly day off across the team. Click a staff member to edit."
               />
-              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 mt-4">
-                {WEEKDAYS.map((day) => {
-                  const isToday = day === todayKey;
-                  const offStaff = staffAttendance.filter((m) => m.active && m.restDay === day);
-                  return (
-                    <div
-                      key={day}
-                      className={`rounded-xl border p-3 transition-colors ${
-                        isToday
-                          ? 'border-green-700 bg-green-50/70 shadow-sm'
-                          : 'border-beige-200 bg-cream-50/60'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-1 mb-2">
-                        <span
-                          className={`text-xs font-bold uppercase tracking-wider ${
-                            isToday ? 'text-green-900' : 'text-charcoal'
-                          }`}
-                        >
-                          {t(`weekday.${day}`)}
-                        </span>
-                        {isToday && (
-                          <span className="text-[10px] font-semibold rounded-full bg-green-900 text-cream-100 px-2 py-0.5">
-                            {t('dashboard.period.today')}
-                          </span>
-                        )}
-                      </div>
-                      {offStaff.length === 0 ? (
-                        <p className="text-[11px] text-charcoal-muted italic">No break</p>
-                      ) : (
-                        <div className="space-y-1.5">
-                          {offStaff.map((m) => (
-                            <div
-                              key={m.id}
-                              className="rounded-lg bg-white border border-beige-200 px-2 py-1.5"
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs min-w-[920px] border-t border-beige-200">
+                  <thead>
+                    <tr className="bg-beige-100/70 border-b border-beige-200 text-left">
+                      <th className="px-4 py-3 font-semibold text-charcoal-muted w-48">
+                        Staff Member
+                      </th>
+                      {WEEKDAYS.map((day) => {
+                        const isToday = day === todayKey;
+                        return (
+                          <th
+                            key={day}
+                            className={`px-3 py-3 font-semibold text-center ${
+                              isToday ? 'bg-green-900/10 text-green-900' : 'text-charcoal-muted'
+                            }`}
+                          >
+                            <span>{t(`weekday.${day}`)}</span>
+                            {isToday && (
+                              <span className="ml-1.5 inline-block rounded-full bg-green-900 text-cream-100 px-1.5 py-0.5 text-[10px]">
+                                {t('dashboard.period.today')}
+                              </span>
+                            )}
+                          </th>
+                        );
+                      })}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-beige-200">
+                    {staffAttendance
+                      .filter((m) => m.active)
+                      .map((m) => (
+                        <tr key={m.id} className="hover:bg-cream-50/60">
+                          <td className="px-4 py-3 align-middle">
+                            <button
+                              type="button"
+                              onClick={() => openEditMember(m)}
+                              className="text-left hover:text-green-800 transition-colors cursor-pointer"
                             >
-                              <p className="text-xs font-semibold text-charcoal truncate">
-                                {m.fullName}
-                              </p>
-                              <p className="text-[10px] text-charcoal-muted truncate">
-                                {m.roleTitle}
-                              </p>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+                              <p className="text-sm font-semibold text-charcoal">{m.fullName}</p>
+                              <p className="text-[11px] text-charcoal-muted">{m.roleTitle}</p>
+                            </button>
+                          </td>
+                          {WEEKDAYS.map((day) => {
+                            const isToday = day === todayKey;
+                            const isRest = m.restDay === day;
+                            return (
+                              <td
+                                key={day}
+                                className={`px-2 py-2.5 text-center align-middle ${
+                                  isToday ? 'bg-green-50/40' : ''
+                                }`}
+                              >
+                                {isRest ? (
+                                  <span className="inline-block w-full rounded-lg border border-amber-200 bg-amber-50 px-2 py-2 font-semibold text-amber-800">
+                                    Rest Day
+                                  </span>
+                                ) : (
+                                  <div className="rounded-lg border border-beige-200 bg-white px-2 py-1.5 tabular-nums">
+                                    <p className="font-semibold text-charcoal">
+                                      {m.workStartTime}–{m.workEndTime}
+                                    </p>
+                                    <p className="text-[10px] text-charcoal-muted mt-0.5">
+                                      {m.breakStartTime && m.breakEndTime
+                                        ? `Break ${m.breakStartTime}–${m.breakEndTime}`
+                                        : 'No break set'}
+                                    </p>
+                                  </div>
+                                )}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    {staffAttendance.filter((m) => m.active).length === 0 && (
+                      <tr>
+                        <td colSpan={8} className="px-4 py-8 text-center text-sm text-charcoal-muted">
+                          No active staff schedules yet.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
               </div>
             </Card>
 
@@ -892,6 +941,32 @@ export function StaffPage() {
               </option>
             ))}
           </Select>
+          <div className="grid grid-cols-2 gap-3 pt-1 border-t border-beige-100">
+            <Input
+              label="Work Start"
+              type="time"
+              value={memberDraft.workStartTime}
+              onChange={(e) => setMemberDraft({ ...memberDraft, workStartTime: e.target.value })}
+            />
+            <Input
+              label="Work End"
+              type="time"
+              value={memberDraft.workEndTime}
+              onChange={(e) => setMemberDraft({ ...memberDraft, workEndTime: e.target.value })}
+            />
+            <Input
+              label="Break Start (optional)"
+              type="time"
+              value={memberDraft.breakStartTime}
+              onChange={(e) => setMemberDraft({ ...memberDraft, breakStartTime: e.target.value })}
+            />
+            <Input
+              label="Break End (optional)"
+              type="time"
+              value={memberDraft.breakEndTime}
+              onChange={(e) => setMemberDraft({ ...memberDraft, breakEndTime: e.target.value })}
+            />
+          </div>
         </div>
       </Modal>
 
