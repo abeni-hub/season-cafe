@@ -1,7 +1,7 @@
 import csv
-from decimal import Decimal, InvalidOperation
 import io
 import zipfile
+from decimal import Decimal, InvalidOperation
 from typing import Any
 from xml.sax.saxutils import escape
 

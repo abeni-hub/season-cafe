@@ -33,6 +33,11 @@ class HasActionPermissions(BasePermission):
         if not user or not user.is_authenticated or not user.is_active:
             return False
 
+        # Let APIView handle disallowed HTTP verbs with 405 Method Not Allowed cleanly.
+        allowed_methods = getattr(view, "http_method_names", ())
+        if request.method and allowed_methods and request.method.lower() not in allowed_methods:
+            return True
+
         action = getattr(view, "action", None)
         permission_map: dict[str, tuple[str, ...]] = getattr(view, "action_permissions", {})
         required = permission_map.get(action or request.method, ())

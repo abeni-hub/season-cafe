@@ -1,8 +1,8 @@
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 
 
 def _run_concurrent_sqlite_probe(tmp_path: Path, name: str, scenario_body: str) -> dict:

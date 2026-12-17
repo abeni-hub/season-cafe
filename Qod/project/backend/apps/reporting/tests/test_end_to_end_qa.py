@@ -1,9 +1,9 @@
+import uuid
 from datetime import timedelta
 from decimal import Decimal
-import uuid
 
-from django.utils import timezone
 import pytest
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.accounts.models import User
@@ -11,8 +11,19 @@ from apps.accounts.rbac import UserRole
 from apps.branches.models import Branch, BranchOperationalSettings, BranchType
 from apps.catalog.models import Product, ProductCategory, ProductVariant, UnitOfMeasure
 from apps.finance.models import ExpensePaymentStatus, PaymentMethod, PaymentTransactionType
-from apps.inventory.models import FinishedProductStock, RawMaterial, RawMaterialStock, RawMaterialType
-from apps.orders.models import FulfillmentChannel, KitchenOrderStatus, OrderChannel, OrderKind, OrderStatus
+from apps.inventory.models import (
+    FinishedProductStock,
+    RawMaterial,
+    RawMaterialStock,
+    RawMaterialType,
+)
+from apps.orders.models import (
+    FulfillmentChannel,
+    KitchenOrderStatus,
+    OrderChannel,
+    OrderKind,
+    OrderStatus,
+)
 from apps.purchasing.models import Supplier
 
 

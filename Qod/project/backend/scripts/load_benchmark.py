@@ -1,17 +1,17 @@
 """Local multi-threaded WSGI load & SQL query-count benchmark for Season Cake ERP."""
 
-from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
-from decimal import Decimal
 import io
 import json
 import os
-from pathlib import Path
 import statistics
 import sys
 import tempfile
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from decimal import Decimal
+from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
@@ -21,7 +21,7 @@ if str(BACKEND_DIR) not in sys.path:
 def _percentile(sorted_values: list[float], pct: float) -> float:
     if not sorted_values:
         return 0.0
-    idx = min(len(sorted_values) - 1, max(0, int(round((pct / 100.0) * (len(sorted_values) - 1)))))
+    idx = min(len(sorted_values) - 1, max(0, round((pct / 100.0) * (len(sorted_values) - 1))))
     return round(sorted_values[idx], 2)
 
 
