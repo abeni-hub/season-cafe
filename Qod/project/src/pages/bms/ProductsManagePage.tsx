@@ -28,6 +28,7 @@ import { useAdminStore } from '@/admin/store';
 import { useAdminAuth } from '@/admin/auth';
 import { useI18n } from '@/admin/i18n';
 import { extractErrorMessage } from '@/services/http';
+import { inventoryApi } from '@/services/inventoryApi';
 import { productionApi, type RecipeRecord } from '@/services/productionApi';
 import type { Product } from '@/types';
 
@@ -81,6 +82,7 @@ export function ProductsManagePage() {
 
   const canManage = hasPermission('catalogue.manage');
   const canManageRecipes = hasPermission('recipes.manage');
+  const canManageInventory = hasPermission('inventory.manage');
   const canProduce = hasPermission('production.manage') || hasPermission('batches.create');
   const canReadRecipes =
     canManageRecipes || hasPermission('production.view') || hasPermission('batches.view');
@@ -122,6 +124,8 @@ export function ProductsManagePage() {
   const [packagingCost, setPackagingCost] = useState('0');
   const [labourCost, setLabourCost] = useState('0');
   const [recipeLines, setRecipeLines] = useState<RecipeDraftLine[]>([]);
+  const [openingBranchId, setOpeningBranchId] = useState('');
+  const [openingStockQty, setOpeningStockQty] = useState('0');
 
   // Details & Make Modal state
   const [detailProduct, setDetailProduct] = useState<Product | null>(null);
@@ -153,6 +157,8 @@ export function ProductsManagePage() {
     setPackagingCost('0');
     setLabourCost('0');
     setRecipeLines(initBlankRecipeLine());
+    setOpeningBranchId(defaultBranchId);
+    setOpeningStockQty('0');
     setModalOpen(true);
   };
 
@@ -316,11 +322,38 @@ export function ProductsManagePage() {
         }
         await reloadRecipes();
       }
+      const parsedOpeningQty = Number(openingStockQty || 0);
+      let openingStockNote = '';
+      if (!editing && canManageInventory && openingBranchId && Number.isFinite(parsedOpeningQty) && parsedOpeningQty > 0) {
+        const variant =
+          savedProduct.variants?.find((v) => v.isDefault && v.isActive) ??
+          savedProduct.variants?.find((v) => v.isActive) ??
+          savedProduct.variants?.[0];
+        if (variant) {
+          try {
+            await inventoryApi.adjustFinishedProduct({
+              branchId: openingBranchId,
+              productId: savedProduct.id,
+              variantId: variant.id,
+              quantityDelta: parsedOpeningQty,
+              reason: 'opening_balance',
+              note: 'Initial shelf stock on product creation',
+            });
+            const brName = branches.find((b) => b.id === openingBranchId)?.name ?? 'branch';
+            openingStockNote = ` with ${parsedOpeningQty} stocked at ${brName}`;
+          } catch (stockErr) {
+            toast.push(
+              `Product created, but opening stock could not be recorded: ${extractErrorMessage(stockErr, 'Adjustment failed.')}`,
+              'warning'
+            );
+          }
+        }
+      }
       await Promise.all([reloadProducts(), reloadInventory()]);
 
       setModalOpen(false);
       toast.push(
-        `${draft.name.trim()} ${editing ? 'updated' : 'added to catalogue'}`,
+        `${draft.name.trim()} ${editing ? 'updated' : `added to catalogue${openingStockNote}`}`,
         'success'
       );
     } catch (error) {
@@ -904,13 +937,18 @@ export function ProductsManagePage() {
                 </option>
               ))}
             </Select>
-            <Input
-              label={`Prep SLA (${t('pos.prepTime')})`}
-              type="number"
-              min="5"
-              value={draft.prepMinutes}
-              onChange={(e) => setDraft({ ...draft, prepMinutes: e.target.value })}
-            />
+            <div>
+              <Input
+                label="Kitchen Prep Time (minutes)"
+                type="number"
+                min="5"
+                value={draft.prepMinutes}
+                onChange={(e) => setDraft({ ...draft, prepMinutes: e.target.value })}
+              />
+              <p className="mt-1 text-[11px] text-charcoal-muted">
+                Expected minutes the kitchen needs to bake or prepare custom/made-to-order requests (e.g. 45).
+              </p>
+            </div>
             <div className="sm:col-span-2">
               <Textarea
                 label="Description"
@@ -934,6 +972,40 @@ export function ProductsManagePage() {
               />
             </div>
           </div>
+
+          {!editing && canManageInventory && branches.length > 0 && (
+            <div className="rounded-xl border border-beige-200 bg-beige-100/40 p-4 space-y-3">
+              <div>
+                <p className="text-sm font-semibold text-charcoal">
+                  Opening Shelf Stock (Optional)
+                </p>
+                <p className="text-xs text-charcoal-muted mt-0.5">
+                  New products start at 0 stock (Out of stock on POS) until baked or stocked. Set an initial quantity here to sell right away on POS, or add stock anytime under Details &amp; Make or Inventory.
+                </p>
+              </div>
+              <div className="grid sm:grid-cols-2 gap-3">
+                <Select
+                  label="Branch"
+                  value={openingBranchId}
+                  onChange={(e) => setOpeningBranchId(e.target.value)}
+                >
+                  {branches.map((br) => (
+                    <option key={br.id} value={br.id}>
+                      {br.name} ({br.code})
+                    </option>
+                  ))}
+                </Select>
+                <Input
+                  label="Opening Stock Quantity"
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={openingStockQty}
+                  onChange={(e) => setOpeningStockQty(e.target.value)}
+                />
+              </div>
+            </div>
+          )}
 
           {canManageRecipes && (
             <div className="rounded-xl border border-beige-200 bg-cream-50/70 p-4 space-y-4">

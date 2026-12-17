@@ -218,7 +218,8 @@ export const catalogApi = {
     const category = categories.find((item) => item.slug === input.category);
     const unit = units.find((item) => item.code.toLowerCase() === 'pcs') ?? units[0];
     if (!category || !unit) throw new Error('Select an active product category and unit first.');
-    const code = input.name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 64);
+    const slug = input.name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 64);
+    const code = slug || `prod-${Date.now().toString(36)}`;
     const dto = await apiClient.post<ProductDto>('/catalog/products/', {
       code,
       category_id: category.id,

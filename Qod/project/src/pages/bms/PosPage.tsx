@@ -830,6 +830,16 @@ export function PosPage() {
             {/* Product Grid */}
             {productLoading && <p className="mb-3 text-sm text-charcoal-muted">Loading products…</p>}
             {productError && <div role="alert" className="mb-3 flex items-center justify-between rounded-lg bg-red-50 p-3 text-sm text-red-800">{productError}<Button variant="outline" onClick={() => { setProductError(null); setCatalogReloadKey((key) => key + 1); }}>Retry</Button></div>}
+            {mode === 'shelf' &&
+              !productLoading &&
+              filteredProducts.length > 0 &&
+              filteredProducts.every((p) => !p.available || stockAtSelected(p.id) <= 0) && (
+                <div className="mb-4 rounded-xl border border-beige-300 bg-cream-50 px-4 py-3 text-xs text-charcoal-soft">
+                  All products shown currently have <strong>0</strong> finished stock at this branch. Add opening/baked stock under{' '}
+                  <strong>Products → Details &amp; Make</strong>, bake &amp; confirm a refill under{' '}
+                  <strong>Dispatch &amp; Delivery</strong>, or switch to <strong>Send to Kitchen</strong> above for baked-to-order requests.
+                </div>
+              )}
             <div className="grid sm:grid-cols-2 md:grid-cols-3 gap-4">
               {filteredProducts.map((p) => {
                 const shelfStock = stockAtSelected(p.id);

@@ -366,6 +366,8 @@ const StoreContext = createContext<StoreValue | null>(null);
 export function AdminStoreProvider({ children }: { children: ReactNode }) {
   const { currentUser, hasPermission } = useAdminAuth();
   const [state, setState] = useState<BmsLedgerState>(() => readLedgerState());
+  const [apiProducts, setApiProducts] = useState<Product[]>([]);
+  const [apiPriceHistory, setApiPriceHistory] = useState<PriceHistoryEntry[]>([]);
   const [productsLoading, setProductsLoading] = useState(false);
   const [productsError, setProductsError] = useState<string | null>(null);
   const [productCategories, setProductCategories] = useState<CatalogCategory[]>([]);
@@ -447,7 +449,8 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
 
   const reloadProducts = useCallback(async () => {
     if (!currentUser || !hasPermission('products.view')) {
-      updateLedgerState((prev) => ({ ...prev, products: [], priceHistory: [] }));
+      setApiProducts([]);
+      setApiPriceHistory([]);
       setProductCategories([]);
       setProductsError(null);
       return;
@@ -456,7 +459,7 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
     setProductsError(null);
     try {
       const products = await catalogApi.listProducts();
-      updateLedgerState((prev) => ({ ...prev, products, priceHistory: [] }));
+      setApiProducts(products);
       const [categoriesResult, historyResult] = await Promise.allSettled([
         catalogApi.listCategories(),
         Promise.all(products.map((product) => catalogApi.listPriceHistory(product.id))),
@@ -468,13 +471,14 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
           ...entry,
           productName: products.find((product) => product.id === entry.productId)?.name ?? '',
         }));
-        updateLedgerState((prev) => ({ ...prev, priceHistory: history }));
+        setApiPriceHistory(history);
       }
       if (categoriesResult.status === 'rejected') {
         setProductsError(extractErrorMessage(categoriesResult.reason, 'Product categories could not be loaded.'));
       }
     } catch (err) {
-      updateLedgerState((prev) => ({ ...prev, products: [], priceHistory: [] }));
+      setApiProducts([]);
+      setApiPriceHistory([]);
       setProductsError(extractErrorMessage(err, 'Failed to load catalog products.'));
     } finally {
       setProductsLoading(false);
@@ -628,7 +632,8 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
       setPurchaseOrders([]); setSupplierPayments([]);
       setApiOrders([]); setApiCustomers([]); setOrdersError(null);
       setApiHandovers([]);
-      updateLedgerState((prev) => ({ ...prev, products: [], priceHistory: [] }));
+      setApiProducts([]);
+      setApiPriceHistory([]);
       setProductCategories([]);
       setProductsError(null);
       return;
@@ -883,7 +888,7 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<StoreValue>(
     () => ({
-      products: state.products,
+      products: apiProducts,
       productsLoading,
       productsError,
       productCategories,
@@ -947,7 +952,7 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
         void reloadOrders();
         return updated;
       },
-      priceHistory: state.priceHistory,
+      priceHistory: apiPriceHistory,
       orders: selectRoleSafeOrders(
         apiOrders,
         senderRole,
@@ -1706,7 +1711,7 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
 
       requestShopRefill: async ({ productId, variantId, quantity, targetBranchId, sourceBranchId, note }) => {
         const safeQty = Math.max(1, Math.round(quantity));
-        const product = state.products.find((p) => p.id === productId);
+        const product = apiProducts.find((p) => p.id === productId);
         const resolvedVariantId =
           variantId ??
           product?.variants?.find((v) => v.isDefault && v.isActive)?.id ??
@@ -1785,7 +1790,7 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
       },
 
       submitHandover: async ({ productId, producedQty, consumeRecipe, targetBranchId, sourceBranchId }) => {
-        const product = state.products.find((p) => p.id === productId);
+        const product = apiProducts.find((p) => p.id === productId);
         if (!product || producedQty <= 0) {
           return { ok: false, error: 'Enter a valid produced quantity.' };
         }
@@ -2202,39 +2207,34 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
 
       createProduct: async (input) => {
         const created = await catalogApi.createProduct(input);
-        updateLedgerState((prev) => ({
-          ...prev,
-          products: [...prev.products.filter((product) => product.id !== created.id), created],
-        }));
-        void reloadProducts();
+        setApiProducts((prev) => [...prev.filter((product) => product.id !== created.id), created]);
+        await reloadProducts();
         return created;
       },
 
       updateProduct: async (id, patch) => {
-        const existing = state.products.find((product) => product.id === id);
+        const existing = apiProducts.find((product) => product.id === id);
         if (!existing) throw new Error('Product no longer exists. Reload the catalog and try again.');
         const updated = await catalogApi.updateProduct(id, existing, patch);
-        updateLedgerState((prev) => ({
-          ...prev,
-          products: prev.products
+        setApiProducts((prev) =>
+          prev
             .map((product) => (product.id === id ? updated : product))
-            .filter((product) => product.isActive !== false),
-          priceHistory: prev.priceHistory.map((entry) =>
+            .filter((product) => product.isActive !== false)
+        );
+        setApiPriceHistory((prev) =>
+          prev.map((entry) =>
             entry.productId === id ? { ...entry, productName: updated.name } : entry
-          ),
-        }));
-        void reloadProducts();
+          )
+        );
+        await reloadProducts();
       },
 
       deleteProduct: async (id) => {
-        const existing = state.products.find((product) => product.id === id);
+        const existing = apiProducts.find((product) => product.id === id);
         if (!existing) return;
         await catalogApi.deactivateProduct(id, existing);
-        updateLedgerState((prev) => ({
-          ...prev,
-          products: prev.products.filter((product) => product.id !== id),
-        }));
-        void reloadProducts();
+        setApiProducts((prev) => prev.filter((product) => product.id !== id));
+        await reloadProducts();
       },
 
       updateRecipe: (recipeId, nextRecipe) => {
@@ -2544,7 +2544,7 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
 
       transferProductToBranch: async ({ productId, toBranchId, fromBranchId, quantity, note }) => {
         const qty = Math.max(1, Math.round(quantity));
-        const product = state.products.find((p) => p.id === productId);
+        const product = apiProducts.find((p) => p.id === productId);
         if (!product) return { ok: false, error: 'Product not found.' };
         const variantId =
           product.variants?.find((v) => v.isDefault && v.isActive)?.id ??
@@ -2601,6 +2601,8 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
     }),
     [
       state,
+      apiProducts,
+      apiPriceHistory,
       productsLoading,
       productsError,
       productCategories,
