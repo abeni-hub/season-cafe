@@ -1,7 +1,7 @@
 import csv
+from decimal import Decimal, InvalidOperation
 import io
 import zipfile
-from decimal import Decimal
 from typing import Any
 from xml.sax.saxutils import escape
 
@@ -278,10 +278,28 @@ def build_pdf_report(
     return out.getvalue()
 
 
+def _csv_safe_cell(value: Any) -> str:
+    """Serialize cell value for CSV and guard against Excel formula injection."""
+    if value is None:
+        return ""
+    if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool):
+        return str(value)
+    text = str(value)
+    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+        if text[0] == "-":
+            try:
+                Decimal(text)
+                return text
+            except InvalidOperation:
+                pass
+        return f"'{text}"
+    return text
+
+
 def build_csv_export(rows: list[list[Any]]) -> bytes:
     """Build UTF-8 BOM CSV bytes compatible with Excel and browser downloads."""
     text_buf = io.StringIO()
     writer = csv.writer(text_buf, lineterminator="\r\n")
     for row in rows:
-        writer.writerow(["" if val is None else str(val) for val in row])
+        writer.writerow([_csv_safe_cell(val) for val in row])
     return ("\ufeff" + text_buf.getvalue()).encode("utf-8")

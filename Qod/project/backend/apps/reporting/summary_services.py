@@ -46,16 +46,23 @@ def get_sales_summary(
 ) -> dict[str, Any]:
     """Return sales volume, revenue, discounts, tax, refunds, payment breakdown, and daily trend."""
     start_dt, end_dt = _build_datetime_bounds(date_from, date_to)
+    dataset = _collect_financial_dataset(
+        scoped_branch_ids=scoped_branch_ids,
+        date_from=date_from,
+        date_to=date_to,
+    )
     revenue_report = get_revenue_and_cogs_report(
         scoped_branch_ids=scoped_branch_ids,
         date_from=date_from,
         date_to=date_to,
+        _dataset=dataset,
     )
     daily_series = get_period_financial_series(
         scoped_branch_ids=scoped_branch_ids,
         granularity="daily",
         date_from=date_from,
         date_to=date_to,
+        _dataset=dataset,
     )
 
     cancelled_sales_qs = Sale.objects.filter(status=SaleStatus.CANCELLED)
@@ -170,10 +177,10 @@ def get_inventory_summary(
     start_dt, end_dt = _build_datetime_bounds(date_from, date_to)
 
     raw_stocks_qs = RawMaterialStock.objects.select_related(
-        "branch", "material", "material__unit"
+        "branch", "branch__operational_settings", "material", "material__unit"
     ).filter(branch__is_active=True, material__is_active=True)
     fin_stocks_qs = FinishedProductStock.objects.select_related(
-        "branch", "product", "product__unit", "variant"
+        "branch", "branch__operational_settings", "product", "product__unit", "variant"
     ).filter(branch__is_active=True, product__is_active=True, variant__is_active=True)
 
     raw_mvs_qs = RawMaterialMovement.objects.all()
@@ -540,10 +547,20 @@ def get_dashboard_summary(
         active_orders_qs = active_orders_qs.filter(branch_id__in=scoped_branch_ids)
     active_orders_list = list(active_orders_qs)
 
-    sales_30d_report = get_sales_summary(
+    period_dataset = (
+        dataset_30d
+        if period_start == month_start and period_end == today
+        else _collect_financial_dataset(
+            scoped_branch_ids=scoped_branch_ids,
+            date_from=period_start,
+            date_to=period_end,
+        )
+    )
+    top_products_report = get_revenue_and_cogs_report(
         scoped_branch_ids=scoped_branch_ids,
         date_from=period_start,
         date_to=period_end,
+        _dataset=period_dataset,
     )
 
     can_view_financials = actor.has_erp_permission("finance.view") or actor.has_erp_permission(
@@ -555,6 +572,7 @@ def get_dashboard_summary(
             scoped_branch_ids=scoped_branch_ids,
             date_from=period_start,
             date_to=period_end,
+            _dataset=period_dataset,
         )
         s = fin_summary["summary"]
         financials_payload = {
@@ -582,6 +600,11 @@ def get_dashboard_summary(
         granularity=period_granularity,
         date_from=selected_from,
         date_to=selected_to,
+        _dataset=(
+            period_dataset
+            if selected_from == period_start and selected_to == period_end
+            else None
+        ),
     )
     period_totals = period_series["totals"]
     period_map = {row["period"]: row for row in period_series["periods"]}
@@ -671,7 +694,7 @@ def get_dashboard_summary(
         },
         "financials": financials_payload,
         "sales_trend_last_7_days": trend_7d,
-        "top_products": sales_30d_report["top_selling_products"][:5],
+        "top_products": top_products_report["product_profitability"][:5],
     }
 
 

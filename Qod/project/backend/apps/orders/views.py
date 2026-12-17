@@ -3,7 +3,7 @@ from decimal import Decimal
 from typing import Any, ClassVar
 from uuid import UUID
 
-from django.db.models import F, Q
+from django.db.models import F, Prefetch, Q
 from django.utils import timezone
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
@@ -26,6 +26,7 @@ from apps.branches.services import get_or_create_branch_settings
 from apps.catalog.models import ProductVariant
 from apps.core.audit import record_audit_log
 from apps.core.decimal_utils import quantize_etb, quantize_qty
+from apps.finance.models import PaymentTransaction
 from apps.finance.serializers import PaymentTransactionSerializer
 from apps.inventory.models import FinishedProductStock
 from apps.orders.models import (
@@ -463,7 +464,7 @@ class SaleViewSet(viewsets.ModelViewSet):
             "cashier",
             "cancelled_by",
             "receipt",
-        ).prefetch_related("lines", "payment_transactions")
+        ).prefetch_related("lines", _prefetched_payment_transactions())
 
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
@@ -610,6 +611,18 @@ class SaleViewSet(viewsets.ModelViewSet):
         )
 
 
+def _prefetched_payment_transactions() -> Prefetch:
+    return Prefetch(
+        "payment_transactions",
+        queryset=PaymentTransaction.objects.select_related(
+            "branch",
+            "sale",
+            "customer_order",
+            "recorded_by",
+        ),
+    )
+
+
 def _hydrated_customer_order_queryset():
     return CustomerOrder.objects.select_related(
         "branch",
@@ -619,7 +632,7 @@ def _hydrated_customer_order_queryset():
         "customer",
         "created_by",
         "cancelled_by",
-    ).prefetch_related("lines", "history", "payment_transactions")
+    ).prefetch_related("lines", "history", _prefetched_payment_transactions())
 
 
 class CustomerOrderViewSet(viewsets.ModelViewSet):

@@ -39,7 +39,7 @@ class HasActionPermissions(BasePermission):
         if not required:
             required = getattr(view, "required_permissions", ())
         if not required:
-            return True
+            return False
         return user_has_any_permission(user, required)
 
 

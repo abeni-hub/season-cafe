@@ -278,12 +278,17 @@ def get_financial_summary(
     scoped_branch_ids: set | None,
     date_from: date | None = None,
     date_to: date | None = None,
+    _dataset: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return authoritative P&L, COGS, expense category breakdown, and payment summary."""
-    dataset = _collect_financial_dataset(
-        scoped_branch_ids=scoped_branch_ids,
-        date_from=date_from,
-        date_to=date_to,
+    dataset = (
+        _dataset
+        if _dataset is not None
+        else _collect_financial_dataset(
+            scoped_branch_ids=scoped_branch_ids,
+            date_from=date_from,
+            date_to=date_to,
+        )
     )
     overall, _, expense_by_category, payment_methods_totals = _populate_buckets(
         dataset=dataset,
@@ -333,12 +338,17 @@ def get_period_financial_series(
     granularity: str,
     date_from: date | None = None,
     date_to: date | None = None,
+    _dataset: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return daily, weekly, monthly, or yearly financial breakdowns plus totals."""
-    dataset = _collect_financial_dataset(
-        scoped_branch_ids=scoped_branch_ids,
-        date_from=date_from,
-        date_to=date_to,
+    dataset = (
+        _dataset
+        if _dataset is not None
+        else _collect_financial_dataset(
+            scoped_branch_ids=scoped_branch_ids,
+            date_from=date_from,
+            date_to=date_to,
+        )
     )
     overall, grouped, _, _ = _populate_buckets(
         dataset=dataset,
@@ -363,12 +373,17 @@ def get_revenue_and_cogs_report(
     scoped_branch_ids: set | None,
     date_from: date | None = None,
     date_to: date | None = None,
+    _dataset: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return detailed revenue, COGS, gross profit, and product-level profitability."""
-    dataset = _collect_financial_dataset(
-        scoped_branch_ids=scoped_branch_ids,
-        date_from=date_from,
-        date_to=date_to,
+    dataset = (
+        _dataset
+        if _dataset is not None
+        else _collect_financial_dataset(
+            scoped_branch_ids=scoped_branch_ids,
+            date_from=date_from,
+            date_to=date_to,
+        )
     )
     overall, _, expense_by_category, payment_methods_totals = _populate_buckets(
         dataset=dataset,

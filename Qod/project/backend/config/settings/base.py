@@ -166,6 +166,7 @@ REST_FRAMEWORK = {
     "PAGE_SIZE": 20,
     "EXCEPTION_HANDLER": "apps.core.exceptions.custom_exception_handler",
     "COERCE_DECIMAL_TO_STRING": True,
+    "NUM_PROXIES": env_int("DRF_NUM_PROXIES", 1),
     "DEFAULT_THROTTLE_CLASSES": [
         "rest_framework.throttling.AnonRateThrottle",
         "rest_framework.throttling.UserRateThrottle",
