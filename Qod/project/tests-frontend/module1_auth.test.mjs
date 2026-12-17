@@ -6,6 +6,7 @@ import {
   apiClient,
   clearStoredTokens,
   configureHttpClient,
+  createIdempotencyKey,
   onAuthUnauthorized,
   readStoredTokens,
   resetHttpClientDefaults,
@@ -235,6 +236,23 @@ test('authApi maps backend roles, permissions, and portal routes accurately', as
   await authApi.logout();
   assert.equal(readStoredTokens(), null);
   resetHttpClientDefaults();
+});
+
+test('createIdempotencyKey returns valid UUIDs even when crypto.randomUUID is unavailable over HTTP', () => {
+  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  const originalCrypto = globalThis.crypto;
+  Object.defineProperty(globalThis, 'crypto', {
+    configurable: true,
+    value: {
+      getRandomValues: (arr) => originalCrypto.getRandomValues(arr),
+    },
+  });
+  try {
+    const httpKey = createIdempotencyKey();
+    assert.match(httpKey, uuidPattern);
+  } finally {
+    Object.defineProperty(globalThis, 'crypto', { configurable: true, value: originalCrypto });
+  }
 });
 
 test('session restoration retrieves the current user with the stored access token', async () => {

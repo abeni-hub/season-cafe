@@ -7,6 +7,7 @@ import { useAdminStore } from '@/admin/store';
 import { useAdminAuth } from '@/admin/auth';
 import { useI18n } from '@/admin/i18n';
 import { productionApi, type ProductionBatchRecord } from '@/services/productionApi';
+import { createIdempotencyKey } from '@/services/http';
 
 export function ProductionPage() {
   const {
@@ -82,7 +83,7 @@ export function ProductionPage() {
     setBatchBusy(true);
     try {
       const idempotencyKey =
-        batchCreateKey.current ?? (batchCreateKey.current = globalThis.crypto.randomUUID());
+        batchCreateKey.current ?? (batchCreateKey.current = createIdempotencyKey());
       if (bakeMode === 'complete') {
         const created = await productionApi.logCompleteBatch({
           branchId: productionBranchId,

@@ -5,6 +5,7 @@ import { Badge, Button, Card, CardHeader, Input, Modal, Select, Tabs, useToast }
 import { paymentMethods, useAdminStore } from '@/admin/store';
 import { useAdminAuth } from '@/admin/auth';
 import { useI18n } from '@/admin/i18n';
+import { createIdempotencyKey } from '@/services/http';
 import type { AdminPaymentMethod } from '@/types';
 
 export function PurchasingPage() {
@@ -78,7 +79,7 @@ export function PurchasingPage() {
       toast.push('Select a supplier and at least one valid line item.', 'error');
       return;
     }
-    poIdempotencyKey.current ??= crypto.randomUUID();
+    poIdempotencyKey.current ??= createIdempotencyKey();
     try {
       const po = await createPurchaseOrder({ branchId: activePoBranchId, supplierId, lines: valid, idempotencyKey: poIdempotencyKey.current });
       poIdempotencyKey.current = null;
@@ -120,7 +121,7 @@ export function PurchasingPage() {
 
   const handlePay = async () => {
     if (!payOpenId || !canPay) return;
-    const key = paymentIdempotencyKeys.current.get(payOpenId) ?? crypto.randomUUID();
+    const key = paymentIdempotencyKeys.current.get(payOpenId) ?? createIdempotencyKey();
     paymentIdempotencyKeys.current.set(payOpenId, key);
     try {
       const payment = await payPurchaseOrder(payOpenId, payMethod, key);

@@ -370,6 +370,23 @@ export function extractErrorMessage(err: unknown, fallback = 'Request failed.'):
   return fallback;
 }
 
+export function createIdempotencyKey(): string {
+  const cryptoObj = globalThis.crypto;
+  if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {
+    return cryptoObj.randomUUID();
+  }
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    const bytes = cryptoObj.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+  const ts = Date.now().toString(16).padStart(12, '0');
+  const rand = () => Math.floor(Math.random() * 0x10000).toString(16).padStart(4, '0');
+  return `${ts.slice(0, 8)}-${ts.slice(8, 12)}-4${rand().slice(1)}-a${rand().slice(1)}-${rand()}${rand()}${rand()}`;
+}
+
 export function unwrapResults<T>(payload: PaginatedResponse<T> | T[]): T[] {
   return Array.isArray(payload) ? payload : payload.results;
 }
@@ -389,7 +406,7 @@ export const apiClient = {
   async getFile(path: string, options?: RequestOptions): Promise<{ blob: Blob; filename?: string }> {
     const response = await performRequest('GET', path, undefined, options);
     const disposition = response.headers.get('Content-Disposition') ?? '';
-    const filename = disposition.match(/filename\*?=(?:UTF-8''|\")?([^;\"]+)/i)?.[1]?.trim();
+    const filename = disposition.match(/filename\*?=(?:UTF-8''|")?([^;"]+)/i)?.[1]?.trim();
     return { blob: await response.blob(), filename: filename ? decodeURIComponent(filename) : undefined };
   },
 

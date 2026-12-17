@@ -1,4 +1,4 @@
-import { apiClient } from '@/services/http';
+import { apiClient, createIdempotencyKey } from '@/services/http';
 import type { AdminPaymentMethod, PurchaseOrder, Supplier } from '@/types';
 
 export interface SupplierPaymentRecord {
@@ -36,7 +36,7 @@ interface SupplierPaymentDto {
 }
 
 const n = (value: string | null | undefined) => Number(value ?? 0);
-const makeIdempotencyKey = () => globalThis.crypto.randomUUID();
+const makeIdempotencyKey = () => createIdempotencyKey();
 
 function mapSupplier(row: SupplierDto): Supplier {
   return {

@@ -27,7 +27,7 @@ import { ProductArt } from '@/components/shared/ProductArt';
 import { useAdminStore } from '@/admin/store';
 import { useAdminAuth } from '@/admin/auth';
 import { useI18n } from '@/admin/i18n';
-import { extractErrorMessage } from '@/services/http';
+import { createIdempotencyKey, extractErrorMessage } from '@/services/http';
 import { inventoryApi } from '@/services/inventoryApi';
 import { productionApi, type RecipeRecord } from '@/services/productionApi';
 import type { Product } from '@/types';
@@ -389,7 +389,7 @@ export function ProductsManagePage() {
     setMakingBusy(true);
     try {
       const idempotencyKey =
-        makeKeyRef.current ?? (makeKeyRef.current = globalThis.crypto.randomUUID());
+        makeKeyRef.current ?? (makeKeyRef.current = createIdempotencyKey());
       const batch = await productionApi.logCompleteBatch({
         branchId: makeBranchId,
         variantId: variant.id,

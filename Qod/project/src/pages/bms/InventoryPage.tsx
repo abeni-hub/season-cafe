@@ -24,6 +24,7 @@ import {
 import { useAdminStore } from '@/admin/store';
 import { useAdminAuth } from '@/admin/auth';
 import { useI18n } from '@/admin/i18n';
+import { createIdempotencyKey } from '@/services/http';
 import type { InventoryStockRow } from '@/services/inventoryApi';
 
 type InventoryTab = 'raw' | 'finished' | 'activity' | 'transfers' | 'alerts';
@@ -329,7 +330,7 @@ export function InventoryPage() {
       reason,
       note.trim(),
     ]);
-    const idempotencyKey = adjustmentKeys.current.get(keyInput) ?? crypto.randomUUID();
+    const idempotencyKey = adjustmentKeys.current.get(keyInput) ?? createIdempotencyKey();
     adjustmentKeys.current.set(keyInput, idempotencyKey);
     setAdjusting(true);
     try {
@@ -376,7 +377,7 @@ export function InventoryPage() {
       quantity,
       transferNote.trim(),
     ]);
-    const idempotencyKey = transferKeys.current.get(keyInput) ?? crypto.randomUUID();
+    const idempotencyKey = transferKeys.current.get(keyInput) ?? createIdempotencyKey();
     transferKeys.current.set(keyInput, idempotencyKey);
     setTransferring(true);
     try {

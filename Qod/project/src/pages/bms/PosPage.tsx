@@ -24,7 +24,7 @@ import { useAdminAuth } from '@/admin/auth';
 import { useI18n } from '@/admin/i18n';
 import { ETHIOPIAN_BANKS, getOrderPaymentStatus, type AdminOrder, type AdminPaymentMethod, type InventoryLocation, type Product } from '@/types';
 import { posApi, saleAsOrder, type PosCartSnapshot, type PosProduct, type PosSaleRecord } from '@/services/posApi';
-import { extractErrorMessage } from '@/services/http';
+import { createIdempotencyKey, extractErrorMessage } from '@/services/http';
 
 interface CartLine {
   productId: string;
@@ -78,7 +78,7 @@ export function PosPage() {
   const [cancelTarget, setCancelTarget] = useState<PosSaleRecord | null>(null);
   const [cancelReason, setCancelReason] = useState('');
   const [saleActionBusy, setSaleActionBusy] = useState(false);
-  const [location, setLocation] = useState<InventoryLocation>('cafe');
+  const [selectedBranchId, setSelectedBranchId] = useState('');
   const [mode, setMode] = useState<'shelf' | 'kitchen'>('shelf');
   const [splitMode, setSplitMode] = useState<'rest' | 'all'>('rest');
   const [directKitchen, setDirectKitchen] = useState(false);
@@ -146,6 +146,11 @@ export function PosPage() {
 
   const products: PosProduct[] = posProducts;
   const canAccessBranch = (branchId: string) => Boolean(currentUser?.hasGlobalBranchAccess || currentUser?.allBranchesAccess || currentUser?.branchId === branchId || currentUser?.authorizedBranchIds?.includes(branchId));
+  const accessibleBranches = useMemo(
+    () => branches.filter((branch) => branch.active && canAccessBranch(branch.id)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [branches, currentUser]
+  );
   const resolvePosBranchId = (matcher: (branch: (typeof branches)[number]) => boolean) => {
     if (
       currentUser?.branchId &&
@@ -165,18 +170,34 @@ export function PosPage() {
     resolvePosBranchId(
       (branch) => branch.type === 'kitchen_hub' || branch.code.toUpperCase() === 'HQ'
     ) ||
-    branches.find((branch) => branch.id !== activeBranchId && branch.id !== currentUser?.branchId)?.id ||
+    branches.find((branch) => branch.id !== selectedBranchId && branch.id !== activeBranchId && branch.id !== currentUser?.branchId)?.id ||
     '';
   const cafeBranchId = resolvePosBranchId(
     (branch) => branch.type === 'cafe_branch' || branch.type === 'combined'
   );
-  const saleBranchId = location === 'home_bakery' ? hqBranchId : cafeBranchId;
+  const saleBranchId =
+    (selectedBranchId && accessibleBranches.some((b) => b.id === selectedBranchId)
+      ? selectedBranchId
+      : '') ||
+    cafeBranchId ||
+    hqBranchId ||
+    accessibleBranches[0]?.id ||
+    '';
+  const selectedBranch = accessibleBranches.find((branch) => branch.id === saleBranchId);
+  const location: InventoryLocation =
+    selectedBranch?.type === 'kitchen_hub' ? 'home_bakery' : 'cafe';
   const stockAtSelected = (productId: string) => posProducts.find((product) => product.id === productId)?.stockQuantity ?? 0;
 
   useEffect(() => {
-    if (location === 'cafe' && !cafeBranchId && hqBranchId) setLocation('home_bakery');
-    else if (location === 'home_bakery' && !hqBranchId && cafeBranchId) setLocation('cafe');
-  }, [location, cafeBranchId, hqBranchId]);
+    if (activeBranchId !== 'all' && accessibleBranches.some((b) => b.id === activeBranchId)) {
+      setSelectedBranchId(activeBranchId);
+    } else if (
+      (!selectedBranchId || !accessibleBranches.some((b) => b.id === selectedBranchId)) &&
+      (cafeBranchId || hqBranchId || accessibleBranches[0]?.id)
+    ) {
+      setSelectedBranchId(cafeBranchId || hqBranchId || accessibleBranches[0]?.id || '');
+    }
+  }, [activeBranchId, accessibleBranches, cafeBranchId, hqBranchId, selectedBranchId]);
 
   useEffect(() => {
     if (!saleBranchId) { setPosProducts([]); return; }
@@ -376,16 +397,12 @@ export function PosPage() {
     }
   };
 
-  const handleLocationChange = (nextLoc: InventoryLocation) => {
-    setLocation(nextLoc);
-  };
-
   const submitSale = async () => {
     const selectedCustomer = customers.find((customer) => customer.id === customerId);
     if (!cart.length || !saleBranchId || saleBusy) return;
     setSaleBusy(true);
     try {
-      const key = saleRequestKey.current ?? (saleRequestKey.current = globalThis.crypto.randomUUID());
+      const key = saleRequestKey.current ?? (saleRequestKey.current = createIdempotencyKey());
       let completed: AdminOrder;
       if (mode === 'shelf') {
         await posApi.updateCartMetadata(saleBranchId, {
@@ -697,14 +714,25 @@ export function PosPage() {
                 </div>
               </div>
 
-              <div className="w-52">
+              <div className="w-56">
                 <Select
-                  value={location}
-                  onChange={(e) => handleLocationChange(e.target.value as InventoryLocation)}
+                  value={saleBranchId}
+                  onChange={(e) => {
+                    setSelectedBranchId(e.target.value);
+                    saleRequestKey.current = null;
+                  }}
                   aria-label={t('pos.sellingFrom')}
+                  disabled={accessibleBranches.length <= 1}
                 >
-                  {cafeBranchId && <option value="cafe">Sell from {t('location.cafe')}</option>}
-                  {hqBranchId && <option value="home_bakery">Sell from {t('location.home_bakery')}</option>}
+                  {accessibleBranches.length === 0 ? (
+                    <option value="">No authorized branch</option>
+                  ) : (
+                    accessibleBranches.map((branch) => (
+                      <option key={branch.id} value={branch.id}>
+                        Sell at {branch.name} ({branch.code})
+                      </option>
+                    ))
+                  )}
                 </Select>
               </div>
             </div>
@@ -865,7 +893,7 @@ export function PosPage() {
                           </Badge>
                         ) : (
                           <Badge tone="success">
-                            {t(`location.${location}`)}: {shelfStock}
+                            {selectedBranch?.code ?? t(`location.${location}`)}: {shelfStock}
                           </Badge>
                         )}
                       </div>
@@ -1291,10 +1319,10 @@ export function PosPage() {
                   >
                     <div>
                       <p className="font-semibold text-charcoal">
-                        {h.reference} · {h.producedQty} × {h.productName} (Café Shelf Refill)
+                        {h.reference} · {h.producedQty} × {h.productName} ({h.targetBranchName || 'Shop'} Shelf Refill)
                       </p>
                       <p className="text-xs text-charcoal-muted mt-0.5">
-                        Adds directly to Café display shelf count
+                        {h.sourceBranchName ? `From ${h.sourceBranchName} → ` : ''}Adds directly to {h.targetBranchName || 'target'} shelf count
                       </p>
                     </div>
                     {canConfirmHandover && (
@@ -1326,10 +1354,17 @@ export function PosPage() {
                                 toast.push(t(result.error), 'error');
                                 return;
                               }
+                              if (
+                                h.targetBranchId &&
+                                accessibleBranches.some((b) => b.id === h.targetBranchId)
+                              ) {
+                                setSelectedBranchId(h.targetBranchId);
+                              }
                               setCatalogReloadKey((k) => k + 1);
+                              void reloadInventory();
                               void reloadRefills();
                               toast.push(
-                                `${h.reference} confirmed — ${qty} × ${h.productName} added to shelf`,
+                                `${h.reference} confirmed — ${qty} × ${h.productName} added to ${h.targetBranchName || 'branch'} shelf`,
                                 'success'
                               );
                             } finally {

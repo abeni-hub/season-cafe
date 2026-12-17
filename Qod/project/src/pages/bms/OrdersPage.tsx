@@ -15,6 +15,7 @@ import {
   type CustomOrderType,
 } from '@/types';
 import { formatEthiopianDate, toEthiopianDate } from '@/utils/ethiopianCalendar';
+import { createIdempotencyKey } from '@/services/http';
 
 interface OrderLineDraft {
   id: string;
@@ -625,7 +626,7 @@ export function OrdersPage() {
         kind, customType: draftCustomType, sourceChannel: 'phone',
         fulfillmentChannel: draftDirectKitchen ? 'direct_kitchen' : 'via_shop',
         status: draftConfirmNow ? 'confirmed' : 'quoted', deliveryDate: draftDeliveryDate,
-        deliveryAddress: draftAddress.trim(), idempotencyKey: orderCreateKey.current ?? (orderCreateKey.current = globalThis.crypto.randomUUID()),
+        deliveryAddress: draftAddress.trim(), idempotencyKey: orderCreateKey.current ?? (orderCreateKey.current = createIdempotencyKey()),
         depositEtb: Number(draftDepositEtb || 0), paymentMethod: draftMethod, bankName: draftMethod === 'transfer' ? draftBankName : undefined,
         lines: validLines.map((line) => ({
           ...(line.productId !== 'custom-spec' && line.productId !== 'assorted-variety' ? { productId: line.productId } : {}),

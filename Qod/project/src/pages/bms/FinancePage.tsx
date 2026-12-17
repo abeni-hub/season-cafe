@@ -20,7 +20,7 @@ import {
   type FinancialSeries,
   type FinancialSummary,
 } from '@/services/financeApi';
-import { extractErrorMessage } from '@/services/http';
+import { createIdempotencyKey, extractErrorMessage } from '@/services/http';
 
 type PeriodSeriesGranularity = 'daily' | 'weekly' | 'monthly' | 'yearly';
 type PaymentStatusFilter = 'all' | 'unpaid' | 'partial' | 'paid';
@@ -339,7 +339,7 @@ export function FinancePage() {
       return;
     }
     setExpenseSaving(true);
-    expenseIdempotencyKey.current ??= crypto.randomUUID();
+    expenseIdempotencyKey.current ??= createIdempotencyKey();
     try {
       await financeApi.createExpense({
         branchId,
