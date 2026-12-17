@@ -14,6 +14,7 @@ export function ProductionPage() {
     branches,
     activeBranchId,
     reloadInventory,
+    reloadRefills,
     handovers,
     availableProductStock,
     requestShopRefill,
@@ -39,9 +40,11 @@ export function ProductionPage() {
   const [consumeRecipe, setConsumeRecipe] = useState(true);
   const [productionBranchId, setProductionBranchId] = useState('');
 
-  const [reqProductId, setReqProductId] = useState('mille-feuille');
+  const [reqProductId, setReqProductId] = useState('');
   const [reqQty, setReqQty] = useState('10');
   const [reqNote, setReqNote] = useState('');
+  const [dispatchBusyId, setDispatchBusyId] = useState<string | null>(null);
+  const [reqBusy, setReqBusy] = useState(false);
 
   const role = currentUser?.role ?? 'cafe';
   const canManageProduction = hasPermission('production.manage');
@@ -59,6 +62,15 @@ export function ProductionPage() {
     const defaultBranch = activeBranchId !== 'all' ? activeBranchId : currentUser?.branchId ?? branches[0]?.id ?? '';
     if (defaultBranch && branches.some((branch) => branch.id === defaultBranch)) setProductionBranchId(defaultBranch);
   }, [activeBranchId, branches, currentUser?.branchId]);
+
+  useEffect(() => {
+    if (products.length > 0 && !products.some((p) => p.id === bakeProductId)) {
+      setBakeProductId(products[0].id);
+    }
+    if (products.length > 0 && !products.some((p) => p.id === reqProductId)) {
+      setReqProductId(products[0].id);
+    }
+  }, [products, bakeProductId, reqProductId]);
 
   const submitProductionPlan = async () => {
     const quantity = Number(bakeQty);
@@ -130,24 +142,35 @@ export function ProductionPage() {
 
   const handleBakeSubmit = () => { void submitProductionPlan(); };
 
-  const handleRequestRefill = () => {
+  const handleRequestRefill = async () => {
     const qty = Number(reqQty);
-    if (!Number.isFinite(qty) || qty <= 0) {
+    if (!Number.isFinite(qty) || qty <= 0 || reqBusy) {
       toast.push('Enter a positive refill quantity.', 'error');
       return;
     }
-    const res = requestShopRefill({
-      productId: reqProductId,
-      quantity: qty,
-      note: reqNote.trim() || undefined,
-    });
-    if (!res.ok) {
-      toast.push(res.error, 'error');
-      return;
+    const targetBranchId =
+      (activeBranchId !== 'all' ? activeBranchId : undefined) ??
+      currentUser?.branchId ??
+      branches.find((b) => b.type === 'cafe_branch' || b.type === 'combined')?.id ??
+      branches[0]?.id;
+    setReqBusy(true);
+    try {
+      const res = await requestShopRefill({
+        productId: reqProductId || products[0]?.id || '',
+        targetBranchId,
+        quantity: qty,
+        note: reqNote.trim() || undefined,
+      });
+      if (!res.ok) {
+        toast.push(res.error, 'error');
+        return;
+      }
+      setRequestRefillOpen(false);
+      setReqNote('');
+      toast.push(`${res.order.reference} refill request sent to Kitchen`, 'success');
+    } finally {
+      setReqBusy(false);
     }
-    setRequestRefillOpen(false);
-    setReqNote('');
-    toast.push(`${res.order.reference} refill request sent to Kitchen`, 'success');
   };
 
   return (
@@ -188,9 +211,19 @@ export function ProductionPage() {
             </h3>
             <div className="space-y-3">
               {requestedHandovers.map((h) => {
-                const homeAvail = h.productId
-                  ? availableProductStock(h.productId, 'home_bakery')
-                  : 0;
+                const dispatchBranchId =
+                  h.sourceBranchId ||
+                  productionBranchId ||
+                  branches.find((b) => b.type === 'kitchen_hub' || b.code.toUpperCase() === 'HQ')?.id ||
+                  branches.find((b) => b.id !== h.targetBranchId)?.id ||
+                  branches[0]?.id ||
+                  '';
+                const homeAvail =
+                  h.productId && dispatchBranchId
+                    ? availableProductStock(h.productId, 'home_bakery', dispatchBranchId)
+                    : 0;
+                const dispatchBranchLabel =
+                  branches.find((b) => b.id === dispatchBranchId)?.name || 'Kitchen';
                 return (
                   <div
                     key={h.id}
@@ -206,44 +239,58 @@ export function ProductionPage() {
                         </Badge>
                       </div>
                       <p className="font-medium text-charcoal mt-1">
-                        {h.producedQty} × {h.productName} requested by {h.requestedBy ?? 'Café'}
+                        {h.producedQty} × {h.productName} requested for {h.targetBranchName || 'Café'} by {h.requestedBy ?? 'Staff'}
                       </p>
                       <p className="text-xs text-charcoal-muted mt-0.5">
-                        Home Bakery ready stock: {homeAvail} · {dateTimeLabel(h.producedAt)}
+                        {dispatchBranchLabel} ready stock: {homeAvail} · {dateTimeLabel(h.producedAt)}
                       </p>
                     </div>
-                    {canManageProduction && (
+                    {canManageProduction && dispatchBranchId && (
                       <div className="flex flex-wrap gap-2">
                         {homeAvail >= h.producedQty && (
                           <Button
                             size="sm"
+                            disabled={dispatchBusyId === h.id}
                             icon={<Send className="w-4 h-4" />}
-                            onClick={() => {
-                              const res = dispatchShopHandover(h.id, false);
-                              if (!res.ok) {
-                                toast.push(res.error, 'error');
-                                return;
+                            onClick={async () => {
+                              setDispatchBusyId(h.id);
+                              try {
+                                const res = await dispatchShopHandover(h.id, false, dispatchBranchId);
+                                if (!res.ok) {
+                                  toast.push(res.error, 'error');
+                                  return;
+                                }
+                                await reloadRefills();
+                                toast.push(`${h.reference} sent from ${dispatchBranchLabel} to ${h.targetBranchName || 'Café'}`, 'success');
+                              } finally {
+                                setDispatchBusyId(null);
                               }
-                              toast.push(`${h.reference} sent from Home Stock to Café`, 'success');
                             }}
                           >
-                            Send from Home Stock ({homeAvail})
+                            Send from Stock ({homeAvail})
                           </Button>
                         )}
                         <Button
                           size="sm"
                           variant="outline"
+                          disabled={dispatchBusyId === h.id}
                           icon={<ChefHat className="w-4 h-4" />}
-                          onClick={() => {
-                            const res = dispatchShopHandover(h.id, true);
-                            if (!res.ok) {
-                              toast.push(res.error, 'error');
-                              return;
+                          onClick={async () => {
+                            setDispatchBusyId(h.id);
+                            try {
+                              const res = await dispatchShopHandover(h.id, true, dispatchBranchId, false);
+                              if (!res.ok) {
+                                toast.push(res.error, 'error');
+                                return;
+                              }
+                              await Promise.all([reloadBatches(), reloadRefills()]);
+                              toast.push(`${h.reference} baked & sent to ${h.targetBranchName || 'Café'}`, 'success');
+                            } finally {
+                              setDispatchBusyId(null);
                             }
-                            toast.push(`${h.reference} baked & sent to Café`, 'success');
                           }}
                         >
-                          Bake & Send
+                          {dispatchBusyId === h.id ? 'Baking…' : 'Bake & Send'}
                         </Button>
                       </div>
                     )}
@@ -341,8 +388,8 @@ export function ProductionPage() {
             <Button variant="ghost" onClick={() => setRequestRefillOpen(false)}>
               {t('action.cancel')}
             </Button>
-            <Button icon={<RefreshCw className="w-4 h-4" />} onClick={handleRequestRefill}>
-              Send Request
+            <Button disabled={reqBusy} icon={<RefreshCw className="w-4 h-4" />} onClick={() => void handleRequestRefill()}>
+              {reqBusy ? 'Sending…' : 'Send Request'}
             </Button>
           </>
         }

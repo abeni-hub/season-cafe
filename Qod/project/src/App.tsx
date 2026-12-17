@@ -57,7 +57,7 @@ function AdminLandingPage() {
 
 function BmsLandingPage() {
   const { currentUser, hasPermission } = useAdminAuth();
-  if (hasPermission('dashboard.view') && (currentUser?.backendRole === 'owner' || currentUser?.backendRole === 'manager')) {
+  if (hasPermission('dashboard.view')) {
     return <DashboardPage />;
   }
   return <Navigate to={resolveDefaultPortalRoute(currentUser, '/bms')} replace />;

@@ -240,8 +240,14 @@ export function BmsLayout() {
       orderUrgency(o) === 'urgent'
   ).length;
 
-  const readyHandoverCount = handovers.filter((h) => h.status === 'ready_for_shop').length;
-  const requestedHandoverCount = handovers.filter((h) => h.status === 'requested').length;
+  const scopedHandovers = handovers.filter(
+    (h) =>
+      activeBranchId === 'all' ||
+      h.targetBranchId === activeBranchId ||
+      h.sourceBranchId === activeBranchId
+  );
+  const readyHandoverCount = scopedHandovers.filter((h) => h.status === 'ready_for_shop').length;
+  const requestedHandoverCount = scopedHandovers.filter((h) => h.status === 'requested').length;
 
   const dispatchCount =
     orders.filter(
@@ -347,7 +353,7 @@ export function BmsLayout() {
         </div>
       </div>
 
-      <nav className="flex-1 max-lg:overflow-y-auto lg:overflow-visible px-2.5 py-2.5 space-y-2" aria-label="BMS navigation">
+      <nav className="flex-1 overflow-y-auto px-2.5 py-2.5 space-y-2" aria-label="BMS navigation">
         {visibleGroups.map((group) => {
           const isCollapsed = Boolean(collapsedGroups[group.titleKey]);
           return (
@@ -432,9 +438,9 @@ export function BmsLayout() {
   );
 
   return (
-    <div className="min-h-screen bg-cream-50 flex">
+    <div className="h-dvh w-full bg-cream-50 flex overflow-hidden">
       {/* Desktop sidebar */}
-      <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen">{sidebar}</aside>
+      <aside className="hidden lg:block w-64 shrink-0 h-full overflow-hidden">{sidebar}</aside>
 
       {/* Mobile sidebar */}
       {mobileOpen && (
@@ -444,9 +450,9 @@ export function BmsLayout() {
         </div>
       )}
 
-      <div className="flex-1 min-w-0 flex flex-col overflow-x-hidden">
+      <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
         {/* Mobile header bar */}
-        <header className="lg:hidden sticky top-0 z-40 h-14 bg-green-900 text-cream-100 flex items-center justify-between px-4">
+        <header className="lg:hidden shrink-0 z-40 h-14 bg-green-900 text-cream-100 flex items-center justify-between px-4">
           <button
             type="button"
             onClick={() => setMobileOpen(true)}
@@ -466,7 +472,7 @@ export function BmsLayout() {
         </header>
 
         {/* Top utility bar: keep Branch selector, Ethiopian date, and Notifications visible; preferences tucked into Profile/Settings menu */}
-        <div className="sticky top-0 z-30 bg-cream-50/90 backdrop-blur border-b border-beige-200 px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="shrink-0 z-30 bg-cream-50/95 backdrop-blur border-b border-beige-200 px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <div className="inline-flex items-center gap-1.5 rounded-full border border-beige-300 bg-white px-2.5 py-1 font-medium text-charcoal-soft">
               <span className="w-1.5 h-1.5 rounded-full bg-green-600" />
@@ -788,8 +794,10 @@ export function BmsLayout() {
           </div>
         )}
 
-        <main key={location.pathname} className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1400px] w-full mx-auto">
-          <Outlet />
+        <main className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
+          <div key={location.pathname} className="p-4 sm:p-6 lg:p-8 max-w-[1400px] w-full mx-auto">
+            <Outlet />
+          </div>
         </main>
       </div>
     </div>

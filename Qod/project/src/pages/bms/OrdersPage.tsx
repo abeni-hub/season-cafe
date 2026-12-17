@@ -16,16 +16,6 @@ import {
 } from '@/types';
 import { formatEthiopianDate, toEthiopianDate } from '@/utils/ethiopianCalendar';
 
-const nextOrderStatus: Record<AdminOrderStatus, AdminOrderStatus | null> = {
-  inquiry: 'quoted',
-  quoted: 'confirmed',
-  confirmed: 'in_production',
-  in_production: 'ready',
-  ready: null,
-  fulfilled: null,
-  cancelled: null,
-};
-
 interface OrderLineDraft {
   id: string;
   productId: string; // 'custom-spec' | 'assorted-variety' | actual product.id
@@ -142,7 +132,7 @@ function DateRangeFilter({
 }
 
 export function OrdersPage() {
-  const { orders, customers, products, activeBranchId, createBackendOrder, transitionBackendOrder, progressBackendKitchen, payBackendOrder, cancelBackendOrder, ordersLoading, ordersError, reloadOrders, minimumDepositPercent } =
+  const { orders, customers, products, branches, activeBranchId, createBackendOrder, transitionBackendOrder, progressBackendKitchen, payBackendOrder, cancelBackendOrder, ordersLoading, ordersError, reloadOrders, minimumDepositPercent } =
     useAdminStore();
   const { currentUser, hasPermission } = useAdminAuth();
   const { t, formatMoney, productName, language } = useI18n();
@@ -198,6 +188,35 @@ export function OrdersPage() {
     salesDateTo,
   ]);
 
+  const authorizedBranches = useMemo(() => {
+    const active = branches.filter((branch) => branch.active);
+    if (!currentUser) return active;
+    if (currentUser.hasGlobalBranchAccess || currentUser.allBranchesAccess || currentUser.role === 'owner') {
+      return active;
+    }
+    const allowedIds = new Set<string>([
+      ...(currentUser.authorizedBranchIds ?? []),
+      ...(currentUser.branchId ? [currentUser.branchId] : []),
+    ]);
+    const filtered = active.filter((branch) => allowedIds.has(branch.id));
+    return filtered.length > 0 ? filtered : active;
+  }, [branches, currentUser]);
+
+  const defaultOrderBranchId = useMemo(() => {
+    if (activeBranchId !== 'all' && authorizedBranches.some((b) => b.id === activeBranchId)) {
+      return activeBranchId;
+    }
+    if (currentUser?.branchId && authorizedBranches.some((b) => b.id === currentUser.branchId)) {
+      return currentUser.branchId;
+    }
+    return (
+      authorizedBranches.find((b) => b.type !== 'kitchen_hub')?.id ??
+      authorizedBranches[0]?.id ??
+      ''
+    );
+  }, [activeBranchId, authorizedBranches, currentUser?.branchId]);
+
+  const [draftBranchId, setDraftBranchId] = useState('');
   const [modalOpen, setModalOpen] = useState(searchParams.get('new') === '1');
   const [draftCustomerName, setDraftCustomerName] = useState('');
   const [draftCustomType, setDraftCustomType] = useState<CustomOrderType>('custom_cake');
@@ -568,6 +587,17 @@ export function OrdersPage() {
     0
   );
 
+  useEffect(() => {
+    if (
+      activeBranchId !== 'all' &&
+      authorizedBranches.some((b) => b.id === activeBranchId)
+    ) {
+      setDraftBranchId(activeBranchId);
+    } else if (!authorizedBranches.some((b) => b.id === draftBranchId)) {
+      setDraftBranchId(defaultOrderBranchId);
+    }
+  }, [activeBranchId, authorizedBranches, defaultOrderBranchId, draftBranchId]);
+
   const handleCreate = async () => {
     const resolvedName = draftCustomerName.trim();
     const validLines = draftLines.filter(
@@ -585,7 +615,7 @@ export function OrdersPage() {
           ? 'bulk'
           : 'custom';
 
-    const branchId = activeBranchId === 'all' ? currentUser?.branchId : activeBranchId;
+    const branchId = draftBranchId || defaultOrderBranchId;
     if (!branchId) { toast.push('Select an authorized branch before creating an order.', 'error'); return; }
     setCreatingOrder(true);
     try {
@@ -1318,14 +1348,28 @@ export function OrdersPage() {
       >
         <div className="space-y-4">
           <div className="grid sm:grid-cols-2 gap-4">
-            <div className="sm:col-span-2">
-              <Input
-                label="Customer / Event Organization Name"
-                placeholder="e.g. Fresh Event / Ethio Telecom Events"
-                value={draftCustomerName}
-                onChange={(e) => setDraftCustomerName(e.target.value)}
-              />
-            </div>
+            <Input
+              label="Customer / Event Organization Name"
+              placeholder="e.g. Fresh Event / Ethio Telecom Events"
+              value={draftCustomerName}
+              onChange={(e) => setDraftCustomerName(e.target.value)}
+            />
+            <Select
+              label="Branch"
+              value={draftBranchId}
+              onChange={(e) => setDraftBranchId(e.target.value)}
+              disabled={authorizedBranches.length <= 1}
+            >
+              {authorizedBranches.length === 0 ? (
+                <option value="">No authorized branches</option>
+              ) : (
+                authorizedBranches.map((branch) => (
+                  <option key={branch.id} value={branch.id}>
+                    {branch.name} ({branch.code})
+                  </option>
+                ))
+              )}
+            </Select>
             <Select
               label="Order Category"
               value={draftCustomType}

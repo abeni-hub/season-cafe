@@ -12,6 +12,7 @@ from apps.production.models import (
     ProductionConsumptionLine,
     Recipe,
     RecipeLine,
+    ShopRefill,
 )
 from apps.production.services import calculate_recipe_costing
 
@@ -313,3 +314,146 @@ class BatchConsumptionAdjustSerializer(serializers.Serializer):
 
 class BatchCancelSerializer(serializers.Serializer):
     reason = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class ShopRefillSerializer(serializers.ModelSerializer):
+    target_branch = BranchSummarySerializer(read_only=True)
+    target_branch_id = serializers.UUIDField(read_only=True)
+    source_branch = BranchSummarySerializer(read_only=True, allow_null=True)
+    source_branch_id = serializers.UUIDField(read_only=True, allow_null=True)
+    product_id = serializers.UUIDField(read_only=True)
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    variant_id = serializers.UUIDField(read_only=True)
+    variant_sku = serializers.CharField(source="variant.sku", read_only=True)
+    variant_name = serializers.CharField(source="variant.name", read_only=True)
+    batch_id = serializers.UUIDField(read_only=True, allow_null=True)
+    requested_by_name = serializers.CharField(
+        source="requested_by.full_name",
+        read_only=True,
+        default="",
+    )
+    handed_over_by_name = serializers.CharField(
+        source="handed_over_by.full_name",
+        read_only=True,
+        default="",
+    )
+    confirmed_by_name = serializers.CharField(
+        source="confirmed_by.full_name",
+        read_only=True,
+        default="",
+    )
+
+    class Meta:
+        model = ShopRefill
+        fields = (
+            "id",
+            "reference",
+            "idempotency_key",
+            "target_branch",
+            "target_branch_id",
+            "source_branch",
+            "source_branch_id",
+            "product_id",
+            "product_name",
+            "variant_id",
+            "variant_sku",
+            "variant_name",
+            "requested_quantity",
+            "dispatched_quantity",
+            "confirmed_quantity",
+            "variance_quantity",
+            "status",
+            "batch_id",
+            "requested_by_name",
+            "handed_over_by_name",
+            "confirmed_by_name",
+            "note",
+            "variance_note",
+            "dispatched_at",
+            "received_at",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = fields
+
+
+class ShopRefillCreateSerializer(serializers.Serializer):
+    target_branch_id = serializers.PrimaryKeyRelatedField(
+        queryset=Branch.objects.filter(is_active=True),
+        source="target_branch",
+    )
+    source_branch_id = serializers.PrimaryKeyRelatedField(
+        queryset=Branch.objects.filter(is_active=True),
+        source="source_branch",
+        required=False,
+        allow_null=True,
+    )
+    product_id = serializers.PrimaryKeyRelatedField(
+        queryset=Product.objects.filter(is_active=True),
+        source="product",
+        required=False,
+        allow_null=True,
+    )
+    variant_id = serializers.PrimaryKeyRelatedField(
+        queryset=ProductVariant.objects.filter(is_active=True),
+        source="variant",
+        required=False,
+        allow_null=True,
+    )
+    quantity = serializers.DecimalField(max_digits=12, decimal_places=3)
+    note = serializers.CharField(required=False, allow_blank=True, default="")
+    idempotency_key = serializers.CharField(max_length=128, required=False, allow_blank=True)
+
+
+class ShopRefillDispatchSerializer(serializers.Serializer):
+    source_branch_id = serializers.PrimaryKeyRelatedField(
+        queryset=Branch.objects.filter(is_active=True),
+        source="source_branch",
+    )
+    bake_fresh = serializers.BooleanField(default=False)
+    consume_recipe = serializers.BooleanField(default=True)
+    dispatched_quantity = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=3,
+        required=False,
+        allow_null=True,
+    )
+    note = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class ShopRefillDirectDispatchSerializer(serializers.Serializer):
+    source_branch_id = serializers.PrimaryKeyRelatedField(
+        queryset=Branch.objects.filter(is_active=True),
+        source="source_branch",
+    )
+    target_branch_id = serializers.PrimaryKeyRelatedField(
+        queryset=Branch.objects.filter(is_active=True),
+        source="target_branch",
+    )
+    product_id = serializers.PrimaryKeyRelatedField(
+        queryset=Product.objects.filter(is_active=True),
+        source="product",
+        required=False,
+        allow_null=True,
+    )
+    variant_id = serializers.PrimaryKeyRelatedField(
+        queryset=ProductVariant.objects.filter(is_active=True),
+        source="variant",
+        required=False,
+        allow_null=True,
+    )
+    quantity = serializers.DecimalField(max_digits=12, decimal_places=3)
+    bake_fresh = serializers.BooleanField(default=True)
+    consume_recipe = serializers.BooleanField(default=True)
+    note = serializers.CharField(required=False, allow_blank=True, default="")
+    idempotency_key = serializers.CharField(max_length=128, required=False, allow_blank=True)
+
+
+class ShopRefillConfirmSerializer(serializers.Serializer):
+    confirmed_quantity = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=3,
+        required=False,
+        allow_null=True,
+    )
+    variance_note = serializers.CharField(required=False, allow_blank=True, default="")

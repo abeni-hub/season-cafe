@@ -104,6 +104,7 @@ export function resolveDefaultPortalRoute(
 ): string {
   if (!user) return `${base}/login`;
   const perms = new Set(user.effectivePermissions ?? []);
+  if (base === '/bms' && perms.has('dashboard.view')) return base;
   if (user.backendRole === 'production_staff') return `${base}/kitchen`;
   if (user.backendRole === 'inventory_staff') return `${base}/inventory`;
   if (user.backendRole === 'cashier') return `${base}/pos`;
@@ -117,6 +118,46 @@ export function resolveDefaultPortalRoute(
   if (user.role === 'kitchen') return `${base}/kitchen`;
   if (user.role === 'cafe') return `${base}/pos`;
   return base;
+}
+
+export function canAccessPortalRoute(
+  user: Pick<AdminUser, 'effectivePermissions'> | null | undefined,
+  pathname: string
+): boolean {
+  if (!user || !pathname.startsWith('/bms') || pathname === '/bms/login') return false;
+  const perms = new Set(user.effectivePermissions ?? []);
+  const segment = pathname.slice('/bms'.length).replace(/^\/+/, '').split('/')[0] ?? '';
+  switch (segment) {
+    case '':
+      return perms.has('dashboard.view');
+    case 'pos':
+      return perms.has('pos.use');
+    case 'kitchen':
+      return perms.has('kitchen.view');
+    case 'orders':
+      return perms.has('orders.view');
+    case 'production':
+      return perms.has('production.view');
+    case 'products':
+    case 'recipes':
+      return perms.has('products.view');
+    case 'inventory':
+      return perms.has('inventory.view');
+    case 'finance':
+      return perms.has('finance.view') || perms.has('payments.view') || perms.has('expenses.manage');
+    case 'reports':
+      return perms.has('reports.view');
+    case 'branches':
+    case 'staff':
+      return perms.has('employees.manage');
+    case 'content':
+      return perms.has('website.manage');
+    case 'activity':
+    case 'settings':
+      return true;
+    default:
+      return false;
+  }
 }
 
 export const authApi = {

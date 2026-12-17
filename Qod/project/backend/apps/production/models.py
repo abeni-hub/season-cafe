@@ -222,3 +222,106 @@ class ProductionConsumptionLine(UUIDModel, TimestampedModel):
 
     def __str__(self) -> str:
         return f"{self.batch.reference} · {self.material.name}: {self.actual_quantity}"
+
+
+class ShopRefillStatus(models.TextChoices):
+    REQUESTED = "requested", "Requested"
+    READY_FOR_SHOP = "ready_for_shop", "Ready for Shop"
+    RECEIVED_AT_SHOP = "received_at_shop", "Received at Shop"
+    CANCELLED = "cancelled", "Cancelled"
+
+
+class ShopRefill(UUIDModel, TimestampedModel):
+    """Cross-branch refill request, kitchen dispatch, and POS shelf confirmation handover."""
+
+    reference = models.CharField(max_length=32, unique=True)
+    idempotency_key = models.CharField(max_length=128, unique=True, null=True, blank=True)
+    target_branch = models.ForeignKey(
+        "branches.Branch",
+        on_delete=models.PROTECT,
+        related_name="incoming_shop_refills",
+    )
+    source_branch = models.ForeignKey(
+        "branches.Branch",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="outgoing_shop_refills",
+    )
+    product = models.ForeignKey(
+        "catalog.Product",
+        on_delete=models.PROTECT,
+        related_name="shop_refills",
+    )
+    variant = models.ForeignKey(
+        "catalog.ProductVariant",
+        on_delete=models.PROTECT,
+        related_name="shop_refills",
+    )
+    requested_quantity = models.DecimalField(
+        max_digits=12,
+        decimal_places=3,
+        validators=[MinValueValidator(Decimal("0.001"))],
+    )
+    dispatched_quantity = models.DecimalField(
+        max_digits=12,
+        decimal_places=3,
+        default=Decimal("0.000"),
+        validators=[MinValueValidator(Decimal("0.000"))],
+    )
+    confirmed_quantity = models.DecimalField(
+        max_digits=12,
+        decimal_places=3,
+        null=True,
+        blank=True,
+    )
+    variance_quantity = models.DecimalField(
+        max_digits=12,
+        decimal_places=3,
+        null=True,
+        blank=True,
+    )
+    status = models.CharField(
+        max_length=24,
+        choices=ShopRefillStatus.choices,
+        default=ShopRefillStatus.REQUESTED,
+        db_index=True,
+    )
+    batch = models.ForeignKey(
+        ProductionBatch,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="shop_refills",
+    )
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="requested_shop_refills",
+    )
+    handed_over_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="dispatched_shop_refills",
+    )
+    confirmed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="confirmed_shop_refills",
+    )
+    note = models.TextField(blank=True)
+    variance_note = models.TextField(blank=True)
+    dispatched_at = models.DateTimeField(null=True, blank=True)
+    received_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+
+    def __str__(self) -> str:
+        return f"{self.reference} · {self.variant} -> {self.target_branch.code} ({self.status})"

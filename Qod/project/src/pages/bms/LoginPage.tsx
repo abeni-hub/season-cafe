@@ -3,7 +3,7 @@ import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { AlertCircle, ArrowLeft, KeyRound, MailCheck } from 'lucide-react';
 import { BrandLogo } from '@/components/shared/BrandLogo';
 import { Button, Card, Input, Modal, Spinner, useToast } from '@/components/ui';
-import { resolveDefaultPortalRoute, useAdminAuth } from '@/admin/auth';
+import { canAccessPortalRoute, resolveDefaultPortalRoute, useAdminAuth } from '@/admin/auth';
 import { useI18n } from '@/admin/i18n';
 import { extractErrorMessage } from '@/services/http';
 
@@ -40,12 +40,11 @@ export function BmsLoginPage() {
 
   if (currentUser) {
     const nextPath = (location.state as { from?: string } | null)?.from;
-    return (
-      <Navigate
-        to={nextPath && nextPath !== '/bms/login' ? nextPath : resolveDefaultPortalRoute(currentUser, '/bms')}
-        replace
-      />
-    );
+    const safeTarget =
+      nextPath && canAccessPortalRoute(currentUser, nextPath)
+        ? nextPath
+        : resolveDefaultPortalRoute(currentUser, '/bms');
+    return <Navigate to={safeTarget} replace />;
   }
 
   const handleSubmit = async (event: FormEvent) => {
@@ -63,12 +62,11 @@ export function BmsLoginPage() {
         return;
       }
       const nextPath = (location.state as { from?: string } | null)?.from;
-      navigate(
-        nextPath && nextPath !== '/bms/login'
+      const safeTarget =
+        nextPath && canAccessPortalRoute(res.user, nextPath)
           ? nextPath
-          : resolveDefaultPortalRoute(res.user, '/bms'),
-        { replace: true }
-      );
+          : resolveDefaultPortalRoute(res.user, '/bms');
+      navigate(safeTarget, { replace: true });
     } finally {
       setWorking(false);
     }

@@ -420,18 +420,28 @@ export interface ShopHandover {
   id: string;
   reference: string;
   productId?: string;
+  variantId?: string;
+  variantName?: string;
   batchId?: string;
   productName: string;
+  targetBranchId?: string;
+  targetBranchCode?: string;
+  targetBranchName?: string;
+  sourceBranchId?: string;
+  sourceBranchCode?: string;
+  sourceBranchName?: string;
   producedQty: number;
   confirmedQty?: number;
   varianceQty?: number;
-  status: 'requested' | 'ready_for_shop' | 'received_at_shop';
+  status: 'requested' | 'ready_for_shop' | 'received_at_shop' | 'cancelled';
   producedAt: string;
+  dispatchedAt?: string;
   receivedAt?: string;
   requestedBy?: string;
   handedOverBy?: string;
   confirmedBy?: string;
   varianceNote?: string;
+  note?: string;
 }
 
 export interface AdminNotification {

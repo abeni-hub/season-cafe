@@ -11,7 +11,7 @@ import {
   resetHttpClientDefaults,
   writeStoredTokens,
 } from '../src/services/http.ts';
-import { authApi, resolveDefaultPortalRoute } from '../src/services/authApi.ts';
+import { authApi, canAccessPortalRoute, resolveDefaultPortalRoute } from '../src/services/authApi.ts';
 
 function createMemoryStorage() {
   const map = new Map();
@@ -214,6 +214,21 @@ test('authApi maps backend roles, permissions, and portal routes accurately', as
       '/bms'
     ),
     '/bms/inventory'
+  );
+  assert.equal(
+    resolveDefaultPortalRoute(
+      { role: 'cafe', backendRole: 'cashier', effectivePermissions: ['dashboard.view', 'pos.use', 'payments.view'] },
+      '/bms'
+    ),
+    '/bms'
+  );
+  assert.equal(
+    canAccessPortalRoute({ effectivePermissions: ['dashboard.view', 'pos.use', 'payments.view'] }, '/bms/staff'),
+    false
+  );
+  assert.equal(
+    canAccessPortalRoute({ effectivePermissions: ['dashboard.view', 'pos.use', 'payments.view'] }, '/bms/finance'),
+    true
   );
   assert.deepEqual(readStoredTokens(), { access: 'acc-jwt', refresh: 'ref-jwt' });
 

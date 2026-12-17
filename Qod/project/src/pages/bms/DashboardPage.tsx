@@ -60,7 +60,11 @@ export function DashboardPage() {
 
   const authRole = currentUser?.role ?? 'cafe';
   const scopedBranchId =
-    authRole === 'owner' ? activeBranchId : (currentUser?.branchId ?? activeBranchId);
+    currentUser?.hasGlobalBranchAccess ||
+    currentUser?.allBranchesAccess ||
+    authRole === 'owner'
+      ? activeBranchId
+      : (currentUser?.branchId ?? activeBranchId);
   const canViewFinancials = hasPermission('finance.view') || hasPermission('reports.view');
   const canUseDashboardApi =
     hasPermission('dashboard.view') || hasPermission('reports.view') || hasPermission('finance.view');

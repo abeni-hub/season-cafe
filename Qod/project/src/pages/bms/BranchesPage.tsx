@@ -79,9 +79,8 @@ export function BranchesPage() {
     activeBranchId,
     setActiveBranch,
     products,
-    inventory,
+    inventoryStockRows,
     orders,
-    branchStocks,
     staffAttendance,
     createBranch,
     updateBranch,
@@ -274,13 +273,13 @@ export function BranchesPage() {
     }
   };
 
-  const handleTransferToBranch = () => {
+  const handleTransferToBranch = async () => {
     const qty = Number(sendQty);
     if (!Number.isFinite(qty) || qty <= 0) {
       toast.push('Enter a positive quantity.', 'error');
       return;
     }
-    const res = transferProductToBranch({
+    const res = await transferProductToBranch({
       productId: sendProductId,
       toBranchId: sendBranchId,
       quantity: qty,
@@ -295,14 +294,15 @@ export function BranchesPage() {
     toast.push('Stock dispatched to branch', 'success');
   };
 
-  const getBranchProductQty = (branch: Branch, productId: string): number => {
-    const branchQty = branchStocks[branch.id]?.[productId];
-    if (typeof branchQty === 'number') return branchQty;
-    const fin = inventory.find((i) => i.id === `fin-${productId}`);
-    if (branch.type === 'kitchen_hub') return fin?.homeQty ?? 0;
-    if (branch.code === 'BOLE') return fin?.cafeQty ?? 0;
-    return 0;
-  };
+  const getBranchProductQty = (branch: Branch, productId: string): number =>
+    inventoryStockRows
+      .filter(
+        (row) =>
+          row.kind === 'finished_product' &&
+          row.branchId === branch.id &&
+          row.itemId === productId
+      )
+      .reduce((sum, row) => sum + row.quantity, 0);
 
   return (
     <div>
@@ -749,7 +749,7 @@ export function BranchesPage() {
             <Button variant="ghost" onClick={() => setSendOpen(false)}>
               {t('action.cancel')}
             </Button>
-            <Button icon={<ArrowRightLeft className="w-4 h-4" />} onClick={handleTransferToBranch}>
+            <Button icon={<ArrowRightLeft className="w-4 h-4" />} onClick={() => void handleTransferToBranch()}>
               {t('action.transfer')}
             </Button>
           </>
@@ -773,10 +773,12 @@ export function BranchesPage() {
             onChange={(e) => setSendProductId(e.target.value)}
           >
             {products.map((p) => {
-              const homeQty = inventory.find((i) => i.id === `fin-${p.id}`)?.homeQty ?? 0;
+              const totalStock = inventoryStockRows
+                .filter((row) => row.kind === 'finished_product' && row.itemId === p.id)
+                .reduce((sum, row) => sum + row.quantity, 0);
               return (
                 <option key={p.id} value={p.id}>
-                  {productName(p)} (Home Bakery: {homeQty})
+                  {productName(p)} (Total available: {totalStock})
                 </option>
               );
             })}

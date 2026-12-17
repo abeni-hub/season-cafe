@@ -71,7 +71,6 @@ export function ProductsManagePage() {
     inventoryStockRows,
     branches,
     activeBranchId,
-    availableProductStock,
     createProduct,
     updateProduct,
     deleteProduct,
@@ -315,8 +314,9 @@ export function ProductsManagePage() {
             });
           }
         }
-        await Promise.all([reloadRecipes(), reloadProducts()]);
+        await reloadRecipes();
       }
+      await Promise.all([reloadProducts(), reloadInventory()]);
 
       setModalOpen(false);
       toast.push(
@@ -446,9 +446,24 @@ export function ProductsManagePage() {
 
       <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
         {products.map((p) => {
-          const homeStock = availableProductStock(p.id, 'home_bakery');
-          const cafeStock = availableProductStock(p.id, 'cafe');
           const recipe = recipesByProductId.get(p.id);
+          const visibleBranches =
+            activeBranchId === 'all'
+              ? branches
+              : branches.filter((br) => br.id === activeBranchId);
+          const branchStockText = visibleBranches
+            .map((br) => {
+              const qty = inventoryStockRows
+                .filter(
+                  (row) =>
+                    row.kind === 'finished_product' &&
+                    row.branchId === br.id &&
+                    row.itemId === p.id
+                )
+                .reduce((sum, row) => sum + row.quantity, 0);
+              return `${br.name}: ${qty}`;
+            })
+            .join(' · ');
 
           return (
             <Card key={p.id} className="overflow-hidden flex flex-col">
@@ -499,7 +514,7 @@ export function ProductsManagePage() {
                     )}
                   </div>
                   <p className="mt-1 text-[11px] text-charcoal-soft tabular-nums">
-                    {t('location.home_bakery')}: {homeStock} · {t('location.cafe')}: {cafeStock}
+                    {branchStockText || 'No branch stock recorded'}
                   </p>
                 </div>
 

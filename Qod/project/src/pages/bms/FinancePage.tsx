@@ -84,6 +84,16 @@ export function FinancePage() {
   const expenseIdempotencyKey = useRef<string | null>(null);
 
   const canAddExpense = hasPermission('expenses.manage');
+  const canViewPayments = hasPermission('finance.view') || hasPermission('payments.view');
+  const canViewExpenses =
+    hasPermission('finance.view') || hasPermission('expenses.manage') || hasPermission('reports.view');
+  const canViewReports = hasPermission('finance.view') || hasPermission('reports.view');
+
+  useEffect(() => {
+    if (!canViewExpenses && tab === 'expenses') {
+      setTab('payments');
+    }
+  }, [canViewExpenses, tab]);
 
   useEffect(() => {
     if (activeBranchId !== 'all') {
@@ -104,10 +114,6 @@ export function FinancePage() {
     const load = async () => {
       setFinanceLoading(true);
       setFinanceError(null);
-      const canViewPayments = hasPermission('finance.view') || hasPermission('payments.view');
-      const canViewExpenses =
-        canViewPayments || hasPermission('expenses.manage') || hasPermission('reports.view');
-      const canViewReports = hasPermission('finance.view') || hasPermission('reports.view');
       const scopedBranch = activeBranchId === 'all' ? undefined : activeBranchId;
 
       const seriesReq = !canViewReports
@@ -163,7 +169,7 @@ export function FinancePage() {
     return () => {
       active = false;
     };
-  }, [currentUser?.id, activeBranchId, seriesMode, financeRefresh, hasPermission]);
+  }, [currentUser?.id, activeBranchId, seriesMode, financeRefresh, canViewPayments, canViewExpenses, canViewReports]);
 
   const metrics = financialSummary?.summary;
   const summary = {
@@ -438,35 +444,52 @@ export function FinancePage() {
       )}
 
       {/* Compact Key Summary Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <StatCard
-          label={t('finance.card.revenue')}
-          value={financialSummary ? formatEtb(summary.totalRevenue) : '—'}
-          icon={<Wallet className="w-4 h-4" />}
-          tone="positive"
-        />
-        <StatCard
-          label={t('finance.card.expenses')}
-          value={financialSummary ? formatEtb(summary.totalExpenses) : '—'}
-          icon={<ArrowDownCircle className="w-4 h-4" />}
-          tone="negative"
-        />
-        <StatCard
-          label={t('finance.card.balancesDue')}
-          value={outstanding ? formatEtb(summary.receivables) : '—'}
-          icon={<HandCoins className="w-4 h-4" />}
-          tone={summary.receivables > 0 ? 'warning' : 'positive'}
-        />
-        <StatCard
-          label={t('finance.card.netProfit')}
-          value={financialSummary ? formatEtb(summary.netProfit) : '—'}
-          icon={<Wallet className="w-4 h-4" />}
-          tone={summary.netProfit >= 0 ? 'positive' : 'negative'}
-        />
-      </div>
+      {canViewReports ? (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <StatCard
+            label={t('finance.card.revenue')}
+            value={financialSummary ? formatEtb(summary.totalRevenue) : '—'}
+            icon={<Wallet className="w-4 h-4" />}
+            tone="positive"
+          />
+          <StatCard
+            label={t('finance.card.expenses')}
+            value={financialSummary ? formatEtb(summary.totalExpenses) : '—'}
+            icon={<ArrowDownCircle className="w-4 h-4" />}
+            tone="negative"
+          />
+          <StatCard
+            label={t('finance.card.balancesDue')}
+            value={outstanding ? formatEtb(summary.receivables) : '—'}
+            icon={<HandCoins className="w-4 h-4" />}
+            tone={summary.receivables > 0 ? 'warning' : 'positive'}
+          />
+          <StatCard
+            label={t('finance.card.netProfit')}
+            value={financialSummary ? formatEtb(summary.netProfit) : '—'}
+            icon={<Wallet className="w-4 h-4" />}
+            tone={summary.netProfit >= 0 ? 'positive' : 'negative'}
+          />
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-3.5">
+          <StatCard
+            label={t('finance.card.revenue')}
+            value={formatEtb(filteredReceiptTotalEtb)}
+            icon={<Wallet className="w-4 h-4" />}
+            tone="positive"
+          />
+          <StatCard
+            label={t('finance.card.balancesDue')}
+            value={outstanding ? formatEtb(summary.receivables) : '—'}
+            icon={<HandCoins className="w-4 h-4" />}
+            tone={summary.receivables > 0 ? 'warning' : 'positive'}
+          />
+        </div>
+      )}
 
       {/* Two Side-by-Side Data Panels on Wide Screen */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      {canViewReports && <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card className="p-5 flex flex-col">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             <div>
@@ -601,7 +624,7 @@ export function FinancePage() {
             </div>
           </div>
         </Card>
-      </div>
+      </div>}
 
       {/* Bottom Tabs: Receipts & Expenses */}
       <div>
@@ -609,10 +632,14 @@ export function FinancePage() {
           <Tabs
             tabs={[
               { id: 'payments', label: `${t('finance.tab.sales')} (${receiptRows.length})` },
-              {
-                id: 'expenses',
-                label: `${t('finance.tab.expenses')} (${apiExpenses.filter((e) => activeBranchId === 'all' || e.branchId === activeBranchId).length})`,
-              },
+              ...(canViewExpenses
+                ? [
+                    {
+                      id: 'expenses',
+                      label: `${t('finance.tab.expenses')} (${apiExpenses.filter((e) => activeBranchId === 'all' || e.branchId === activeBranchId).length})`,
+                    },
+                  ]
+                : []),
             ]}
             active={tab}
             onChange={(value) => setTab(value as 'payments' | 'expenses')}

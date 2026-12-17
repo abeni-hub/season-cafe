@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { Navigate, Outlet, useLocation } from 'react-router-dom';
+import { Link, Navigate, Outlet, useLocation } from 'react-router-dom';
 import { I18nProvider, useI18n } from '@/admin/i18n';
 import { Spinner } from '@/components/ui';
 import {
@@ -15,7 +15,12 @@ import {
   type CreateErpUserInput,
   type UpdateErpUserInput,
 } from '@/services/accountsApi';
-import { authApi, resolveDefaultPortalRoute, type PermissionCatalogDto } from '@/services/authApi';
+import {
+  authApi,
+  canAccessPortalRoute,
+  resolveDefaultPortalRoute,
+  type PermissionCatalogDto,
+} from '@/services/authApi';
 import {
   ApiError,
   clearStoredTokens,
@@ -495,7 +500,11 @@ export function RequirePermission({
 }
 
 export function PermissionDenied() {
+  const { currentUser } = useAdminAuth();
   const { t } = useI18n();
+  const location = useLocation();
+  const base = location.pathname.startsWith('/admin') ? '/admin' : '/bms';
+  const homePath = resolveDefaultPortalRoute(currentUser, base);
   return (
     <div className="min-h-[50vh] flex items-center justify-center p-6">
       <div className="max-w-md text-center bg-white border border-beige-200 rounded-card shadow-soft p-8">
@@ -503,6 +512,14 @@ export function PermissionDenied() {
           {t('error.unauthorized')}
         </h1>
         <p className="mt-2 text-sm text-charcoal-muted">{t('brand.roleView')}</p>
+        {currentUser && (
+          <Link
+            to={homePath}
+            className="mt-5 inline-flex items-center justify-center rounded-xl bg-green-900 px-4 py-2 text-sm font-medium text-cream-100 hover:bg-green-800 transition-colors"
+          >
+            Go to Dashboard
+          </Link>
+        )}
       </div>
     </div>
   );
@@ -532,4 +549,4 @@ function I18nBridgeOutlet() {
   return <Outlet />;
 }
 
-export { resolveDefaultPortalRoute };
+export { canAccessPortalRoute, resolveDefaultPortalRoute };

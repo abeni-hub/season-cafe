@@ -455,3 +455,78 @@ def test_insufficient_ingredients_rollback_waste_adjustments_cancel_and_isolatio
         ).status_code
         == 403
     )
+
+
+def test_shop_refill_request_dispatch_and_confirm_updates_pos_stock(prod_env):
+    hq = prod_env["hq"]
+    bole = prod_env["bole"]
+    cake = prod_env["cake"]
+    variant = prod_env["cake_variant"]
+    hq_baker = prod_env["hq_baker"]
+    bole_cashier = prod_env["bole_cashier"]
+
+    baker_client = APIClient()
+    baker_client.force_authenticate(user=hq_baker)
+    cashier_client = APIClient()
+    cashier_client.force_authenticate(user=bole_cashier)
+
+    # Fresh system has zero refill handovers
+    empty_refills = cashier_client.get("/api/v1/production/refills/")
+    assert empty_refills.status_code == 200
+    assert empty_refills.json()["results"] == []
+
+    # 1. Cashier at Bole requests 15 cakes for shelf refill (no source branch fixed yet)
+    req_resp = cashier_client.post(
+        "/api/v1/production/refills/",
+        {
+            "target_branch_id": str(bole.id),
+            "product_id": str(cake.id),
+            "quantity": "15",
+            "note": "Bole morning display refill",
+        },
+        format="json",
+    )
+    assert req_resp.status_code == 201
+    refill_id = req_resp.json()["id"]
+    assert req_resp.json()["status"] == "requested"
+
+    # Kitchen baker at HQ sees the open request
+    baker_list = baker_client.get("/api/v1/production/refills/")
+    assert baker_list.status_code == 200
+    assert any(row["id"] == refill_id for row in baker_list.json()["results"])
+
+    # 2. Sending from stock fails when HQ stock is 0
+    bad_dispatch = baker_client.post(
+        f"/api/v1/production/refills/{refill_id}/dispatch/",
+        {"source_branch_id": str(hq.id), "bake_fresh": False},
+        format="json",
+    )
+    assert bad_dispatch.status_code == 400
+
+    # 3. Kitchen bakes fresh & dispatches from HQ without requiring negative stock
+    dispatch_resp = baker_client.post(
+        f"/api/v1/production/refills/{refill_id}/dispatch/",
+        {"source_branch_id": str(hq.id), "bake_fresh": True, "consume_recipe": False},
+        format="json",
+    )
+    assert dispatch_resp.status_code == 200
+    assert dispatch_resp.json()["status"] == "ready_for_shop"
+    assert dispatch_resp.json()["dispatched_quantity"] == "15.000"
+
+    # HQ stock remains 0 (baked + transferred out to transit), Bole not yet credited until confirmed
+    assert not FinishedProductStock.objects.filter(branch=bole, variant=variant).exists()
+
+    # 4. Cashier confirms 15 received at Bole -> FinishedProductStock and POS search immediately reflect 15
+    confirm_resp = cashier_client.post(
+        f"/api/v1/production/refills/{refill_id}/confirm-receipt/",
+        {"confirmed_quantity": "15"},
+        format="json",
+    )
+    assert confirm_resp.status_code == 200
+    assert confirm_resp.json()["status"] == "received_at_shop"
+    assert FinishedProductStock.objects.get(branch=bole, variant=variant).quantity == Decimal("15.000")
+
+    pos_resp = cashier_client.get(f"/api/v1/orders/pos/products/?branch_id={bole.id}")
+    assert pos_resp.status_code == 200
+    cake_pos = next(item for item in pos_resp.json() if item["product_id"] == str(cake.id))
+    assert Decimal(cake_pos["stock_quantity"]) == Decimal("15.000")

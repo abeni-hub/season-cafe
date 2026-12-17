@@ -7,6 +7,7 @@ import { catalogApi, type CatalogCategory } from '@/services/catalogApi';
 import { inventoryApi, type InventoryMovement, type InventoryStockRow, type InventoryTransfer, type LowStockResult, type RawMaterial } from '@/services/inventoryApi';
 import { purchasingApi, type SupplierPaymentRecord } from '@/services/purchasingApi';
 import { ordersApi, type OrderCreateInput } from '@/services/ordersApi';
+import { productionApi } from '@/services/productionApi';
 import { extractErrorMessage } from '@/services/http';
 import {
   applyFifoAddition,
@@ -208,6 +209,8 @@ interface StoreValue {
   recipes: Recipe[];
   requests: MaterialRequest[];
   handovers: ShopHandover[];
+  handoversLoading: boolean;
+  reloadRefills: () => Promise<void>;
   batches: ProductionBatch[];
   suppliers: Supplier[];
   purchaseOrders: PurchaseOrder[];
@@ -263,10 +266,29 @@ interface StoreValue {
     }
   ) => ActionResult;
   completeBatch: (productId: string, batchQty: number, consumeRecipe: boolean) => SaleResult;
-  requestShopRefill: (input: { productId: string; quantity: number; note?: string }) => SaleResult;
-  dispatchShopHandover: (handoverId: string, bakeFresh?: boolean) => ActionResult;
-  submitHandover: (input: { productId: string; producedQty: number; consumeRecipe: boolean; batchId?: string }) => SaleResult;
-  confirmShopReceipt: (id: string, confirmedQty?: number, note?: string) => ActionResult;
+  requestShopRefill: (input: {
+    productId: string;
+    variantId?: string;
+    quantity: number;
+    targetBranchId?: string;
+    sourceBranchId?: string;
+    note?: string;
+  }) => Promise<SaleResult>;
+  dispatchShopHandover: (
+    handoverId: string,
+    bakeFresh?: boolean,
+    sourceBranchId?: string,
+    consumeRecipe?: boolean
+  ) => Promise<ActionResult>;
+  submitHandover: (input: {
+    productId: string;
+    producedQty: number;
+    consumeRecipe: boolean;
+    targetBranchId?: string;
+    sourceBranchId?: string;
+    batchId?: string;
+  }) => Promise<SaleResult>;
+  confirmShopReceipt: (id: string, confirmedQty?: number, note?: string) => Promise<ActionResult>;
   createMaterialRequest: (lines: MaterialRequestLine[], reason?: string) => MaterialRequest;
   decideRequest: (id: string, decision: 'issued' | 'declined', note?: string) => ActionResult;
   adjustInventory: (id: string, location: InventoryLocation, delta: number, reason: string, reasonCode?: AdminMovementReason) => void;
@@ -331,9 +353,10 @@ interface StoreValue {
   transferProductToBranch: (input: {
     productId: string;
     toBranchId: string;
+    fromBranchId?: string;
     quantity: number;
     note?: string;
-  }) => ActionResult;
+  }) => Promise<ActionResult>;
   setDailyTargetEtb: (targetEtb: number) => void;
   setMinimumDepositPercent: (percent: number) => void;
 }
@@ -362,6 +385,8 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
   const [apiCustomers, setApiCustomers] = useState<Customer[]>([]);
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [ordersError, setOrdersError] = useState<string | null>(null);
+  const [apiHandovers, setApiHandovers] = useState<ShopHandover[]>([]);
+  const [handoversLoading, setHandoversLoading] = useState(false);
   const [branches, setBranches] = useState<Branch[]>([]);
   const [branchesLoading, setBranchesLoading] = useState(false);
   const [branchesError, setBranchesError] = useState<string | null>(null);
@@ -549,6 +574,33 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
     setOrdersError(errors.length ? errors.join(' ') : null); setOrdersLoading(false);
   }, [currentUser, hasPermission]);
 
+  const reloadRefills = useCallback(async () => {
+    if (!currentUser) {
+      setApiHandovers([]);
+      return;
+    }
+    const canViewRefills = [
+      'production.view',
+      'handover.confirm',
+      'orders.receive_dispatch',
+      'pos.use',
+      'transfers.manage',
+      'inventory.view',
+    ].some((permission) => hasPermission(permission as Parameters<typeof hasPermission>[0]));
+    if (!canViewRefills) {
+      setApiHandovers([]);
+      return;
+    }
+    setHandoversLoading(true);
+    try {
+      setApiHandovers(await productionApi.listRefills());
+    } catch {
+      setApiHandovers([]);
+    } finally {
+      setHandoversLoading(false);
+    }
+  }, [currentUser, hasPermission]);
+
   const reloadStaffProfiles = useCallback(async () => {
     if (!currentUser || !hasPermission('employees.manage')) {
       setStaffAttendance([]);
@@ -575,6 +627,7 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
       setInventoryTransfers([]); setLowStock(null); setSuppliers([]);
       setPurchaseOrders([]); setSupplierPayments([]);
       setApiOrders([]); setApiCustomers([]); setOrdersError(null);
+      setApiHandovers([]);
       updateLedgerState((prev) => ({ ...prev, products: [], priceHistory: [] }));
       setProductCategories([]);
       setProductsError(null);
@@ -585,6 +638,7 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
     void reloadInventory();
     void reloadPurchasing();
     void reloadOrders();
+    void reloadRefills();
     if (hasPermission('employees.manage')) {
       void reloadStaffProfiles();
     } else {
@@ -593,6 +647,29 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
     // Reload when the user or their authorized branch/employee access changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [branchAccessKey]);
+
+  useEffect(() => {
+    if (!currentUser || typeof window === 'undefined') return;
+    let lastSyncAt = Date.now();
+    const syncOperationalState = () => {
+      const now = Date.now();
+      if (now - lastSyncAt < 8_000) return;
+      lastSyncAt = now;
+      void reloadProducts();
+      void reloadInventory();
+      void reloadOrders();
+      void reloadRefills();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') syncOperationalState();
+    };
+    window.addEventListener('focus', syncOperationalState);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('focus', syncOperationalState);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [currentUser, reloadProducts, reloadInventory, reloadOrders, reloadRefills]);
 
   const actor = currentUser?.fullName ?? 'Staff';
   const senderRole: AdminRole = currentUser?.role ?? 'owner';
@@ -663,18 +740,33 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
 
   const availableProductStock = useCallback(
     (productId: string, location: InventoryLocation, branchId?: string) => {
-      const item = state.inventory.find((i) => i.id === `fin-${productId}`);
-      if (!item) return 0;
-      const resolvedBranchId =
-        branchId ??
-        (location === 'home_bakery'
-          ? 'br-hq'
-          : state.activeBranchId !== 'all' ? state.activeBranchId : 'br-bole');
-      const branchStock = state.branchStocks?.[resolvedBranchId]?.[productId];
-      if (typeof branchStock === 'number') return branchStock;
-      return location === 'home_bakery' ? item.homeQty : item.cafeQty;
+      const resolvedBranchId = branchId
+        ? branchId
+        : location === 'home_bakery'
+          ? branches.find((b) => b.type === 'kitchen_hub' || b.code.toUpperCase() === 'HQ')?.id ??
+            (activeBranchIdState !== 'all' ? activeBranchIdState : undefined) ??
+            branches[0]?.id
+          : activeBranchIdState !== 'all' &&
+              branches.some(
+                (b) =>
+                  b.id === activeBranchIdState &&
+                  (b.type === 'cafe_branch' || b.type === 'combined')
+              )
+            ? activeBranchIdState
+            : currentUser?.branchId ??
+              branches.find((b) => b.type === 'cafe_branch' || b.type === 'combined')?.id ??
+              branches[0]?.id;
+      if (!resolvedBranchId) return 0;
+      return inventoryStockRows
+        .filter(
+          (row) =>
+            row.kind === 'finished_product' &&
+            row.branchId === resolvedBranchId &&
+            row.itemId === productId
+        )
+        .reduce((sum, row) => sum + row.quantity, 0);
     },
-    [state.activeBranchId, state.branchStocks, state.inventory]
+    [inventoryStockRows, branches, activeBranchIdState, currentUser?.branchId]
   );
 
   const runCompleteBatch = useCallback(
@@ -857,7 +949,7 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
       },
       priceHistory: state.priceHistory,
       orders: selectRoleSafeOrders(
-        [...apiOrders, ...state.orders.filter((order) => order.reference.startsWith('POS-'))],
+        apiOrders,
         senderRole,
         currentUser?.branchId,
         activeBranchIdState
@@ -866,7 +958,9 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
       fifoBatches: state.fifoBatches,
       recipes: state.recipes,
       requests: state.requests,
-      handovers: state.handovers,
+      handovers: apiHandovers,
+      handoversLoading,
+      reloadRefills,
       batches: state.batches,
       transfers: state.transfers,
       customers: apiCustomers,
@@ -1610,341 +1704,180 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
         return outcome;
       },
 
-      requestShopRefill: ({ productId, quantity, note }) => {
+      requestShopRefill: async ({ productId, variantId, quantity, targetBranchId, sourceBranchId, note }) => {
         const safeQty = Math.max(1, Math.round(quantity));
-        let outcome: SaleResult = { ok: false, error: 'Unable to request refill.' };
-        const now = new Date().toISOString();
-        updateLedgerState((prev) => {
-          const product = prev.products.find((p) => p.id === productId);
-          if (!product) {
-            outcome = { ok: false, error: 'Product not found.' };
-            return prev;
-          }
-          const fin = prev.inventory.find((i) => i.id === `fin-${product.id}`);
-          const ref = `SH-${2402 + prev.handovers.length}`;
-          const handover: ShopHandover = {
-            id: `sh-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-            reference: ref,
-            productId: product.id,
-            productName: product.name,
-            producedQty: safeQty,
-            status: 'requested',
-            producedAt: now,
-            requestedBy: actor,
-            varianceNote: note,
-          };
-          let next = { ...prev, handovers: [handover, ...prev.handovers] };
-          const homeAvail = fin?.homeQty ?? 0;
-          const msg = `${ref}: Café requests ${safeQty} × ${product.name} (${homeAvail > 0 ? `Home Bakery has ${homeAvail}` : 'needs baking'}).`;
-          next = pushNotif(next, 'kitchen', 'Café shelf refill requested', msg, '/bms/production', 'urgent');
-          next = pushNotif(next, 'owner', 'Café shelf refill requested', msg, '/bms/production', 'urgent');
-          maybeChime('urgent');
-          next = pushActivity(next, 'requested shelf refill', `${ref}: ${safeQty} × ${product.name}`);
-          outcome = {
+        const product = state.products.find((p) => p.id === productId);
+        const resolvedVariantId =
+          variantId ??
+          product?.variants?.find((v) => v.isDefault && v.isActive)?.id ??
+          product?.variants?.find((v) => v.isActive)?.id;
+        const resolvedTargetBranch =
+          targetBranchId ??
+          (activeBranchIdState !== 'all' ? activeBranchIdState : undefined) ??
+          currentUser?.branchId ??
+          branches.find((b) => b.type === 'cafe_branch' || b.type === 'combined')?.id ??
+          branches[0]?.id;
+        if (!resolvedTargetBranch) {
+          return { ok: false, error: 'Select a target branch before requesting a refill.' };
+        }
+        if (!product) {
+          return { ok: false, error: 'Product not found.' };
+        }
+        try {
+          const created = await productionApi.createRefillRequest({
+            targetBranchId: resolvedTargetBranch,
+            sourceBranchId: sourceBranchId || undefined,
+            productId,
+            variantId: resolvedVariantId,
+            quantity: safeQty,
+            note,
+          });
+          setApiHandovers((prev) => [created, ...prev.filter((item) => item.id !== created.id)]);
+          void reloadRefills();
+          return {
             ok: true,
             order: {
-              id: handover.id,
-              reference: ref,
+              id: created.id,
+              reference: created.reference,
               kind: 'regular',
               status: 'inquiry',
-              customerName: 'Café Shelf Refill',
+              branchId: resolvedTargetBranch,
+              customerName: `${created.targetBranchName || 'Café'} Shelf Refill`,
               lines: [orderLine(product, safeQty, 0)],
               totalCents: safeQty * product.price * 100,
               paidCents: 0,
               prepMinutes: 0,
               slaMinutes: 0,
-              createdAt: now,
+              createdAt: created.producedAt,
               sourceLocation: 'cafe',
             },
           };
-          return next;
-        });
-        return outcome;
+        } catch (err) {
+          return { ok: false, error: extractErrorMessage(err, 'Unable to submit refill request.') };
+        }
       },
 
-      dispatchShopHandover: (handoverId, bakeFresh = false) => {
-        let outcome: ActionResult = { ok: false, error: 'Handover request not found.' };
-        const now = new Date().toISOString();
-        updateLedgerState((prev) => {
-          const handover = prev.handovers.find((h) => h.id === handoverId);
-          if (!handover || handover.status !== 'requested') {
-            outcome = { ok: false, error: 'Refill request is not pending dispatch.' };
-            return prev;
-          }
-          const product = prev.products.find(
-            (p) => p.id === handover.productId || p.name === handover.productName
-          );
-          if (!product) {
-            outcome = { ok: false, error: 'Product not found.' };
-            return prev;
-          }
-          let next = prev;
-          let bakedBatchId: string | undefined;
-          if (bakeFresh) {
-            const batchRes = runCompleteBatch(next, product.id, handover.producedQty, true);
-            if (!batchRes.ok) {
-              outcome = { ok: false, error: batchRes.error };
-              return prev;
-            }
-            bakedBatchId = batchRes.batch.id;
-            next = batchRes.state;
-          }
-
-          const fin = next.inventory.find((i) => i.id === `fin-${product.id}`);
-          const homeAvail = fin?.homeQty ?? 0;
-          if (!bakeFresh && homeAvail < handover.producedQty) {
-            outcome = {
-              ok: false,
-              error: `Home Bakery only has ${homeAvail} × ${product.name}. Use Bake & Send instead.`,
-            };
-            return prev;
-          }
-
-          next = applyFifoConsumption(next, {
-            itemId: `fin-${product.id}`,
-            location: 'home_bakery',
-            quantity: Math.min(homeAvail, handover.producedQty),
-            reason: 'handover_to_cafe',
-            refId: handover.reference,
-            note: 'Dispatched from Home Bakery to Café counter',
-          }).state;
-
-          next = {
-            ...next,
-            batches: bakedBatchId
-              ? next.batches.map((b) =>
-                  b.id === bakedBatchId ? { ...b, status: 'transferred' } : b
-                )
-              : next.batches,
-            handovers: next.handovers.map((h) =>
-              h.id === handoverId
-                ? {
-                    ...h,
-                    status: 'ready_for_shop',
-                    producedAt: now,
-                    handedOverBy: actor,
-                    batchId: bakedBatchId ?? h.batchId,
-                  }
-                : h
-            ),
-          };
-          if (!bakedBatchId) {
-            next = reconcileCompletedBatches(next, product.id, handover.producedQty, handoverId);
-          }
-          next = pushNotif(
-            next,
-            'cafe',
-            'Shop refill ready for receipt',
-            `${handover.reference} (${handover.producedQty} × ${handover.productName}) arrived from Home Bakery.`,
-            '/bms/pos',
-            'urgent'
-          );
-          maybeChime('normal');
-          next = pushActivity(
-            next,
-            'dispatched shelf refill',
-            `${handover.reference}: ${handover.producedQty} × ${product.name}`
-          );
-          outcome = { ok: true };
-          return next;
-        });
-        return outcome;
+      dispatchShopHandover: async (handoverId, bakeFresh = false, sourceBranchId, consumeRecipe = true) => {
+        const handover = apiHandovers.find((h) => h.id === handoverId);
+        const resolvedSourceBranch =
+          sourceBranchId ??
+          handover?.sourceBranchId ??
+          branches.find((b) => b.type === 'kitchen_hub' || b.code.toUpperCase() === 'HQ')?.id ??
+          (activeBranchIdState !== 'all' ? activeBranchIdState : undefined) ??
+          currentUser?.branchId ??
+          branches.find((b) => b.id !== handover?.targetBranchId)?.id ??
+          branches[0]?.id;
+        if (!resolvedSourceBranch) {
+          return { ok: false, error: 'Select a kitchen or source branch before dispatching.' };
+        }
+        try {
+          const updated = await productionApi.dispatchRefill(handoverId, {
+            sourceBranchId: resolvedSourceBranch,
+            bakeFresh,
+            consumeRecipe,
+          });
+          setApiHandovers((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+          await Promise.all([reloadRefills(), reloadInventory()]);
+          return { ok: true };
+        } catch (err) {
+          return { ok: false, error: extractErrorMessage(err, 'Unable to dispatch refill handover.') };
+        }
       },
 
-      submitHandover: ({ productId, producedQty, consumeRecipe, batchId }) => {
-        let outcome: SaleResult = { ok: false, error: 'Unable to submit refill handover.' };
-        const now = new Date().toISOString();
-        updateLedgerState((prev) => {
-          const product = prev.products.find((p) => p.id === productId);
-          if (!product || producedQty <= 0) {
-            outcome = { ok: false, error: 'Enter a valid produced quantity.' };
-            return prev;
-          }
-
-          let next = prev;
-          let linkedBatchId = batchId;
-          if (consumeRecipe) {
-            const batchRes = runCompleteBatch(next, productId, producedQty, true);
-            if (!batchRes.ok) {
-              outcome = { ok: false, error: batchRes.error };
-              return prev;
-            }
-            linkedBatchId = batchRes.batch.id;
-            next = batchRes.state;
-          }
-
-          const ref = `SH-${2402 + next.handovers.length}`;
-          const finItem = next.inventory.find((i) => i.id === `fin-${product.id}`);
-          const deductHome = finItem ? Math.min(finItem.homeQty, producedQty) : 0;
-          if (deductHome > 0) {
-            next = applyFifoConsumption(next, {
-              itemId: `fin-${product.id}`,
-              location: 'home_bakery',
-              quantity: deductHome,
-              reason: 'handover_to_cafe',
-              refId: ref,
-              note: 'Dispatched from Home Bakery to Café counter',
-            }).state;
-          }
-
-          const handover: ShopHandover = {
-            id: `sh-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-            reference: ref,
-            productId: product.id,
-            batchId: linkedBatchId,
-            productName: product.name,
-            producedQty,
-            status: 'ready_for_shop',
-            producedAt: now,
-            handedOverBy: actor,
-          };
-
-          next = {
-            ...next,
-            handovers: [handover, ...next.handovers],
-            batches: linkedBatchId
-              ? next.batches.map((b) => (b.id === linkedBatchId ? { ...b, status: 'transferred' } : b))
-              : next.batches,
-          };
-          if (!linkedBatchId && deductHome > 0) {
-            next = reconcileCompletedBatches(next, product.id, deductHome, handover.id);
-          }
-          next = pushNotif(
-            next,
-            'cafe',
-            'Shop refill awaiting receipt',
-            `${ref} (${producedQty} × ${product.name}) sent from Home Bakery.`,
-            '/bms/pos'
-          );
-          maybeChime('normal');
-          next = pushActivity(next, 'submitted refill handover', `${ref}: ${producedQty} × ${product.name}`);
-
-          outcome = {
+      submitHandover: async ({ productId, producedQty, consumeRecipe, targetBranchId, sourceBranchId }) => {
+        const product = state.products.find((p) => p.id === productId);
+        if (!product || producedQty <= 0) {
+          return { ok: false, error: 'Enter a valid produced quantity.' };
+        }
+        const resolvedSource =
+          sourceBranchId ??
+          branches.find((b) => b.type === 'kitchen_hub' || b.code.toUpperCase() === 'HQ')?.id ??
+          (activeBranchIdState !== 'all' ? activeBranchIdState : undefined) ??
+          currentUser?.branchId ??
+          branches[0]?.id;
+        const resolvedTarget =
+          targetBranchId ??
+          branches.find((b) => b.type === 'cafe_branch' || b.type === 'combined')?.id ??
+          branches[0]?.id;
+        if (!resolvedSource || !resolvedTarget) {
+          return { ok: false, error: 'Source and destination branches are required.' };
+        }
+        try {
+          const created = await productionApi.dispatchDirectRefill({
+            sourceBranchId: resolvedSource,
+            targetBranchId: resolvedTarget,
+            productId,
+            quantity: producedQty,
+            bakeFresh: true,
+            consumeRecipe,
+          });
+          setApiHandovers((prev) => [created, ...prev.filter((item) => item.id !== created.id)]);
+          await Promise.all([reloadRefills(), reloadInventory()]);
+          return {
             ok: true,
             order: {
-              id: handover.id,
-              reference: ref,
+              id: created.id,
+              reference: created.reference,
               kind: 'regular',
               status: 'ready',
               kitchenStatus: 'dispatched_to_shop',
-              customerName: 'Café Refill Counter',
+              branchId: resolvedTarget,
+              customerName: `${created.targetBranchName || 'Café'} Refill Counter`,
               lines: [orderLine(product, producedQty, 0)],
               totalCents: producedQty * product.price * 100,
               paidCents: 0,
               prepMinutes: 0,
               slaMinutes: 0,
-              createdAt: now,
+              createdAt: created.producedAt,
               sourceLocation: 'home_bakery',
             },
           };
-          return next;
-        });
-        return outcome;
+        } catch (err) {
+          return { ok: false, error: extractErrorMessage(err, 'Unable to submit refill handover.') };
+        }
       },
 
-      confirmShopReceipt: (id, confirmedQty, note) => {
-        const now = new Date().toISOString();
-        let outcome: ActionResult = { ok: false, error: 'pos.receiptNotFound' };
+      confirmShopReceipt: async (id, confirmedQty, note) => {
         if (
           confirmedQty !== undefined &&
           (!Number.isSafeInteger(confirmedQty) || confirmedQty < 0)
         ) {
           return { ok: false, error: 'pos.receiptQtyInvalid' };
         }
-        updateLedgerState((prev) => {
-          const handover = prev.handovers.find((h) => h.id === id);
-          if (handover) {
-            if (handover.status !== 'ready_for_shop') {
-              outcome = { ok: false, error: 'pos.receiptHandoverNotReady' };
-              return prev;
-            }
-            const safeQty = confirmedQty ?? handover.producedQty;
-            const variance = safeQty - handover.producedQty;
-            const product = prev.products.find(
-              (p) => p.id === handover.productId || p.name === handover.productName
-            );
-            if (!product) {
-              outcome = { ok: false, error: 'pos.receiptProductNotFound' };
-              return prev;
-            }
-            let next: BmsLedgerState = {
-              ...prev,
-              handovers: prev.handovers.map((h) =>
-                h.id === id
-                  ? {
-                      ...h,
-                      confirmedQty: safeQty,
-                      varianceQty: variance,
-                      status: 'received_at_shop',
-                      receivedAt: now,
-                      confirmedBy: actor,
-                      varianceNote: note,
-                    }
-                  : h
-              ),
-            };
-            if (product && safeQty > 0) {
-              next = applyFifoAddition(next, {
-                itemId: `fin-${product.id}`,
-                location: 'cafe',
-                quantity: safeQty,
-                unitCostCents: product.costPerUnit * 100,
-                sourceRef: handover.reference,
-                reason: 'handover_to_cafe',
-                note: variance === 0 ? 'Physical count matched' : `Variance ${variance > 0 ? `+${variance}` : variance}: ${note ?? ''}`,
-              });
-            }
-            next = pushNotif(
-              next,
-              'kitchen',
-              variance === 0 ? 'Handover confirmed at Café' : 'Handover confirmed with variance',
-              `${handover.reference}: ${safeQty}/${handover.producedQty} × ${handover.productName}`,
-              '/bms/production',
-              variance !== 0 ? 'urgent' : 'normal'
-            );
-            next = pushNotif(
-              next,
-              'owner',
-              variance === 0 ? 'Shop stock updated' : 'Refill variance logged',
-              `${handover.reference}: Café credited ${safeQty} × ${handover.productName} (sent ${handover.producedQty}).`,
-              '/bms/production',
-              variance !== 0 ? 'urgent' : 'normal'
-            );
-            if (variance !== 0) maybeChime('urgent');
-            outcome = { ok: true };
-            return pushActivity(
-              next,
-              'confirmed shop handover',
-              `${handover.reference}: ${safeQty}/${handover.producedQty} × ${handover.productName}`
-            );
+        const handover = apiHandovers.find((h) => h.id === id);
+        if (handover) {
+          if (handover.status !== 'ready_for_shop') {
+            return { ok: false, error: 'pos.receiptHandoverNotReady' };
           }
-
-          const order = prev.orders.find((o) => o.id === id);
-          if (order) {
-            if (order.kitchenStatus !== 'dispatched_to_shop') {
-              outcome = { ok: false, error: 'pos.receiptOrderNotDispatched' };
-              return prev;
-            }
-            let next: BmsLedgerState = {
-              ...prev,
-              orders: prev.orders.map((o) =>
-                o.id === id ? { ...o, kitchenStatus: 'received_at_shop' } : o
-              ),
-            };
-            next = pushNotif(
-              next,
-              'kitchen',
-              'Dispatch confirmed by Café',
-              `${order.reference} received at Café counter.`,
-              '/bms/orders'
-            );
-            outcome = { ok: true };
-            return pushActivity(next, 'confirmed order dispatch at shop', order.reference);
+          try {
+            const updated = await productionApi.confirmRefillReceipt(id, {
+              confirmedQuantity: confirmedQty,
+              varianceNote: note,
+            });
+            setApiHandovers((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+            await Promise.all([reloadRefills(), reloadInventory()]);
+            return { ok: true };
+          } catch (err) {
+            return { ok: false, error: extractErrorMessage(err, 'Could not confirm refill receipt.') };
           }
+        }
 
-          return prev;
-        });
-        return outcome;
+        const order = apiOrders.find((o) => o.id === id);
+        if (order) {
+          if (order.kitchenStatus !== 'dispatched_to_shop') {
+            return { ok: false, error: 'pos.receiptOrderNotDispatched' };
+          }
+          try {
+            const updated = await ordersApi.confirmShopReceipt(id, note);
+            setApiOrders((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+            await reloadOrders();
+            return { ok: true };
+          } catch (err) {
+            return { ok: false, error: extractErrorMessage(err, 'Could not confirm order dispatch receipt.') };
+          }
+        }
+
+        return { ok: false, error: 'pos.receiptNotFound' };
       },
 
       createMaterialRequest: (lines, reason) => {
@@ -2269,43 +2202,11 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
 
       createProduct: async (input) => {
         const created = await catalogApi.createProduct(input);
-        updateLedgerState((prev) => {
-          const finishedItem: AdminInventoryItem = {
-            id: `fin-${created.id}`,
-            name: created.name,
-            category: 'finished',
-            unit: 'pcs',
-            homeQty: 0,
-            cafeQty: 0,
-            reorderLevel: 10,
-            unitCostCents: created.costPerUnit * 100,
-          };
-          const recipe: Recipe = {
-            id: `rec-${created.id}`,
-            productId: created.id,
-            productName: created.name,
-            yieldUnits: 20,
-            lines: [{ itemId: 'inv-flour', itemName: 'Cake flour', quantity: 2, unit: 'kg' }],
-            packagingCostPerUnit: 350,
-            labourCostPerUnit: 85,
-          };
-          return pushActivity(
-            {
-              ...prev,
-              products: [...prev.products.filter((product) => product.id !== created.id), created],
-              inventory: [...prev.inventory, finishedItem],
-              branchStocks: Object.fromEntries(
-                prev.branches.map((branch) => [
-                  branch.id,
-                  { ...(prev.branchStocks[branch.id] ?? {}), [created.id]: 0 },
-                ])
-              ),
-              recipes: [...prev.recipes, recipe],
-            },
-            'added catalogue product',
-            created.name
-          );
-        });
+        updateLedgerState((prev) => ({
+          ...prev,
+          products: [...prev.products.filter((product) => product.id !== created.id), created],
+        }));
+        void reloadProducts();
         return created;
       },
 
@@ -2313,40 +2214,27 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
         const existing = state.products.find((product) => product.id === id);
         if (!existing) throw new Error('Product no longer exists. Reload the catalog and try again.');
         const updated = await catalogApi.updateProduct(id, existing, patch);
-        updateLedgerState((prev) => pushActivity({
+        updateLedgerState((prev) => ({
           ...prev,
-          products: prev.products.map((product) => product.id === id ? updated : product).filter((product) => product.isActive !== false),
-          inventory: prev.inventory.map((item) => item.id === `fin-${id}`
-            ? { ...item, name: updated.name, unitCostCents: updated.costPerUnit * 100 }
-            : item),
-          priceHistory: prev.priceHistory.map((entry) => entry.productId === id
-            ? { ...entry, productName: updated.name }
-            : entry),
-        }, 'updated product', updated.name));
-        if (patch.price !== undefined) {
-          try {
-            const history = await catalogApi.listPriceHistory(id);
-            updateLedgerState((prev) => ({
-              ...prev,
-              priceHistory: [
-                ...history.map((entry) => ({ ...entry, productName: updated.name })),
-                ...prev.priceHistory.filter((entry) => entry.productId !== id),
-              ],
-            }));
-          } catch {
-            // The product update is already confirmed; a history read failure does not roll it back.
-          }
-        }
+          products: prev.products
+            .map((product) => (product.id === id ? updated : product))
+            .filter((product) => product.isActive !== false),
+          priceHistory: prev.priceHistory.map((entry) =>
+            entry.productId === id ? { ...entry, productName: updated.name } : entry
+          ),
+        }));
+        void reloadProducts();
       },
 
       deleteProduct: async (id) => {
         const existing = state.products.find((product) => product.id === id);
         if (!existing) return;
-        const archived = await catalogApi.deactivateProduct(id, existing);
-        updateLedgerState((prev) => pushActivity({
+        await catalogApi.deactivateProduct(id, existing);
+        updateLedgerState((prev) => ({
           ...prev,
           products: prev.products.filter((product) => product.id !== id),
-        }, 'deactivated product', archived.name));
+        }));
+        void reloadProducts();
       },
 
       updateRecipe: (recipeId, nextRecipe) => {
@@ -2654,102 +2542,38 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
         return updated;
       },
 
-      transferProductToBranch: ({ productId, toBranchId, quantity, note }) => {
+      transferProductToBranch: async ({ productId, toBranchId, fromBranchId, quantity, note }) => {
         const qty = Math.max(1, Math.round(quantity));
-        let outcome: ActionResult = { ok: false, error: 'Unable to transfer stock to branch.' };
-        const now = new Date().toISOString();
-        updateLedgerState((prev) => {
-          const branch = prev.branches.find((b) => b.id === toBranchId);
-          const product = prev.products.find((p) => p.id === productId);
-          const finItem = prev.inventory.find((i) => i.id === `fin-${productId}`);
-          if (!branch || !product || !finItem) {
-            outcome = { ok: false, error: 'Branch or product not found.' };
-            return prev;
-          }
-          if (finItem.homeQty < qty) {
-            outcome = {
-              ok: false,
-              error: `Home Bakery only has ${finItem.homeQty} × ${product.name}.`,
-            };
-            return prev;
-          }
-          const ref = `TRF-${2402 + prev.transfers.length}`;
-          let next = applyFifoConsumption(prev, {
-            itemId: finItem.id,
-            location: 'home_bakery',
-            quantity: qty,
-            reason: 'transfer',
-            refId: ref,
-            note: note || `Sent to ${branch.name}`,
-          }).state;
-
-          if (toBranchId === 'br-bole') {
-            next = applyFifoAddition(next, {
-              itemId: finItem.id,
-              location: 'cafe',
-              quantity: qty,
-              unitCostCents: finItem.unitCostCents,
-              sourceRef: ref,
-              reason: 'transfer',
-              note: note || `Stock for ${branch.name}`,
-            });
-          } else {
-            next = {
-              ...next,
-              movements: [
-                {
-                  id: `mv-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-                  itemId: finItem.id,
-                  itemName: `${finItem.name} (${branch.code})`,
-                  location: 'cafe',
-                  branchId: toBranchId,
-                  reason: 'transfer',
-                  quantity: qty,
-                  refId: ref,
-                  note: note || `Delivered to branch ${branch.name}`,
-                  createdAt: now,
-                },
-                ...next.movements,
-              ],
-            };
-          }
-
-          const currentBranchMap = next.branchStocks[toBranchId] ?? {};
-          const nextBranchQty =
-            toBranchId === 'br-bole'
-              ? currentBranchMap[productId] ?? 0
-              : (currentBranchMap[productId] ?? 0) + qty;
-          const trf: StockTransfer = {
-            id: `trf-${Date.now()}`,
-            reference: ref,
-            itemId: finItem.id,
-            itemName: `${product.name} → ${branch.name}`,
-            fromLocation: 'home_bakery',
-            toLocation: 'cafe',
-            fromBranchId: 'br-hq',
+        const product = state.products.find((p) => p.id === productId);
+        if (!product) return { ok: false, error: 'Product not found.' };
+        const variantId =
+          product.variants?.find((v) => v.isDefault && v.isActive)?.id ??
+          product.variants?.find((v) => v.isActive)?.id;
+        const resolvedFromBranchId =
+          fromBranchId ??
+          inventoryStockRows
+            .filter((row) => row.kind === 'finished_product' && row.itemId === productId && row.branchId !== toBranchId)
+            .sort((a, b) => b.quantity - a.quantity)[0]?.branchId ??
+          branches.find((b) => (b.type === 'kitchen_hub' || b.code.toUpperCase() === 'HQ') && b.id !== toBranchId)?.id ??
+          branches.find((b) => b.id !== toBranchId)?.id;
+        if (!resolvedFromBranchId || resolvedFromBranchId === toBranchId) {
+          return { ok: false, error: 'Select a different source branch with available stock.' };
+        }
+        try {
+          await inventoryApi.transfer({
+            kind: 'finished_product',
+            fromBranchId: resolvedFromBranchId,
             toBranchId,
+            itemId: productId,
+            variantId,
             quantity: qty,
-            unit: finItem.unit,
-            createdBy: actor,
-            note: note || `Branch dispatch to ${branch.code}`,
-            createdAt: now,
-          };
-
-          outcome = { ok: true };
-          return pushActivity(
-            {
-              ...next,
-              transfers: [trf, ...next.transfers],
-              branchStocks: {
-                ...next.branchStocks,
-                [toBranchId]: { ...currentBranchMap, [productId]: nextBranchQty },
-              },
-            },
-            'dispatched branch stock',
-            `${ref}: ${qty} × ${product.name} → ${branch.name}`
-          );
-        });
-        return outcome;
+            note,
+          });
+          await reloadInventory();
+          return { ok: true };
+        } catch (err) {
+          return { ok: false, error: extractErrorMessage(err, 'Unable to transfer stock to branch.') };
+        }
       },
 
       setDailyTargetEtb: (targetEtb) => {
@@ -2800,6 +2624,9 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
       ordersLoading,
       ordersError,
       reloadOrders,
+      apiHandovers,
+      handoversLoading,
+      reloadRefills,
       branches,
       branchesLoading,
       branchesError,
@@ -2818,7 +2645,6 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
       availableProductStock,
       pushActivity,
       pushNotif,
-      runCompleteBatch,
     ]
   );
 

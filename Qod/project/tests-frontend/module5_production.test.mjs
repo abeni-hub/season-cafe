@@ -56,3 +56,74 @@ test('production batch service plans and advances batches using backend endpoint
   assert.equal(calls[3].body.wastage_quantity, 1);
   resetHttpClientDefaults();
 });
+
+test('production shop refill service creates, dispatches, and confirms shelf handovers via backend API', async () => {
+  const calls = [];
+  const sampleRefill = (status) => ({
+    id: 'ref-1',
+    reference: 'SH-0001',
+    target_branch: { id: 'br-bole', code: 'BOLE', name: 'Bole Café' },
+    target_branch_id: 'br-bole',
+    source_branch: status === 'requested' ? null : { id: 'br-gaz', code: 'GAZ', name: 'Gazebo' },
+    source_branch_id: status === 'requested' ? null : 'br-gaz',
+    product_id: 'prod-1',
+    product_name: 'Vanilla Custard',
+    variant_id: 'var-1',
+    variant_name: 'Standard',
+    requested_quantity: '25.000',
+    dispatched_quantity: status === 'requested' ? '0.000' : '25.000',
+    confirmed_quantity: status === 'received_at_shop' ? '25.000' : null,
+    variance_quantity: status === 'received_at_shop' ? '0.000' : null,
+    status,
+    batch_id: null,
+    requested_by_name: 'Cashier',
+    handed_over_by_name: status === 'requested' ? '' : 'Baker',
+    confirmed_by_name: status === 'received_at_shop' ? 'Cashier' : '',
+    note: 'Shelf empty',
+    variance_note: '',
+    dispatched_at: status === 'requested' ? null : '2026-12-17T10:00:00Z',
+    received_at: status === 'received_at_shop' ? '2026-12-17T10:15:00Z' : null,
+    created_at: '2026-12-17T09:45:00Z',
+  });
+
+  configureHttpClient({
+    baseUrl: 'http://test.local/api/v1',
+    primaryStorage: storage(),
+    secondaryStorage: storage(),
+    fetchImpl: async (url, init = {}) => {
+      const target = new URL(String(url));
+      const body = init.body ? JSON.parse(String(init.body)) : {};
+      calls.push({ path: target.pathname, method: init.method, body });
+      if (target.pathname.endsWith('/production/refills/')) {
+        return new Response(JSON.stringify(sampleRefill('requested')), { status: 201 });
+      }
+      if (target.pathname.endsWith('/dispatch/')) {
+        return new Response(JSON.stringify(sampleRefill('ready_for_shop')), { status: 200 });
+      }
+      return new Response(JSON.stringify(sampleRefill('received_at_shop')), { status: 200 });
+    },
+  });
+
+  writeStoredTokens({ access: 'access', refresh: 'refresh' });
+  const requested = await productionApi.createRefillRequest({
+    targetBranchId: 'br-bole',
+    productId: 'prod-1',
+    quantity: 25,
+    note: 'Shelf empty',
+  });
+  assert.equal(requested.status, 'requested');
+  assert.equal(requested.producedQty, 25);
+
+  const dispatched = await productionApi.dispatchRefill(requested.id, {
+    sourceBranchId: 'br-gaz',
+    bakeFresh: true,
+    consumeRecipe: false,
+  });
+  assert.equal(dispatched.status, 'ready_for_shop');
+  assert.equal(calls[1].body.bake_fresh, true);
+
+  const confirmed = await productionApi.confirmRefillReceipt(requested.id, { confirmedQuantity: 25 });
+  assert.equal(confirmed.status, 'received_at_shop');
+  assert.equal(confirmed.confirmedQty, 25);
+  resetHttpClientDefaults();
+});

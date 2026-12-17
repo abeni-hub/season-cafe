@@ -24,7 +24,6 @@ import { useAdminAuth } from '@/admin/auth';
 import { useI18n } from '@/admin/i18n';
 import { ETHIOPIAN_BANKS, getOrderPaymentStatus, type AdminOrder, type AdminPaymentMethod, type InventoryLocation, type Product } from '@/types';
 import { posApi, saleAsOrder, type PosCartSnapshot, type PosProduct, type PosSaleRecord } from '@/services/posApi';
-import { ordersApi } from '@/services/ordersApi';
 import { extractErrorMessage } from '@/services/http';
 
 interface CartLine {
@@ -45,13 +44,14 @@ export function PosPage() {
     branches,
     productCategories,
     reloadInventory,
+    reloadRefills,
     createBackendOrder,
     payBackendOrder,
     progressBackendKitchen,
     confirmShopReceipt,
     requestShopRefill,
     dispatchShopHandover,
-    transferStock,
+    transferProductToBranch,
   } = useAdminStore();
   const { language, t, formatMoney, formatEtb, productName } = useI18n();
   const toast = useToast();
@@ -112,7 +112,10 @@ export function PosPage() {
   const [refillTarget, setRefillTarget] = useState<Product | null>(null);
   const [refillQty, setRefillQty] = useState('10');
   const [refillNote, setRefillNote] = useState('');
+  const [refillSourceBranchId, setRefillSourceBranchId] = useState('');
+  const [refillBusy, setRefillBusy] = useState(false);
   const [confirmCounts, setConfirmCounts] = useState<Record<string, string>>({});
+  const [confirmBusyId, setConfirmBusyId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!mobileCartOpen) {
@@ -158,9 +161,12 @@ export function PosPage() {
     }
     return branches.find((branch) => matcher(branch) && canAccessBranch(branch.id))?.id ?? '';
   };
-  const hqBranchId = resolvePosBranchId(
-    (branch) => branch.type === 'kitchen_hub' || branch.code.toUpperCase() === 'HQ'
-  );
+  const hqBranchId =
+    resolvePosBranchId(
+      (branch) => branch.type === 'kitchen_hub' || branch.code.toUpperCase() === 'HQ'
+    ) ||
+    branches.find((branch) => branch.id !== activeBranchId && branch.id !== currentUser?.branchId)?.id ||
+    '';
   const cafeBranchId = resolvePosBranchId(
     (branch) => branch.type === 'cafe_branch' || branch.type === 'combined'
   );
@@ -208,8 +214,8 @@ export function PosPage() {
 
   const stockAtOther = (productId: string) =>
     location === 'cafe'
-      ? availableProductStock(productId, 'home_bakery', hqBranchId || 'br-hq')
-      : availableProductStock(productId, 'cafe', cafeBranchId);
+      ? (hqBranchId ? availableProductStock(productId, 'home_bakery', hqBranchId) : 0)
+      : (cafeBranchId ? availableProductStock(productId, 'cafe', cafeBranchId) : 0);
 
   const localSubtotalCents = useMemo(
     () =>
@@ -329,7 +335,6 @@ export function PosPage() {
         .finally(() => setCartBusy(false));
       return;
     }
-    const shelfQty = stockAtSelected(productId);
     setCart((prev) =>
       prev
         .map((c) => {
@@ -373,16 +378,6 @@ export function PosPage() {
 
   const handleLocationChange = (nextLoc: InventoryLocation) => {
     setLocation(nextLoc);
-  };
-
-  const clearCurrentCart = () => {
-    if (mode === 'shelf' && saleBranchId) {
-      setCartBusy(true);
-      void posApi.clearCart(saleBranchId).then(applyCartSnapshot)
-        .catch((error) => toast.push(extractErrorMessage(error, 'Could not clear the server cart.'), 'error'))
-        .finally(() => setCartBusy(false));
-    } else setCart([]);
-    saleRequestKey.current = null;
   };
 
   const submitSale = async () => {
@@ -441,6 +436,8 @@ export function PosPage() {
       setCartSnapshot(null);
       setCustomerName(''); setCustomerId(''); setCashTendered(''); setKitchenDepositEtb('');
       setDiscountPercent(0); setDirectKitchen(false); setMobileCartOpen(false);
+      setCatalogReloadKey((k) => k + 1);
+      void reloadInventory();
       toast.push(mode === 'shelf' ? `${completed.reference} completed` : `${completed.reference} queued in Kitchen`, 'success');
     } catch (error) {
       toast.push(extractErrorMessage(error, 'Checkout failed. No sale or order was confirmed; the cart is still available to retry.'), 'error');
@@ -516,52 +513,87 @@ export function PosPage() {
   };
 
   const openRefillModal = (product: Product) => {
-    const homeStock = availableProductStock(product.id, 'home_bakery', hqBranchId || 'br-hq');
+    const defaultSourceId =
+      hqBranchId || branches.find((b) => b.id !== saleBranchId)?.id || '';
+    const homeStock = defaultSourceId
+      ? availableProductStock(product.id, 'home_bakery', defaultSourceId)
+      : 0;
+    setRefillSourceBranchId(defaultSourceId);
     setRefillTarget(product);
     setRefillQty(String(homeStock > 0 ? Math.min(10, homeStock) : 10));
     setRefillNote('');
   };
 
-  const submitRefillRequest = () => {
-    if (!refillTarget) return;
+  const submitRefillRequest = async () => {
+    if (!refillTarget || refillBusy) return;
     const qty = Number(refillQty);
     if (!Number.isFinite(qty) || qty <= 0) {
       toast.push('Enter a positive refill quantity.', 'error');
       return;
     }
-    const res = requestShopRefill({
-      productId: refillTarget.id,
-      quantity: qty,
-      note: refillNote.trim() || undefined,
-    });
-    if (!res.ok) {
-      toast.push(res.error, 'error');
+    const targetId = saleBranchId || cafeBranchId || branches[0]?.id;
+    if (!targetId) {
+      toast.push('Select a destination branch before requesting a refill.', 'error');
       return;
     }
-    setRefillTarget(null);
-    toast.push(`${res.order.reference} refill request sent to Home Bakery & Kitchen`, 'success');
+    setRefillBusy(true);
+    try {
+      const res = await requestShopRefill({
+        productId: refillTarget.id,
+        targetBranchId: targetId,
+        sourceBranchId: refillSourceBranchId || undefined,
+        quantity: qty,
+        note: refillNote.trim() || undefined,
+      });
+      if (!res.ok) {
+        toast.push(res.error, 'error');
+        return;
+      }
+      setRefillTarget(null);
+      toast.push(`${res.order.reference} refill request sent to Home Bakery & Kitchen`, 'success');
+    } finally {
+      setRefillBusy(false);
+    }
   };
 
-  const submitImmediateTransfer = () => {
-    if (!refillTarget) return;
+  const submitImmediateTransfer = async () => {
+    if (!refillTarget || refillBusy) return;
     const qty = Number(refillQty);
-    const res = transferStock({
-      itemId: `fin-${refillTarget.id}`,
-      fromLocation: 'home_bakery',
-      toLocation: 'cafe',
-      quantity: qty,
-      note: refillNote.trim() || 'Direct POS Café shelf transfer',
-    });
-    if (!res.ok) {
-      toast.push(res.error, 'error');
+    const toId = saleBranchId || cafeBranchId;
+    const fromId = refillSourceBranchId || hqBranchId;
+    if (!fromId || !toId || fromId === toId) {
+      toast.push('Choose a different source branch with finished stock.', 'error');
       return;
     }
-    setRefillTarget(null);
-    toast.push(`Transferred ${qty} × ${productName(refillTarget)} to Café shelf`, 'success');
+    setRefillBusy(true);
+    try {
+      const res = await transferProductToBranch({
+        productId: refillTarget.id,
+        fromBranchId: fromId,
+        toBranchId: toId,
+        quantity: qty,
+        note: refillNote.trim() || 'Direct POS Café shelf transfer',
+      });
+      if (!res.ok) {
+        toast.push(res.error, 'error');
+        return;
+      }
+      setCatalogReloadKey((k) => k + 1);
+      setRefillTarget(null);
+      toast.push(`Transferred ${qty} × ${productName(refillTarget)} to shelf`, 'success');
+    } finally {
+      setRefillBusy(false);
+    }
   };
 
-  const readyRefills = handovers.filter((h) => h.status === 'ready_for_shop');
-  const requestedRefills = handovers.filter((h) => h.status === 'requested');
+  const visibleHandovers = handovers.filter(
+    (h) =>
+      activeBranchId === 'all' ||
+      h.targetBranchId === activeBranchId ||
+      h.sourceBranchId === activeBranchId
+  );
+  const readyRefills = visibleHandovers.filter((h) => h.status === 'ready_for_shop');
+  const requestedRefills = visibleHandovers.filter((h) => h.status === 'requested');
 
   const incomingDispatches = orders.filter(
     (o) =>
@@ -588,11 +620,13 @@ export function PosPage() {
           <Button
             variant="outline"
             icon={<RefreshCw className="w-4 h-4" />}
-            onClick={() =>
-              openRefillModal(
-                products.find((p) => availableProductStock(p.id, 'cafe') <= 3) ?? products[0]
-              )
-            }
+            onClick={() => {
+              const target =
+                products.find((p) => (saleBranchId ? availableProductStock(p.id, 'cafe', saleBranchId) <= 3 : false)) ??
+                products[0];
+              if (target) openRefillModal(target);
+              else toast.push('Add products in Catalog before requesting a refill.', 'warning');
+            }}
           >
             {t('pos.requestRefill')}
           </Button>
@@ -1268,24 +1302,32 @@ export function PosPage() {
                         </div>
                         <Button
                           size="sm"
-                          onClick={() => {
+                          disabled={confirmBusyId === h.id}
+                          onClick={async () => {
                             if (!countVal.trim()) {
                               toast.push(t('pos.receiptQtyInvalid'), 'error');
                               return;
                             }
                             const qty = Number(countVal);
-                            const result = confirmShopReceipt(h.id, qty);
-                            if (!result.ok) {
-                              toast.push(t(result.error), 'error');
-                              return;
+                            setConfirmBusyId(h.id);
+                            try {
+                              const result = await confirmShopReceipt(h.id, qty);
+                              if (!result.ok) {
+                                toast.push(t(result.error), 'error');
+                                return;
+                              }
+                              setCatalogReloadKey((k) => k + 1);
+                              void reloadRefills();
+                              toast.push(
+                                `${h.reference} confirmed — ${qty} × ${h.productName} added to shelf`,
+                                'success'
+                              );
+                            } finally {
+                              setConfirmBusyId(null);
                             }
-                            toast.push(
-                              `${h.reference} confirmed — ${qty} × ${h.productName} added to Café shelf`,
-                              'success'
-                            );
                           }}
                         >
-                          {t('pos.addToShelf')}
+                          {confirmBusyId === h.id ? 'Saving…' : t('pos.addToShelf')}
                         </Button>
                       </div>
                     )}
@@ -1313,22 +1355,34 @@ export function PosPage() {
                   {canReceive && (
                     <Button
                       size="sm"
-                      onClick={() => {
-                        const result = confirmShopReceipt(order.id);
-                        if (!result.ok) toast.push(t(result.error), 'error');
-                        else toast.push(`${order.reference} received at Café`, 'success');
+                      disabled={confirmBusyId === order.id}
+                      onClick={async () => {
+                        setConfirmBusyId(order.id);
+                        try {
+                          const result = await confirmShopReceipt(order.id);
+                          if (!result.ok) toast.push(t(result.error), 'error');
+                          else toast.push(`${order.reference} received at Café`, 'success');
+                        } finally {
+                          setConfirmBusyId(null);
+                        }
                       }}
                     >
-                      {t('pos.confirmReceipt')}
+                      {confirmBusyId === order.id ? 'Saving…' : t('pos.confirmReceipt')}
                     </Button>
                   )}
                 </div>
               ))}
 
               {requestedRefills.map((h) => {
-                const homeStock = h.productId
-                  ? availableProductStock(h.productId, 'home_bakery')
-                  : 0;
+                const sourceBranchId =
+                  h.sourceBranchId ||
+                  hqBranchId ||
+                  branches.find((b) => b.id !== h.targetBranchId)?.id ||
+                  '';
+                const homeStock =
+                  h.productId && sourceBranchId
+                    ? availableProductStock(h.productId, 'home_bakery', sourceBranchId)
+                    : 0;
                 return (
                   <div
                     key={h.id}
@@ -1336,22 +1390,28 @@ export function PosPage() {
                   >
                     <div>
                       <p className="text-sm font-medium text-charcoal">
-                        {h.reference} · {h.producedQty} × {h.productName} (Refill Requested)
+                        {h.reference} · {h.producedQty} × {h.productName} ({h.targetBranchName || 'Shop'} Refill Requested)
                       </p>
                       <p className="text-xs text-charcoal-muted">
-                        Waiting for Home Bakery / Kitchen ({t('location.home_bakery')}: {homeStock} ready)
+                        Waiting for Kitchen dispatch ({homeStock} ready in source stock)
                       </p>
                     </div>
-                    {canTransfer && homeStock >= h.producedQty && (
+                    {canTransfer && sourceBranchId && homeStock >= h.producedQty && (
                       <Button
                         size="sm"
-                        onClick={() => {
-                          const res = dispatchShopHandover(h.id, false);
-                          if (!res.ok) toast.push(res.error, 'error');
-                          else toast.push(`${h.reference} dispatched to Café`, 'success');
+                        disabled={confirmBusyId === h.id}
+                        onClick={async () => {
+                          setConfirmBusyId(h.id);
+                          try {
+                            const res = await dispatchShopHandover(h.id, false, sourceBranchId);
+                            if (!res.ok) toast.push(res.error, 'error');
+                            else toast.push(`${h.reference} dispatched to ${h.targetBranchName || 'Café'}`, 'success');
+                          } finally {
+                            setConfirmBusyId(null);
+                          }
                         }}
                       >
-                        Send from Home Stock
+                        {confirmBusyId === h.id ? 'Sending…' : 'Send from Stock'}
                       </Button>
                     )}
                   </div>
@@ -1590,18 +1650,22 @@ export function PosPage() {
             </Button>
             {canTransfer &&
               refillTarget &&
-              availableProductStock(refillTarget.id, 'home_bakery') >= Number(refillQty || 0) &&
+              refillSourceBranchId &&
+              saleBranchId &&
+              refillSourceBranchId !== saleBranchId &&
+              availableProductStock(refillTarget.id, 'home_bakery', refillSourceBranchId) >= Number(refillQty || 0) &&
               Number(refillQty || 0) > 0 && (
                 <Button
                   variant="secondary"
+                  disabled={refillBusy}
                   icon={<ArrowRightLeft className="w-4 h-4" />}
-                  onClick={submitImmediateTransfer}
+                  onClick={() => void submitImmediateTransfer()}
                 >
                   {t('pos.transferNow')}
                 </Button>
               )}
-            <Button icon={<RefreshCw className="w-4 h-4" />} onClick={submitRefillRequest}>
-              Send Refill Request
+            <Button disabled={refillBusy} icon={<RefreshCw className="w-4 h-4" />} onClick={() => void submitRefillRequest()}>
+              {refillBusy ? 'Sending…' : 'Send Refill Request'}
             </Button>
           </>
         }
@@ -1622,21 +1686,35 @@ export function PosPage() {
             >
               {products.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {productName(p)} (Café: {availableProductStock(p.id, 'cafe')} · Home Bakery: {availableProductStock(p.id, 'home_bakery')})
+                  {productName(p)} ({saleBranchId ? availableProductStock(p.id, 'cafe', saleBranchId) : 0} on shelf{refillSourceBranchId ? ` · Source: ${availableProductStock(p.id, 'home_bakery', refillSourceBranchId)}` : ''})
                 </option>
               ))}
             </Select>
+            {branches.length > 1 && (
+              <Select
+                label="Source Kitchen / Branch (optional)"
+                value={refillSourceBranchId}
+                onChange={(e) => setRefillSourceBranchId(e.target.value)}
+              >
+                <option value="">Any Kitchen / Auto</option>
+                {branches.map((branch) => (
+                  <option key={branch.id} value={branch.id}>
+                    {branch.name} ({branch.code}) — {availableProductStock(refillTarget.id, 'home_bakery', branch.id)} ready
+                  </option>
+                ))}
+              </Select>
+            )}
             <div className="grid grid-cols-2 gap-3 rounded-xl bg-beige-100/70 p-3.5">
               <div>
-                <p className="text-xs text-charcoal-muted">{t('location.cafe')} Shelf</p>
+                <p className="text-xs text-charcoal-muted">Selected POS Shelf</p>
                 <p className="font-semibold text-terra-600 mt-0.5">
-                  {availableProductStock(refillTarget.id, 'cafe')}
+                  {saleBranchId ? availableProductStock(refillTarget.id, 'cafe', saleBranchId) : 0}
                 </p>
               </div>
               <div>
-                <p className="text-xs text-charcoal-muted">{t('location.home_bakery')} Available</p>
+                <p className="text-xs text-charcoal-muted">Source Branch Ready</p>
                 <p className="font-semibold text-green-800 mt-0.5">
-                  {availableProductStock(refillTarget.id, 'home_bakery')}
+                  {refillSourceBranchId ? availableProductStock(refillTarget.id, 'home_bakery', refillSourceBranchId) : 0}
                 </p>
               </div>
             </div>

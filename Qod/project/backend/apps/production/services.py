@@ -33,6 +33,8 @@ from apps.production.models import (
     ProductionStatus,
     Recipe,
     RecipeLine,
+    ShopRefill,
+    ShopRefillStatus,
 )
 
 
@@ -1287,5 +1289,463 @@ def cancel_production_batch(
             target_id=str(locked.id),
             actor=actor,
             metadata={"reference": locked.reference, "reason": reason},
+        )
+        return locked
+
+
+def _deduct_dispatch_stock(
+    *,
+    actor: User,
+    source_branch: Branch,
+    variant: ProductVariant,
+    qty: Decimal,
+    reference: str,
+    note: str,
+) -> None:
+    branch_settings = get_or_create_branch_settings(source_branch)
+    src_stock, _ = FinishedProductStock.objects.select_for_update().get_or_create(
+        branch=source_branch,
+        variant=variant,
+        defaults={
+            "product": variant.product,
+            "quantity": Decimal("0.000"),
+        },
+    )
+    src_before = quantize_qty(src_stock.quantity)
+    src_after = quantize_qty(src_before - qty)
+    if src_after < Decimal("0.000") and not branch_settings.allow_negative_stock:
+        raise DomainError(
+            (
+                f"{source_branch.name} only has {src_before} x {variant.product.name} "
+                f"in finished stock. Use Bake & Send instead."
+            ),
+            code="insufficient_stock",
+            details={"available": str(src_before), "requested": str(qty)},
+        )
+    src_stock.quantity = src_after
+    src_stock.save(update_fields=["quantity", "updated_at"])
+
+    FinishedProductMovement.objects.create(
+        branch=source_branch,
+        product=variant.product,
+        variant=variant,
+        reason=MovementReason.TRANSFER_OUT,
+        quantity_delta=-qty,
+        balance_before=src_before,
+        balance_after=src_after,
+        unit_cost_etb=quantize_etb(variant.cost_per_unit_etb),
+        reference=reference,
+        note=note,
+        performed_by=actor,
+    )
+    notify_low_stock_if_needed(
+        stock=src_stock,
+        stock_kind="finished_product_stock",
+        actor=actor,
+        previous_quantity=src_before,
+    )
+
+
+def create_shop_refill_request(
+    *,
+    actor: User,
+    target_branch: Branch,
+    quantity: Decimal,
+    source_branch: Branch | None = None,
+    product: Product | None = None,
+    variant: ProductVariant | None = None,
+    note: str = "",
+    idempotency_key: str | None = None,
+    request: HttpRequest | None = None,
+) -> ShopRefill:
+    """Create a branch shelf refill request for Kitchen/Home Bakery fulfillment."""
+    _assert_branch_access(actor, target_branch)
+    if source_branch is not None and not source_branch.is_active:
+        raise DomainError("Source branch is inactive.", code="branch_inactive")
+
+    resolved_variant = resolve_product_variant(variant=variant, product=product)
+    clean_qty = _validate_product_quantity(resolved_variant, quantity)
+
+    with transaction.atomic():
+        key = (idempotency_key or "").strip() or None
+        if key:
+            prior = ShopRefill.objects.filter(idempotency_key=key).first()
+            if prior is not None:
+                return prior
+
+        refill = ShopRefill.objects.create(
+            reference=next_reference("SH"),
+            idempotency_key=key,
+            target_branch=target_branch,
+            source_branch=source_branch,
+            product=resolved_variant.product,
+            variant=resolved_variant,
+            requested_quantity=clean_qty,
+            status=ShopRefillStatus.REQUESTED,
+            requested_by=actor,
+            note=note.strip(),
+        )
+        record_audit_log(
+            action="production.shop_refill_requested",
+            actor=actor,
+            target_type="shop_refill",
+            target_id=str(refill.id),
+            branch=target_branch,
+            request=request,
+            metadata={
+                "reference": refill.reference,
+                "product": resolved_variant.product.name,
+                "quantity": str(clean_qty),
+                "target_branch": target_branch.code,
+            },
+        )
+        create_notification(
+            category=NotificationCategory.PRODUCTION,
+            urgency=NotificationUrgency.URGENT,
+            title=f"Shelf refill requested: {refill.reference}",
+            message=(
+                f"{target_branch.name} requested {clean_qty} x "
+                f"{resolved_variant.product.name}."
+            ),
+            branch=target_branch,
+            secondary_branch=source_branch,
+            target_route="/bms/production",
+            target_roles=[UserRole.OWNER, UserRole.MANAGER, UserRole.PRODUCTION_STAFF],
+            target_type="shop_refill",
+            target_id=str(refill.id),
+            actor=actor,
+            metadata={"reference": refill.reference, "quantity": str(clean_qty)},
+        )
+        return refill
+
+
+def dispatch_shop_refill(
+    *,
+    actor: User,
+    refill: ShopRefill,
+    source_branch: Branch,
+    bake_fresh: bool = False,
+    consume_recipe: bool = True,
+    dispatched_quantity: Decimal | None = None,
+    note: str = "",
+    request: HttpRequest | None = None,
+) -> ShopRefill:
+    """Bake fresh or deduct finished stock from source branch and mark ready for shop confirmation."""
+    _assert_branch_access(actor, source_branch)
+
+    with transaction.atomic():
+        locked = (
+            ShopRefill.objects.select_for_update()
+            .select_related("target_branch", "product", "variant", "variant__product__unit")
+            .get(pk=refill.pk)
+        )
+        if locked.status != ShopRefillStatus.REQUESTED:
+            raise DomainError(
+                "Only requested refills can be dispatched.",
+                code="invalid_refill_state",
+                status_code=status.HTTP_409_CONFLICT,
+            )
+
+        qty = _validate_product_quantity(
+            locked.variant,
+            dispatched_quantity if dispatched_quantity is not None else locked.requested_quantity,
+        )
+
+        batch: ProductionBatch | None = None
+        if bake_fresh:
+            batch = log_completed_production_batch(
+                actor=actor,
+                branch=source_branch,
+                planned_quantity=qty,
+                good_quantity=qty,
+                wastage_quantity=Decimal("0.000"),
+                variant=locked.variant,
+                consume_recipe=consume_recipe,
+                notes=note.strip() or f"Baked for shop refill {locked.reference}",
+                request=request,
+            )
+
+        _deduct_dispatch_stock(
+            actor=actor,
+            source_branch=source_branch,
+            variant=locked.variant,
+            qty=qty,
+            reference=locked.reference,
+            note=note.strip() or f"Dispatched to {locked.target_branch.code}",
+        )
+
+        locked.source_branch = source_branch
+        locked.dispatched_quantity = qty
+        locked.status = ShopRefillStatus.READY_FOR_SHOP
+        locked.batch = batch
+        locked.handed_over_by = actor
+        locked.dispatched_at = timezone.now()
+        if note.strip():
+            locked.note = note.strip()
+        locked.save()
+
+        record_audit_log(
+            action="production.shop_refill_dispatched",
+            actor=actor,
+            target_type="shop_refill",
+            target_id=str(locked.id),
+            branch=source_branch,
+            request=request,
+            metadata={
+                "reference": locked.reference,
+                "source_branch": source_branch.code,
+                "target_branch": locked.target_branch.code,
+                "quantity": str(qty),
+                "bake_fresh": bake_fresh,
+            },
+        )
+        create_notification(
+            category=NotificationCategory.PRODUCTION,
+            urgency=NotificationUrgency.URGENT,
+            title=f"Shop refill dispatched: {locked.reference}",
+            message=(
+                f"{qty} x {locked.product.name} sent from {source_branch.name} "
+                f"to {locked.target_branch.name}; confirm receipt in POS."
+            ),
+            branch=locked.target_branch,
+            secondary_branch=source_branch,
+            target_route="/bms/pos",
+            target_roles=[UserRole.OWNER, UserRole.MANAGER, UserRole.CASHIER],
+            target_type="shop_refill",
+            target_id=str(locked.id),
+            actor=actor,
+            metadata={"reference": locked.reference, "quantity": str(qty)},
+        )
+        return locked
+
+
+def dispatch_direct_shop_refill(
+    *,
+    actor: User,
+    source_branch: Branch,
+    target_branch: Branch,
+    quantity: Decimal,
+    product: Product | None = None,
+    variant: ProductVariant | None = None,
+    bake_fresh: bool = True,
+    consume_recipe: bool = True,
+    note: str = "",
+    idempotency_key: str | None = None,
+    request: HttpRequest | None = None,
+) -> ShopRefill:
+    """Directly bake/dispatch stock from kitchen/source branch to retail shop for confirmation."""
+    _assert_branch_access(actor, source_branch)
+    if not target_branch.is_active:
+        raise DomainError("Target branch is inactive.", code="branch_inactive")
+
+    resolved_variant = resolve_product_variant(variant=variant, product=product)
+    clean_qty = _validate_product_quantity(resolved_variant, quantity)
+
+    with transaction.atomic():
+        key = (idempotency_key or "").strip() or None
+        if key:
+            prior = ShopRefill.objects.filter(idempotency_key=key).first()
+            if prior is not None:
+                return prior
+
+        ref = next_reference("SH")
+        batch: ProductionBatch | None = None
+        if bake_fresh:
+            batch = log_completed_production_batch(
+                actor=actor,
+                branch=source_branch,
+                planned_quantity=clean_qty,
+                good_quantity=clean_qty,
+                wastage_quantity=Decimal("0.000"),
+                variant=resolved_variant,
+                consume_recipe=consume_recipe,
+                notes=note.strip() or f"Baked & dispatched via {ref}",
+                request=request,
+            )
+
+        _deduct_dispatch_stock(
+            actor=actor,
+            source_branch=source_branch,
+            variant=resolved_variant,
+            qty=clean_qty,
+            reference=ref,
+            note=note.strip() or f"Dispatched to {target_branch.code}",
+        )
+
+        refill = ShopRefill.objects.create(
+            reference=ref,
+            idempotency_key=key,
+            source_branch=source_branch,
+            target_branch=target_branch,
+            product=resolved_variant.product,
+            variant=resolved_variant,
+            requested_quantity=clean_qty,
+            dispatched_quantity=clean_qty,
+            status=ShopRefillStatus.READY_FOR_SHOP,
+            batch=batch,
+            requested_by=actor,
+            handed_over_by=actor,
+            dispatched_at=timezone.now(),
+            note=note.strip(),
+        )
+        record_audit_log(
+            action="production.shop_refill_dispatched",
+            actor=actor,
+            target_type="shop_refill",
+            target_id=str(refill.id),
+            branch=source_branch,
+            request=request,
+            metadata={
+                "reference": ref,
+                "source_branch": source_branch.code,
+                "target_branch": target_branch.code,
+                "quantity": str(clean_qty),
+                "bake_fresh": bake_fresh,
+            },
+        )
+        create_notification(
+            category=NotificationCategory.PRODUCTION,
+            urgency=NotificationUrgency.URGENT,
+            title=f"Shop refill ready: {ref}",
+            message=(
+                f"{clean_qty} x {resolved_variant.product.name} dispatched from "
+                f"{source_branch.name} to {target_branch.name}."
+            ),
+            branch=target_branch,
+            secondary_branch=source_branch,
+            target_route="/bms/pos",
+            target_roles=[UserRole.OWNER, UserRole.MANAGER, UserRole.CASHIER],
+            target_type="shop_refill",
+            target_id=str(refill.id),
+            actor=actor,
+            metadata={"reference": ref, "quantity": str(clean_qty)},
+        )
+        return refill
+
+
+def confirm_shop_refill_receipt(
+    *,
+    actor: User,
+    refill: ShopRefill,
+    confirmed_quantity: Decimal | None = None,
+    variance_note: str = "",
+    request: HttpRequest | None = None,
+) -> ShopRefill:
+    """Confirm physical count at destination shop and credit FinishedProductStock."""
+    with transaction.atomic():
+        locked = (
+            ShopRefill.objects.select_for_update()
+            .select_related(
+                "target_branch",
+                "source_branch",
+                "product",
+                "variant",
+                "variant__product__unit",
+            )
+            .get(pk=refill.pk)
+        )
+        _assert_branch_access(actor, locked.target_branch)
+        if locked.status != ShopRefillStatus.READY_FOR_SHOP:
+            raise DomainError(
+                "Refill dispatch is not waiting for shop confirmation.",
+                code="invalid_refill_state",
+                status_code=status.HTTP_409_CONFLICT,
+            )
+
+        safe_qty = _validate_product_quantity(
+            locked.variant,
+            confirmed_quantity if confirmed_quantity is not None else locked.dispatched_quantity,
+            allow_zero=True,
+        )
+        variance = quantize_qty(safe_qty - locked.dispatched_quantity)
+
+        if safe_qty > Decimal("0.000"):
+            dst_stock, _ = FinishedProductStock.objects.select_for_update().get_or_create(
+                branch=locked.target_branch,
+                variant=locked.variant,
+                defaults={
+                    "product": locked.product,
+                    "quantity": Decimal("0.000"),
+                },
+            )
+            dst_before = quantize_qty(dst_stock.quantity)
+            dst_after = quantize_qty(dst_before + safe_qty)
+            dst_stock.quantity = dst_after
+            dst_stock.save(update_fields=["quantity", "updated_at"])
+
+            unit_cost = quantize_etb(
+                locked.batch.unit_cost_etb
+                if locked.batch is not None
+                else locked.variant.cost_per_unit_etb
+            )
+            FinishedProductMovement.objects.create(
+                branch=locked.target_branch,
+                product=locked.product,
+                variant=locked.variant,
+                reason=MovementReason.TRANSFER_IN,
+                quantity_delta=safe_qty,
+                balance_before=dst_before,
+                balance_after=dst_after,
+                unit_cost_etb=unit_cost,
+                reference=locked.reference,
+                note=variance_note.strip()
+                or (
+                    "Physical count matched dispatch"
+                    if variance == Decimal("0.000")
+                    else f"Confirmed {safe_qty}/{locked.dispatched_quantity} (variance {variance})"
+                ),
+                performed_by=actor,
+            )
+
+        locked.confirmed_quantity = safe_qty
+        locked.variance_quantity = variance
+        locked.variance_note = variance_note.strip()
+        locked.confirmed_by = actor
+        locked.received_at = timezone.now()
+        locked.status = ShopRefillStatus.RECEIVED_AT_SHOP
+        locked.save()
+
+        record_audit_log(
+            action="production.shop_refill_confirmed",
+            actor=actor,
+            target_type="shop_refill",
+            target_id=str(locked.id),
+            branch=locked.target_branch,
+            request=request,
+            metadata={
+                "reference": locked.reference,
+                "confirmed_quantity": str(safe_qty),
+                "dispatched_quantity": str(locked.dispatched_quantity),
+                "variance": str(variance),
+            },
+        )
+        create_notification(
+            category=NotificationCategory.PRODUCTION,
+            urgency=(
+                NotificationUrgency.URGENT
+                if variance != Decimal("0.000")
+                else NotificationUrgency.NORMAL
+            ),
+            title=(
+                f"Shop receipt confirmed: {locked.reference}"
+                if variance == Decimal("0.000")
+                else f"Shop receipt variance: {locked.reference}"
+            ),
+            message=(
+                f"{locked.target_branch.name} confirmed {safe_qty}/{locked.dispatched_quantity} x "
+                f"{locked.product.name}."
+            ),
+            branch=locked.target_branch,
+            secondary_branch=locked.source_branch,
+            target_route="/bms/production",
+            target_roles=[UserRole.OWNER, UserRole.MANAGER, UserRole.PRODUCTION_STAFF],
+            target_type="shop_refill",
+            target_id=str(locked.id),
+            actor=actor,
+            metadata={
+                "reference": locked.reference,
+                "confirmed_quantity": str(safe_qty),
+                "variance": str(variance),
+            },
         )
         return locked
