@@ -276,7 +276,7 @@ def confirm_password_reset(
 
     with transaction.atomic():
         reset_record = (
-            PasswordResetToken.objects.select_for_update()
+            PasswordResetToken.objects.select_for_update(of=("self",))
             .select_related("user")
             .filter(token_hash=token_hash)
             .first()

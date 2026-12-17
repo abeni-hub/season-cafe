@@ -246,7 +246,7 @@ def receive_purchase_order(
     _assert_purchasing_branch_access(actor, purchase_order.branch)
     with transaction.atomic():
         locked = (
-            PurchaseOrder.objects.select_for_update()
+            PurchaseOrder.objects.select_for_update(of=("self",))
             .select_related("branch", "supplier")
             .get(pk=purchase_order.pk)
         )

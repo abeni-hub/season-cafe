@@ -358,7 +358,7 @@ def update_cart_item_by_id(
         branch_settings = get_or_create_branch_settings(branch)
         cart, _ = Cart.objects.select_for_update().get_or_create(branch=branch, cashier=actor)
         item = (
-            CartItem.objects.select_for_update()
+            CartItem.objects.select_for_update(of=("self",))
             .select_related("product", "product__unit", "variant")
             .filter(pk=item_id, cart=cart)
             .first()
@@ -638,7 +638,7 @@ def complete_sale(
             if cart is None:
                 raise DomainError("POS cart is empty.", code="empty_cart")
             cart_items = list(
-                cart.items.select_for_update()
+                cart.items.select_for_update(of=("self",))
                 .select_related("product", "product__unit", "variant")
                 .all()
             )
@@ -907,7 +907,7 @@ def cancel_sale(
 
     with transaction.atomic():
         locked_sale = (
-            Sale.objects.select_for_update()
+            Sale.objects.select_for_update(of=("self",))
             .select_related("branch", "customer")
             .get(pk=sale.pk)
         )
@@ -1043,7 +1043,7 @@ def refund_sale(
 
     with transaction.atomic():
         locked_sale = (
-            Sale.objects.select_for_update()
+            Sale.objects.select_for_update(of=("self",))
             .select_related("branch", "customer")
             .get(pk=sale.pk)
         )

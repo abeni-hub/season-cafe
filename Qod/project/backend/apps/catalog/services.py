@@ -185,7 +185,7 @@ def update_variant(
         validated_data["cost_per_unit_etb"] = quantize_etb(validated_data["cost_per_unit_etb"])
 
     with transaction.atomic():
-        locked = ProductVariant.objects.select_for_update().select_related("product").get(pk=variant.pk)
+        locked = ProductVariant.objects.select_for_update(of=("self",)).select_related("product").get(pk=variant.pk)
         old_price = locked.price_etb
         if validated_data.get("is_default"):
             ProductVariant.objects.filter(product=locked.product, is_default=True).exclude(

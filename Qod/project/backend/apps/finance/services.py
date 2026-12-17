@@ -468,7 +468,7 @@ def record_expense_payment(
     )
 
     with transaction.atomic():
-        locked = Expense.objects.select_for_update().select_related("branch", "category").get(
+        locked = Expense.objects.select_for_update(of=("self",)).select_related("branch", "category").get(
             pk=expense.pk
         )
         if locked.is_voided:
@@ -534,7 +534,7 @@ def void_expense(
         raise DomainError("Void reason is required.", code="reason_required")
 
     with transaction.atomic():
-        locked = Expense.objects.select_for_update().select_related("branch", "category").get(
+        locked = Expense.objects.select_for_update(of=("self",)).select_related("branch", "category").get(
             pk=expense.pk
         )
         if locked.is_voided:

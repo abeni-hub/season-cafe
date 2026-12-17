@@ -114,7 +114,7 @@ def sync_variant_and_product_cost(recipe: Recipe) -> Decimal:
     costing = calculate_recipe_costing(recipe)
     unit_cost = quantize_etb(costing["computed_unit_cost_etb"])
 
-    variant = ProductVariant.objects.select_for_update().select_related("product").get(
+    variant = ProductVariant.objects.select_for_update(of=("self",)).select_related("product").get(
         pk=recipe.variant_id
     )
     variant.cost_per_unit_etb = unit_cost
@@ -240,7 +240,7 @@ def update_recipe(
     validated_data.pop("variant", None)
 
     with transaction.atomic():
-        locked = Recipe.objects.select_for_update().select_related("variant", "product").get(
+        locked = Recipe.objects.select_for_update(of=("self",)).select_related("variant", "product").get(
             pk=recipe.pk
         )
         for field, value in validated_data.items():
@@ -663,7 +663,7 @@ def move_batch_to_quality_check(
     """Transition an in-production batch to quality check."""
     _assert_branch_access(actor, batch.branch)
     with transaction.atomic():
-        locked = ProductionBatch.objects.select_for_update().select_related("branch").get(pk=batch.pk)
+        locked = ProductionBatch.objects.select_for_update(of=("self",)).select_related("branch").get(pk=batch.pk)
         if locked.status != ProductionStatus.IN_PRODUCTION:
             raise DomainError(
                 f"Cannot move batch to quality_check from status '{locked.status}'.",
@@ -907,7 +907,7 @@ def record_production_waste(
 
     with transaction.atomic():
         locked = (
-            ProductionBatch.objects.select_for_update()
+            ProductionBatch.objects.select_for_update(of=("self",))
             .select_related("branch", "product", "product__unit", "variant", "recipe")
             .get(pk=batch.pk)
         )
@@ -1106,7 +1106,7 @@ def adjust_batch_consumption(
 
     with transaction.atomic():
         locked = (
-            ProductionBatch.objects.select_for_update()
+            ProductionBatch.objects.select_for_update(of=("self",))
             .select_related("branch", "recipe")
             .get(pk=batch.pk)
         )
@@ -1216,7 +1216,7 @@ def cancel_production_batch(
     """Cancel an uncompleted batch and return any consumed raw materials to stock."""
     _assert_branch_access(actor, batch.branch)
     with transaction.atomic():
-        locked = ProductionBatch.objects.select_for_update().select_related("branch").get(pk=batch.pk)
+        locked = ProductionBatch.objects.select_for_update(of=("self",)).select_related("branch").get(pk=batch.pk)
         if locked.status in {ProductionStatus.COMPLETED, ProductionStatus.CANCELLED}:
             raise DomainError(
                 f"Cannot cancel batch in status '{locked.status}'.",
@@ -1435,7 +1435,7 @@ def dispatch_shop_refill(
 
     with transaction.atomic():
         locked = (
-            ShopRefill.objects.select_for_update()
+            ShopRefill.objects.select_for_update(of=("self",))
             .select_related("target_branch", "product", "variant", "variant__product__unit")
             .get(pk=refill.pk)
         )
@@ -1634,13 +1634,14 @@ def confirm_shop_refill_receipt(
     """Confirm physical count at destination shop and credit FinishedProductStock."""
     with transaction.atomic():
         locked = (
-            ShopRefill.objects.select_for_update()
+            ShopRefill.objects.select_for_update(of=("self",))
             .select_related(
                 "target_branch",
                 "source_branch",
                 "product",
                 "variant",
                 "variant__product__unit",
+                "batch",
             )
             .get(pk=refill.pk)
         )

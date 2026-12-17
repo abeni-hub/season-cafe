@@ -681,7 +681,7 @@ def update_customer_order(
     assert_customer_order_access(actor, order)
     with transaction.atomic():
         locked = (
-            CustomerOrder.objects.select_for_update()
+            CustomerOrder.objects.select_for_update(of=("self",))
             .select_related("branch", "production_branch", "customer")
             .get(pk=order.pk)
         )
@@ -819,7 +819,7 @@ def assign_order_production(
     assert_customer_order_access(actor, order)
     with transaction.atomic():
         locked = (
-            CustomerOrder.objects.select_for_update()
+            CustomerOrder.objects.select_for_update(of=("self",))
             .select_related("branch", "production_branch")
             .get(pk=order.pk)
         )
@@ -942,7 +942,7 @@ def transition_order_status(
     assert_customer_order_access(actor, order)
     with transaction.atomic():
         locked = (
-            CustomerOrder.objects.select_for_update()
+            CustomerOrder.objects.select_for_update(of=("self",))
             .select_related("branch", "production_branch", "customer")
             .get(pk=order.pk)
         )
@@ -1112,7 +1112,7 @@ def advance_order_kitchen(
 
     with transaction.atomic():
         locked = (
-            CustomerOrder.objects.select_for_update()
+            CustomerOrder.objects.select_for_update(of=("self",))
             .select_related("branch", "production_branch", "customer")
             .get(pk=order.pk)
         )
@@ -1275,7 +1275,7 @@ def record_order_payment(
 
     with transaction.atomic():
         locked = (
-            CustomerOrder.objects.select_for_update()
+            CustomerOrder.objects.select_for_update(of=("self",))
             .select_related("branch", "customer")
             .get(pk=order.pk)
         )
@@ -1435,7 +1435,7 @@ def cancel_customer_order(
 
     with transaction.atomic():
         locked = (
-            CustomerOrder.objects.select_for_update()
+            CustomerOrder.objects.select_for_update(of=("self",))
             .select_related("branch", "production_branch", "customer")
             .get(pk=order.pk)
         )
