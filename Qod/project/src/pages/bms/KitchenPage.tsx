@@ -11,8 +11,76 @@ import { Badge, Button, Card, EmptyState, Modal, Textarea, useToast } from '@/co
 import { orderRemainingMinutes, orderUrgency, selectRoleSafeOrders, useAdminStore } from '@/admin/store';
 import { useAdminAuth } from '@/admin/auth';
 import { useI18n } from '@/admin/i18n';
+import { ApiError, extractErrorMessage } from '@/services/http';
 import { ordersApi } from '@/services/ordersApi';
 import type { AdminOrder } from '@/types';
+
+type KitchenActionStatus =
+  | 'preparing'
+  | 'ready'
+  | 'dispatched_to_shop'
+  | 'out_for_delivery'
+  | 'delivered';
+
+type KitchenOverrideStatus = 'preparing' | 'ready' | 'delivered';
+
+interface KitchenOverridePrompt {
+  orderId: string;
+  orderReference: string;
+  targetStatus: KitchenOverrideStatus;
+  title: string;
+  subtitle: string;
+  confirmLabel: string;
+}
+
+const KITCHEN_ACTION_META: Record<
+  KitchenActionStatus,
+  {
+    success: (reference: string) => string;
+    fallback: string;
+    overrideCopy?: {
+      title: string;
+      subtitle: string;
+      confirmLabel: string;
+    };
+  }
+> = {
+  preparing: {
+    success: (reference) => `${reference} started`,
+    fallback: 'Could not start this order.',
+    overrideCopy: {
+      title: 'Owner approval to start preparing',
+      subtitle: 'This order is below the required minimum deposit. Add an owner reason to start production.',
+      confirmLabel: 'Approve & Start',
+    },
+  },
+  ready: {
+    success: (reference) => `${reference} marked Ready. Dispatch it to Café when ready.`,
+    fallback: 'Kitchen status update failed.',
+    overrideCopy: {
+      title: 'Owner approval to mark Ready',
+      subtitle: 'This order has an unpaid balance. Add a reason to approve it as Ready.',
+      confirmLabel: 'Approve Ready',
+    },
+  },
+  dispatched_to_shop: {
+    success: (reference) => `${reference} sent to Café`,
+    fallback: 'Dispatch failed.',
+  },
+  out_for_delivery: {
+    success: (reference) => `${reference} out direct to customer`,
+    fallback: 'Delivery dispatch failed.',
+  },
+  delivered: {
+    success: (reference) => `${reference} delivered directly to customer`,
+    fallback: 'Delivery confirmation failed.',
+    overrideCopy: {
+      title: 'Owner approval to mark Delivered',
+      subtitle: 'This order has an unpaid balance. Add a reason to mark it delivered.',
+      confirmLabel: 'Approve Delivered',
+    },
+  },
+};
 
 export function BmsKitchenPage() {
   const { t, productName } = useI18n();
@@ -24,8 +92,9 @@ export function BmsKitchenPage() {
     progressBackendKitchen,
   } = useAdminStore();
   const toast = useToast();
-  const [readyOverrideOrderId, setReadyOverrideOrderId] = useState<string | null>(null);
-  const [readyOverrideReason, setReadyOverrideReason] = useState('');
+  const [overridePrompt, setOverridePrompt] = useState<KitchenOverridePrompt | null>(null);
+  const [overrideReason, setOverrideReason] = useState('');
+  const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [kitchenQueue, setKitchenQueue] = useState<AdminOrder[]>([]);
   const [queueError, setQueueError] = useState<string | null>(null);
   const [queueLoading, setQueueLoading] = useState(true);
@@ -35,7 +104,12 @@ export function BmsKitchenPage() {
     setQueueLoading(true); setQueueError(null);
     ordersApi.listKitchenQueue(activeBranchId !== 'all' ? activeBranchId : currentUser?.branchId)
       .then((rows) => { if (active) setKitchenQueue(rows); })
-      .catch(() => { if (active) { setKitchenQueue([]); setQueueError('Kitchen queue could not be loaded from the server.'); } })
+      .catch((err) => {
+        if (active) {
+          setKitchenQueue([]);
+          setQueueError(extractErrorMessage(err, 'Kitchen queue could not be loaded from the server.'));
+        }
+      })
       .finally(() => { if (active) setQueueLoading(false); });
     return () => { active = false; };
   }, [activeBranchId, currentUser?.branchId, orders]);
@@ -48,27 +122,6 @@ export function BmsKitchenPage() {
   }, []);
 
   const canManage = hasPermission('kitchen.manage');
-
-  const markOrderReady = (orderId: string) => {
-    const order = activeQueue.find((item) => item.id === orderId);
-    if (currentUser?.role === 'owner' && order && order.totalCents > order.paidCents) {
-      setReadyOverrideOrderId(orderId);
-      setReadyOverrideReason('');
-      return;
-    }
-    void progressBackendKitchen(orderId, 'ready').then(() => toast.push(`${order?.reference ?? 'Order'} marked Ready. Dispatch it to Café when ready.`, 'success')).catch(() => toast.push('Kitchen status update failed.', 'error'));
-  };
-
-  const confirmReadyOverride = () => {
-    if (!readyOverrideOrder || !readyOverrideReason.trim()) {
-      toast.push('Enter a reason for the override.', 'error');
-      return;
-    }
-    void progressBackendKitchen(readyOverrideOrder.id, 'ready', readyOverrideReason.trim()).then(() => {
-      toast.push(`${readyOverrideOrder.reference} marked Ready. Dispatch it to Café when ready.`, 'success');
-      setReadyOverrideOrderId(null); setReadyOverrideReason('');
-    }).catch(() => toast.push('Ready override failed.', 'error'));
-  };
 
   const activeQueue = selectRoleSafeOrders(
     kitchenQueue,
@@ -83,7 +136,72 @@ export function BmsKitchenPage() {
         o.kitchenStatus === 'ready' ||
         (o.fulfillmentChannel === 'direct_kitchen' && o.kitchenStatus === 'out_for_delivery'))
   );
-  const readyOverrideOrder = activeQueue.find((order) => order.id === readyOverrideOrderId);
+
+  const openOverrideModal = (order: AdminOrder, targetStatus: KitchenOverrideStatus) => {
+    const copy = KITCHEN_ACTION_META[targetStatus].overrideCopy;
+    if (!copy) return;
+    setOverridePrompt({
+      orderId: order.id,
+      orderReference: order.reference,
+      targetStatus,
+      ...copy,
+    });
+    setOverrideReason('');
+  };
+
+  const runKitchenTransition = async (
+    order: AdminOrder,
+    nextStatus: KitchenActionStatus,
+    explicitOverrideReason?: string,
+  ) => {
+    const meta = KITCHEN_ACTION_META[nextStatus];
+    if (
+      !explicitOverrideReason &&
+      (nextStatus === 'ready' || nextStatus === 'delivered') &&
+      currentUser?.role === 'owner' &&
+      order.totalCents > order.paidCents
+    ) {
+      openOverrideModal(order, nextStatus);
+      return;
+    }
+
+    setBusyOrderId(order.id);
+    try {
+      const updated = await progressBackendKitchen(order.id, nextStatus, explicitOverrideReason);
+      setKitchenQueue((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      toast.push(meta.success(order.reference), 'success');
+      if (overridePrompt?.orderId === order.id) {
+        setOverridePrompt(null);
+        setOverrideReason('');
+      }
+    } catch (error) {
+      if (
+        !explicitOverrideReason &&
+        error instanceof ApiError &&
+        error.code === 'override_reason_required' &&
+        meta.overrideCopy
+      ) {
+        openOverrideModal(order, nextStatus as KitchenOverrideStatus);
+        return;
+      }
+      toast.push(extractErrorMessage(error, meta.fallback), 'error');
+    } finally {
+      setBusyOrderId((prev) => (prev === order.id ? null : prev));
+    }
+  };
+
+  const confirmOverride = () => {
+    if (!overridePrompt || !overrideReason.trim()) {
+      toast.push('Enter a reason for the override.', 'error');
+      return;
+    }
+    const targetOrder = activeQueue.find((order) => order.id === overridePrompt.orderId);
+    if (!targetOrder) {
+      setOverridePrompt(null);
+      return;
+    }
+    void runKitchenTransition(targetOrder, overridePrompt.targetStatus, overrideReason.trim());
+  };
 
   const statusTone = (status?: string) => {
     if (status === 'ready') return 'success';
@@ -194,9 +312,8 @@ export function BmsKitchenPage() {
                       {order.kitchenStatus === 'queued' && (
                         <Button
                           size="sm"
-                          onClick={() => {
-                            void progressBackendKitchen(order.id, 'preparing').then(() => toast.push(`${order.reference} started`, 'success')).catch(() => toast.push('Could not start this order.', 'error'));
-                          }}
+                          disabled={busyOrderId === order.id}
+                          onClick={() => void runKitchenTransition(order, 'preparing')}
                         >
                           {t('kitchen.start')}
                         </Button>
@@ -204,7 +321,8 @@ export function BmsKitchenPage() {
                       {order.kitchenStatus === 'preparing' && (
                         <Button
                           size="sm"
-                          onClick={() => markOrderReady(order.id)}
+                          disabled={busyOrderId === order.id}
+                          onClick={() => void runKitchenTransition(order, 'ready')}
                         >
                           {t('kitchen.markReady')}
                         </Button>
@@ -212,10 +330,9 @@ export function BmsKitchenPage() {
                       {order.kitchenStatus === 'ready' && order.fulfillmentChannel !== 'direct_kitchen' && (
                         <Button
                           size="sm"
+                          disabled={busyOrderId === order.id}
                           icon={<Truck className="w-4 h-4" />}
-                          onClick={() => {
-                            void progressBackendKitchen(order.id, 'dispatched_to_shop').then(() => toast.push(`${order.reference} sent to Café`, 'success')).catch(() => toast.push('Dispatch failed.', 'error'));
-                          }}
+                          onClick={() => void runKitchenTransition(order, 'dispatched_to_shop')}
                         >
                           {t('kitchen.dispatch')}
                         </Button>
@@ -225,18 +342,16 @@ export function BmsKitchenPage() {
                           <Button
                             size="sm"
                             variant="outline"
+                            disabled={busyOrderId === order.id}
                             icon={<Truck className="w-4 h-4" />}
-                            onClick={() => {
-                              void progressBackendKitchen(order.id, 'out_for_delivery').then(() => toast.push(`${order.reference} out direct to customer`, 'success')).catch(() => toast.push('Delivery dispatch failed.', 'error'));
-                            }}
+                            onClick={() => void runKitchenTransition(order, 'out_for_delivery')}
                           >
                             {t('kitchen.deliverDirect')}
                           </Button>
                           <Button
                             size="sm"
-                            onClick={() => {
-                              void progressBackendKitchen(order.id, 'delivered').then(() => toast.push(`${order.reference} delivered directly to customer`, 'success')).catch(() => toast.push('Delivery confirmation failed.', 'error'));
-                            }}
+                            disabled={busyOrderId === order.id}
+                            onClick={() => void runKitchenTransition(order, 'delivered')}
                           >
                             {t('kitchen.markDirectDelivered')}
                           </Button>
@@ -245,35 +360,13 @@ export function BmsKitchenPage() {
                       {order.kitchenStatus === 'out_for_delivery' && order.fulfillmentChannel === 'direct_kitchen' && (
                         <Button
                           size="sm"
-                          onClick={() => {
-                            void progressBackendKitchen(order.id, 'delivered').then(() => toast.push(`${order.reference} delivered directly to customer`, 'success')).catch(() => toast.push('Delivery confirmation failed.', 'error'));
-                          }}
+                          disabled={busyOrderId === order.id}
+                          onClick={() => void runKitchenTransition(order, 'delivered')}
                         >
                           {t('kitchen.markDirectDelivered')}
                         </Button>
                       )}
                     </div>
-                    <Modal
-                      open={readyOverrideOrder !== undefined && readyOverrideOrder !== null}
-                      onClose={() => setReadyOverrideOrderId(null)}
-                      title="Owner approval to mark Ready"
-                      subtitle="This order has an unpaid balance. Add a reason to approve it as Ready."
-                      size="sm"
-                      footer={
-                        <>
-                          <Button variant="ghost" onClick={() => setReadyOverrideOrderId(null)}>Cancel</Button>
-                          <Button onClick={confirmReadyOverride}>Approve Ready</Button>
-                        </>
-                      }
-                    >
-                      <Textarea
-                        label="Override reason"
-                        value={readyOverrideReason}
-                        onChange={(event) => setReadyOverrideReason(event.target.value)}
-                        placeholder="Explain why this order is approved before full payment."
-                        required
-                      />
-                    </Modal>
                   </div>
                 )}
               </Card>
@@ -281,6 +374,39 @@ export function BmsKitchenPage() {
           </div>
         )}
       </div>
+
+      <Modal
+        open={overridePrompt !== null}
+        onClose={() => setOverridePrompt(null)}
+        title={overridePrompt?.title ?? 'Owner override'}
+        subtitle={
+          overridePrompt
+            ? `${overridePrompt.orderReference}: ${overridePrompt.subtitle}`
+            : undefined
+        }
+        size="sm"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setOverridePrompt(null)}>
+              Cancel
+            </Button>
+            <Button
+              disabled={overridePrompt !== null && busyOrderId === overridePrompt.orderId}
+              onClick={confirmOverride}
+            >
+              {overridePrompt?.confirmLabel ?? 'Approve'}
+            </Button>
+          </>
+        }
+      >
+        <Textarea
+          label="Override reason"
+          value={overrideReason}
+          onChange={(event) => setOverrideReason(event.target.value)}
+          placeholder="Explain why this order is approved before required payment."
+          required
+        />
+      </Modal>
     </div>
   );
 }
