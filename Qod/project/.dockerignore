@@ -1,0 +1,13 @@
+node_modules
+dist
+dist-ssr
+backend
+tests-frontend
+docs
+.git
+.gitignore
+.vscode
+*.log
+.env
+.env.*
+!.env.example
