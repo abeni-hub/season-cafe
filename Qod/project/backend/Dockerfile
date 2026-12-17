@@ -25,7 +25,7 @@ USER appuser
 
 EXPOSE 8000
 
-HEALTHCHECK --interval=15s --timeout=5s --start-period=25s --retries=3 \
-  CMD python -c "import os, urllib.request; host = os.environ.get('DJANGO_ALLOWED_HOSTS', 'localhost').split(',')[0].strip() or 'localhost'; req = urllib.request.Request('http://127.0.0.1:8000/api/v1/health/', headers={'Host': host, 'X-Forwarded-Proto': 'https'}); resp = urllib.request.urlopen(req, timeout=4); assert resp.status == 200" || exit 1
+HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=5 \
+  CMD python -c "import os, urllib.request; raw_host = os.environ.get('DJANGO_ALLOWED_HOSTS', 'localhost').split(',')[0].strip(); host = 'localhost' if not raw_host or raw_host == '*' else raw_host; req = urllib.request.Request('http://127.0.0.1:8000/api/v1/health/', headers={'Host': host, 'X-Forwarded-Proto': 'https'}); resp = urllib.request.urlopen(req, timeout=4); assert resp.status == 200" || exit 1
 
 ENTRYPOINT ["/app/docker-entrypoint.sh"]
