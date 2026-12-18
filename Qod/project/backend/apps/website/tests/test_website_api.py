@@ -157,3 +157,16 @@ def test_public_inquiry_validation_and_staff_crud(website_setup):
     deleted = owner.delete(f"/api/v1/website/inquiries/{inquiry_id}/")
     assert deleted.status_code == 204
     assert owner.get(f"/api/v1/website/inquiries/{inquiry_id}/").status_code == 404
+
+
+@pytest.mark.django_db
+def test_public_categories_only_include_active_categories(website_setup):
+    ProductCategory.objects.create(slug="seasonal", name="Seasonal", display_order=2, is_active=True)
+    ProductCategory.objects.create(slug="archived", name="Archived", display_order=1, is_active=False)
+
+    response = APIClient().get("/api/v1/website/categories/")
+    assert response.status_code == 200
+    names = [item["name"] for item in response.json()["results"]]
+    assert "Custard" in names
+    assert "Seasonal" in names
+    assert "Archived" not in names

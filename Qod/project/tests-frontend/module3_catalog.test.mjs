@@ -84,3 +84,66 @@ test('staff catalog maps product variants and writes CRUD through catalog endpoi
   assert.equal(updatedVariant.price, 1250);
   resetHttpClientDefaults();
 });
+
+test('owner category CRUD, public category endpoint, and auto-unit fallback work cleanly', async () => {
+  const calls = [];
+  configureHttpClient({
+    baseUrl: 'http://test.local/api/v1', primaryStorage: memoryStorage(), secondaryStorage: memoryStorage(),
+    fetchImpl: async (url, init = {}) => {
+      const target = new URL(String(url));
+      const body = init.body ? JSON.parse(String(init.body)) : {};
+      calls.push({ path: target.pathname, method: init.method || 'GET', body });
+      if (target.pathname.endsWith('/website/categories/')) {
+        return new Response(JSON.stringify([{ id: 'c1', slug: 'torta', name: 'Torta Cakes', name_am: 'ቶርታ', display_order: 1 }]), { status: 200 });
+      }
+      if (target.pathname.endsWith('/catalog/categories/') && init.method === 'POST') {
+        return new Response(JSON.stringify({ id: 'c2', slug: body.slug, name: body.name, name_am: body.name_am, display_order: body.display_order, is_active: true }), { status: 201 });
+      }
+      if (target.pathname.endsWith('/catalog/categories/') && init.method === 'GET') {
+        return new Response(JSON.stringify([{ id: 'c2', slug: 'custom-cakes', name: 'Custom Cakes', name_am: '', display_order: 1, is_active: true }]), { status: 200 });
+      }
+      if (target.pathname.endsWith('/catalog/categories/c2/') && init.method === 'PATCH') {
+        return new Response(JSON.stringify({ id: 'c2', slug: 'custom-cakes', name: body.name ?? 'Custom Cakes', name_am: '', display_order: 1, is_active: body.is_active ?? true }), { status: 200 });
+      }
+      if (target.pathname.endsWith('/catalog/categories/c2/') && init.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      if (target.pathname.endsWith('/catalog/units/') && init.method === 'GET') {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (target.pathname.endsWith('/catalog/units/') && init.method === 'POST') {
+        return new Response(JSON.stringify({ id: 'unit-auto', code: body.code, is_active: true }), { status: 201 });
+      }
+      if (target.pathname.endsWith('/catalog/products/') && init.method === 'POST') {
+        return new Response(JSON.stringify({ ...productDto, id: 'fresh-prod', category: { slug: 'custom-cakes' } }), { status: 201 });
+      }
+      return new Response('{}', { status: 404 });
+    },
+  });
+  writeStoredTokens({ access: 'access', refresh: 'refresh' });
+
+  const pubCats = await catalogApi.listPublicCategories();
+  assert.equal(pubCats[0].slug, 'torta');
+
+  const createdCat = await catalogApi.createCategory({ name: 'Custom Cakes', displayOrder: 1 });
+  assert.equal(createdCat.slug, 'custom-cakes');
+  const updatedCat = await catalogApi.updateCategory(createdCat.id, { name: 'Special Cakes' });
+  assert.equal(updatedCat.name, 'Special Cakes');
+
+  const createdProd = await catalogApi.createProduct({
+    name: 'Holiday Sponge',
+    description: 'Fresh sponge cake',
+    price: 950,
+    costPerUnit: 0,
+    prepMinutes: 40,
+    category: 'custom-cakes',
+    available: true,
+    visibleOnWebsite: true,
+  });
+  assert.equal(createdProd.id, 'fresh-prod');
+  assert.ok(calls.some((c) => c.path.endsWith('/catalog/units/') && c.method === 'POST' && c.body.code === 'pcs'));
+
+  await catalogApi.deleteCategory(createdCat.id);
+  assert.ok(calls.some((c) => c.path.endsWith('/catalog/categories/c2/') && c.method === 'DELETE'));
+  resetHttpClientDefaults();
+});

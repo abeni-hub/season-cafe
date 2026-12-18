@@ -165,3 +165,85 @@ def test_catalog_categories_units_products_variants_and_price_history(catalog_us
     assert Product.objects.count() == 1
     assert ProductCategory.objects.count() == 1
     assert UnitOfMeasure.objects.count() == 1
+
+
+@pytest.mark.django_db
+def test_owner_only_product_category_crud_and_manager_denied(db):
+    bole = Branch.objects.create(
+        code="BOLE",
+        name="Bole Café",
+        branch_type=BranchType.CAFE_BRANCH,
+        is_active=True,
+    )
+    owner = User.objects.create_user(
+        email="cat-owner@seasoncake.example",
+        password="StrongPassword123!",
+        full_name="Owner",
+        role=UserRole.OWNER,
+        all_branches_access=True,
+    )
+    manager = User.objects.create_user(
+        email="cat-manager@seasoncake.example",
+        password="StrongPassword123!",
+        full_name="Manager",
+        role=UserRole.BRANCH_MANAGER,
+        branch=bole,
+    )
+    owner_client = _client_for(owner)
+    manager_client = _client_for(manager)
+
+    # Manager with catalogue.manage cannot create categories — Owner fills them.
+    assert (
+        manager_client.post(
+            "/api/v1/catalog/categories/",
+            {"name": "Manager Attempt"},
+            format="json",
+        ).status_code
+        == 403
+    )
+
+    # Owner creates categories (with automatic slug generation when omitted).
+    created = owner_client.post(
+        "/api/v1/catalog/categories/",
+        {"name": "Celebration Cakes", "name_am": "የበዓል ኬኮች", "display_order": 2},
+        format="json",
+    )
+    assert created.status_code == 201
+    cat_id = created.json()["id"]
+    assert created.json()["slug"] == "celebration-cakes"
+
+    # Manager can still read categories, but cannot rename or delete them.
+    assert manager_client.get("/api/v1/catalog/categories/").status_code == 200
+    assert (
+        manager_client.patch(
+            f"/api/v1/catalog/categories/{cat_id}/",
+            {"name": "Hacked"},
+            format="json",
+        ).status_code
+        == 403
+    )
+    assert manager_client.delete(f"/api/v1/catalog/categories/{cat_id}/").status_code == 403
+
+    # Owner updates category and cannot delete one referenced by a product (409).
+    updated = owner_client.patch(
+        f"/api/v1/catalog/categories/{cat_id}/",
+        {"name": "Seasonal Cakes"},
+        format="json",
+    )
+    assert updated.status_code == 200
+    assert updated.json()["name"] == "Seasonal Cakes"
+
+    unit = UnitOfMeasure.objects.create(code="pcs", name="Pieces", is_fractional=False)
+    Product.objects.create(
+        code="holiday-cake",
+        category_id=cat_id,
+        unit=unit,
+        name="Holiday Cake",
+        base_price_etb="1200.00",
+    )
+    assert owner_client.delete(f"/api/v1/catalog/categories/{cat_id}/").status_code == 409
+
+    # Unused category deletes cleanly.
+    unused = owner_client.post("/api/v1/catalog/categories/", {"name": "Temp Tarts"}, format="json")
+    assert unused.status_code == 201
+    assert owner_client.delete(f"/api/v1/catalog/categories/{unused.json()['id']}/").status_code == 204

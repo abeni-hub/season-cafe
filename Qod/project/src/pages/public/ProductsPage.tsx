@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ArrowRight } from 'lucide-react';
-import { catalogApi } from '@/services/catalogApi';
+import { catalogApi, type CatalogCategory } from '@/services/catalogApi';
 import type { Product } from '@/types';
 import { ProductArt } from '@/components/shared/ProductArt';
 import { Reveal, StaggerGroup, StaggerItem } from '@/components/shared/Motion';
@@ -9,15 +9,22 @@ import { Link } from 'react-router-dom';
 
 export function ProductsPage() {
   const [products, setProducts] = useState<Product[] | null>(null);
+  const [publicCategories, setPublicCategories] = useState<CatalogCategory[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [active, setActive] = useState<string>('all');
 
-  const categories: { key: Product['category'] | 'all'; label: string }[] = [
+  useEffect(() => {
+    let cancelled = false;
+    void catalogApi.listPublicCategories()
+      .then((rows) => { if (!cancelled) setPublicCategories(rows); })
+      .catch(() => { if (!cancelled) setPublicCategories([]); });
+    return () => { cancelled = true; };
+  }, []);
+
+  const categories: { key: string; label: string }[] = [
     { key: 'all', label: 'All' },
-    { key: 'custard', label: 'Custard Cakes' },
-    { key: 'pastry', label: 'Pastries' },
-    { key: 'tart', label: 'Tarts' },
+    ...publicCategories.map((c) => ({ key: c.slug, label: c.name })),
   ];
-  const [active, setActive] = useState<(typeof categories)[number]['key']>('all');
 
   useEffect(() => {
     let cancelled = false;

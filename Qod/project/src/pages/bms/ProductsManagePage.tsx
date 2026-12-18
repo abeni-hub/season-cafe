@@ -8,6 +8,7 @@ import {
   History,
   Info,
   Plus,
+  Tag,
   Trash2,
 } from 'lucide-react';
 import { PageHeader, dateTimeLabel } from '@/components/bms/shared';
@@ -28,6 +29,7 @@ import { useAdminStore } from '@/admin/store';
 import { useAdminAuth } from '@/admin/auth';
 import { useI18n } from '@/admin/i18n';
 import { createIdempotencyKey, extractErrorMessage } from '@/services/http';
+import { catalogApi, type CatalogCategory } from '@/services/catalogApi';
 import { inventoryApi } from '@/services/inventoryApi';
 import { productionApi, type RecipeRecord } from '@/services/productionApi';
 import type { Product } from '@/types';
@@ -54,7 +56,7 @@ const emptyDraft: ProductDraft = {
   description: '',
   price: '900',
   prepMinutes: '45',
-  category: 'custard',
+  category: '',
   available: true,
   visibleOnWebsite: true,
 };
@@ -75,11 +77,15 @@ export function ProductsManagePage() {
     createProduct,
     updateProduct,
     deleteProduct,
+    createProductCategory,
+    updateProductCategory,
+    deleteProductCategory,
   } = useAdminStore();
   const { currentUser, hasPermission } = useAdminAuth();
-  const { t, formatEtb, productName } = useI18n();
+  const { language, t, formatEtb, productName } = useI18n();
   const toast = useToast();
 
+  const isOwner = currentUser?.role === 'owner';
   const canManage = hasPermission('catalogue.manage');
   const canManageRecipes = hasPermission('recipes.manage');
   const canManageInventory = hasPermission('inventory.manage');
@@ -136,6 +142,120 @@ export function ProductsManagePage() {
   const [makingBusy, setMakingBusy] = useState(false);
   const makeKeyRef = useRef<string | null>(null);
 
+  // Owner-only Product Category manager state
+  const [catFilter, setCatFilter] = useState<string>('all');
+  const [catModalOpen, setCatModalOpen] = useState(false);
+  const [allCategories, setAllCategories] = useState<CatalogCategory[]>([]);
+  const [catLoading, setCatLoading] = useState(false);
+  const [catSaving, setCatSaving] = useState(false);
+  const [editingCat, setEditingCat] = useState<CatalogCategory | null>(null);
+  const [catName, setCatName] = useState('');
+  const [catNameAm, setCatNameAm] = useState('');
+  const [catOrder, setCatOrder] = useState('0');
+
+  const categoryBySlug = useMemo(() => {
+    const map = new Map<string, CatalogCategory>();
+    for (const c of productCategories) map.set(c.slug, c);
+    return map;
+  }, [productCategories]);
+
+  const categoryLabel = (slug: string) => {
+    const match = categoryBySlug.get(slug);
+    if (!match) return slug || 'Uncategorized';
+    return language === 'am' ? match.nameAm || match.name : match.name;
+  };
+
+  const loadAllCategories = async () => {
+    setCatLoading(true);
+    try {
+      setAllCategories(await catalogApi.listCategories(false));
+    } catch (error) {
+      toast.push(extractErrorMessage(error, 'Categories could not be loaded.'), 'error');
+    } finally {
+      setCatLoading(false);
+    }
+  };
+
+  const openCategoryManager = () => {
+    setEditingCat(null);
+    setCatName('');
+    setCatNameAm('');
+    setCatOrder(String(productCategories.length + 1));
+    setCatModalOpen(true);
+    void loadAllCategories();
+  };
+
+  const startEditCategory = (cat: CatalogCategory) => {
+    setEditingCat(cat);
+    setCatName(cat.name);
+    setCatNameAm(cat.nameAm);
+    setCatOrder(String(cat.displayOrder ?? 0));
+  };
+
+  const resetCategoryForm = () => {
+    setEditingCat(null);
+    setCatName('');
+    setCatNameAm('');
+    setCatOrder(String(allCategories.length + 1));
+  };
+
+  const saveCategorySafely = async () => {
+    if (!catName.trim()) {
+      toast.push('Category name is required.', 'error');
+      return;
+    }
+    const orderVal = Math.max(0, Math.round(Number(catOrder) || 0));
+    setCatSaving(true);
+    try {
+      if (editingCat) {
+        const updated = await updateProductCategory(editingCat.id, {
+          name: catName.trim(),
+          nameAm: catNameAm.trim(),
+          displayOrder: orderVal,
+        });
+        toast.push(`${updated.name} updated.`, 'success');
+        resetCategoryForm();
+      } else {
+        const created = await createProductCategory({
+          name: catName.trim(),
+          nameAm: catNameAm.trim(),
+          displayOrder: orderVal,
+        });
+        if (modalOpen) {
+          setDraft((prev) => ({ ...prev, category: created.slug }));
+        }
+        toast.push(`${created.name} category added.`, 'success');
+        resetCategoryForm();
+      }
+      await loadAllCategories();
+    } catch (error) {
+      toast.push(extractErrorMessage(error, 'Category could not be saved.'), 'error');
+    } finally {
+      setCatSaving(false);
+    }
+  };
+
+  const toggleCategoryActive = async (cat: CatalogCategory) => {
+    try {
+      const updated = await updateProductCategory(cat.id, { active: !cat.active });
+      toast.push(`${updated.name} ${updated.active ? 'activated' : 'deactivated'}.`, 'success');
+      await loadAllCategories();
+    } catch (error) {
+      toast.push(extractErrorMessage(error, 'Could not update category status.'), 'error');
+    }
+  };
+
+  const removeCategorySafely = async (cat: CatalogCategory) => {
+    try {
+      await deleteProductCategory(cat.id);
+      toast.push(`${cat.name} deleted.`, 'success');
+      if (editingCat?.id === cat.id) resetCategoryForm();
+      await loadAllCategories();
+    } catch (error) {
+      toast.push(extractErrorMessage(error, 'Could not delete category.'), 'error');
+    }
+  };
+
   const defaultBranchId = useMemo(() => {
     if (activeBranchId && activeBranchId !== 'all') return activeBranchId;
     return currentUser?.branchId ?? branches[0]?.id ?? '';
@@ -150,7 +270,7 @@ export function ProductsManagePage() {
     setEditing(null);
     setDraft({
       ...emptyDraft,
-      category: (productCategories[0]?.slug as Product['category']) ?? 'custard',
+      category: productCategories[0]?.slug ?? '',
     });
     setIncludeRecipe(false);
     setYieldUnits('10');
@@ -245,6 +365,10 @@ export function ProductsManagePage() {
     const prepMinutes = Number(draft.prepMinutes);
     if (!draft.name.trim() || !Number.isFinite(price) || price <= 0) {
       toast.push('Product name and positive selling price are required.', 'error');
+      return;
+    }
+    if (!draft.category) {
+      toast.push('Select a product category first. Owner must create at least one category.', 'error');
       return;
     }
 
@@ -446,19 +570,88 @@ export function ProductsManagePage() {
     });
   }, [detailProduct, branches, inventoryStockRows]);
 
+  const visibleProducts = useMemo(
+    () =>
+      catFilter === 'all'
+        ? products
+        : products.filter((p) => p.category === catFilter),
+    [products, catFilter]
+  );
+
   return (
     <div>
       <PageHeader
         title={t('products.title')}
         subtitle={t('products.subtitle')}
         actions={
-          canManage && (
-            <Button icon={<Plus className="w-4 h-4" />} onClick={openCreate}>
-              {t('products.addProduct')}
-            </Button>
-          )
+          <div className="flex flex-wrap gap-2">
+            {isOwner && (
+              <Button variant="outline" icon={<Tag className="w-4 h-4" />} onClick={openCategoryManager}>
+                Categories ({productCategories.length})
+              </Button>
+            )}
+            {canManage && (
+              <Button
+                icon={<Plus className="w-4 h-4" />}
+                disabled={productCategories.length === 0 && !isOwner}
+                onClick={openCreate}
+              >
+                {t('products.addProduct')}
+              </Button>
+            )}
+          </div>
         }
       />
+
+      {productCategories.length === 0 && canManage && (
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gold-300 bg-gold-50/70 px-4 py-3 text-sm text-charcoal">
+          <div>
+            <p className="font-semibold">No product categories yet</p>
+            <p className="text-xs text-charcoal-muted">
+              {isOwner
+                ? 'Create product categories (for example: Cakes, Pastries, Tarts) before adding products.'
+                : 'Product categories must be filled by the Owner before adding new products.'}
+            </p>
+          </div>
+          {isOwner && (
+            <Button size="sm" icon={<Tag className="w-3.5 h-3.5" />} onClick={openCategoryManager}>
+              Create Category
+            </Button>
+          )}
+        </div>
+      )}
+
+      {productCategories.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 mb-5">
+          <button
+            type="button"
+            onClick={() => setCatFilter('all')}
+            aria-pressed={catFilter === 'all'}
+            className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors ${
+              catFilter === 'all'
+                ? 'bg-green-900 text-cream-100 border-green-900'
+                : 'bg-white text-charcoal-soft border-beige-200 hover:bg-beige-100'
+            }`}
+          >
+            {t('common.all')} ({products.length})
+          </button>
+          {productCategories.map((cat) => (
+            <button
+              key={cat.id}
+              type="button"
+              onClick={() => setCatFilter(cat.slug)}
+              aria-pressed={catFilter === cat.slug}
+              className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors ${
+                catFilter === cat.slug
+                  ? 'bg-green-900 text-cream-100 border-green-900'
+                  : 'bg-white text-charcoal-soft border-beige-200 hover:bg-beige-100'
+              }`}
+            >
+              {language === 'am' ? cat.nameAm || cat.name : cat.name}
+            </button>
+          ))}
+        </div>
+      )}
 
       {productsError && (
         <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
@@ -471,14 +664,14 @@ export function ProductsManagePage() {
 
       {productsLoading ? (
         <p className="py-10 text-center text-sm text-charcoal-muted">Loading catalog…</p>
-      ) : products.length === 0 && !productsError ? (
+      ) : visibleProducts.length === 0 && !productsError ? (
         <p className="py-10 text-center text-sm text-charcoal-muted">
-          No products are available in the catalog.
+          No products are available in this category yet.
         </p>
       ) : null}
 
       <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
-        {products.map((p) => {
+        {visibleProducts.map((p) => {
           const recipe = recipesByProductId.get(p.id);
           const visibleBranches =
             activeBranchId === 'all'
@@ -535,7 +728,7 @@ export function ProductsManagePage() {
 
                   <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-charcoal-muted">
                     <span>
-                      {p.prepMinutes ?? 45}m prep ·{' '}
+                      {categoryLabel(p.category)} · {p.prepMinutes ?? 45}m prep ·{' '}
                       {p.visibleOnWebsite ? 'Shown on website' : 'Hidden on website'}
                     </span>
                     {recipe ? (
@@ -926,17 +1119,46 @@ export function ProductsManagePage() {
               value={draft.price}
               onChange={(e) => setDraft({ ...draft, price: e.target.value })}
             />
-            <Select
-              label="Category"
-              value={draft.category}
-              onChange={(e) => setDraft({ ...draft, category: e.target.value as Product['category'] })}
-            >
-              {productCategories.map((category) => (
-                <option key={category.id} value={category.slug}>
-                  {category.name}
-                </option>
-              ))}
-            </Select>
+            <div>
+              <div className="flex items-end gap-2">
+                <div className="flex-1">
+                  <Select
+                    label="Category"
+                    value={draft.category}
+                    onChange={(e) => setDraft({ ...draft, category: e.target.value as Product['category'] })}
+                    disabled={productCategories.length === 0}
+                  >
+                    {productCategories.length === 0 ? (
+                      <option value="">No categories yet</option>
+                    ) : (
+                      productCategories.map((category) => (
+                        <option key={category.id} value={category.slug}>
+                          {category.name}
+                        </option>
+                      ))
+                    )}
+                  </Select>
+                </div>
+                {isOwner && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={openCategoryManager}
+                    className="mb-0.5 shrink-0"
+                  >
+                    + Category
+                  </Button>
+                )}
+              </div>
+              {productCategories.length === 0 && (
+                <p className="mt-1 text-[11px] text-amber-800">
+                  {isOwner
+                    ? 'Click "+ Category" to add your first category before saving this product.'
+                    : 'No product categories exist yet. Only the Owner can add product categories.'}
+                </p>
+              )}
+            </div>
             <div>
               <Input
                 label="Kitchen Prep Time (minutes)"
@@ -1128,6 +1350,122 @@ export function ProductsManagePage() {
           )}
         </div>
       </Modal>
+
+      {/* Owner-only Product Category Manager Modal */}
+      {isOwner && (
+        <Modal
+          open={catModalOpen}
+          onClose={() => setCatModalOpen(false)}
+          title="Product Categories"
+          subtitle="Categories are created and maintained by the Owner for products, POS, and storefront filters."
+          size="md"
+          footer={
+            <Button variant="ghost" onClick={() => setCatModalOpen(false)}>
+              Close
+            </Button>
+          }
+        >
+          <div className="space-y-5">
+            <div className="rounded-xl border border-beige-200 bg-cream-50 p-4 space-y-3">
+              <p className="text-xs font-semibold uppercase tracking-wider text-charcoal-muted">
+                {editingCat ? `Editing "${editingCat.name}"` : 'Add New Category'}
+              </p>
+              <div className="grid sm:grid-cols-2 gap-3">
+                <Input
+                  label="Category Name (EN)"
+                  placeholder="e.g. Custard Cakes"
+                  value={catName}
+                  onChange={(e) => setCatName(e.target.value)}
+                />
+                <Input
+                  label="Category Name (አማርኛ)"
+                  placeholder="e.g. ካስተርድ ኬኮች"
+                  value={catNameAm}
+                  onChange={(e) => setCatNameAm(e.target.value)}
+                />
+              </div>
+              <div className="flex flex-wrap items-end justify-between gap-3">
+                <div className="w-32">
+                  <Input
+                    label="Order"
+                    type="number"
+                    min="0"
+                    value={catOrder}
+                    onChange={(e) => setCatOrder(e.target.value)}
+                  />
+                </div>
+                <div className="flex gap-2">
+                  {editingCat && (
+                    <Button type="button" size="sm" variant="ghost" onClick={resetCategoryForm}>
+                      Cancel Edit
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={catSaving || !catName.trim()}
+                    onClick={() => void saveCategorySafely()}
+                  >
+                    {catSaving ? 'Saving…' : editingCat ? 'Save Category' : 'Add Category'}
+                  </Button>
+                </div>
+              </div>
+            </div>
+
+            {catLoading ? (
+              <p className="text-sm text-charcoal-muted py-4 text-center">Loading categories…</p>
+            ) : allCategories.length === 0 ? (
+              <p className="text-sm text-charcoal-muted py-4 text-center">
+                No product categories added yet. Create your first one above.
+              </p>
+            ) : (
+              <div className="divide-y divide-beige-100 rounded-xl border border-beige-200 bg-white">
+                {allCategories.map((cat) => (
+                  <div key={cat.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-sm text-charcoal">{cat.name}</span>
+                        <Badge tone={cat.active ? 'success' : 'neutral'}>
+                          {cat.active ? 'Active' : 'Inactive'}
+                        </Badge>
+                      </div>
+                      <p className="text-xs text-charcoal-muted">
+                        {cat.nameAm ? `${cat.nameAm} · ` : ''}slug: {cat.slug} · order: {cat.displayOrder}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => startEditCategory(cat)}
+                      >
+                        Edit
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => void toggleCategoryActive(cat)}
+                      >
+                        {cat.active ? 'Deactivate' : 'Activate'}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => void removeCategorySafely(cat)}
+                      >
+                        Delete
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
