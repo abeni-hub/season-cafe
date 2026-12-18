@@ -5,9 +5,10 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts.permissions import require_permissions
-from apps.catalog.models import Product
+from apps.catalog.models import Product, ProductCategory
 from apps.website.models import WebsiteInquiry, WebsiteSettings
 from apps.website.serializers import (
+    PublicProductCategorySerializer,
     PublicProductSerializer,
     WebsiteInquirySerializer,
     WebsiteInquiryStaffSerializer,
@@ -37,6 +38,13 @@ class WebsiteSettingsView(APIView):
         serializer.is_valid(raise_exception=True)
         serializer.save()
         return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class PublicProductCategoryListView(generics.ListAPIView):
+    authentication_classes = ()
+    permission_classes = (AllowAny,)
+    serializer_class = PublicProductCategorySerializer
+    queryset = ProductCategory.objects.filter(is_active=True).order_by("display_order", "name")
 
 
 class PublicProductListView(generics.ListAPIView):

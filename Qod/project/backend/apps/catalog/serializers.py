@@ -1,3 +1,4 @@
+from django.utils.text import slugify
 from rest_framework import serializers
 
 from apps.catalog.models import (
@@ -17,6 +18,8 @@ class UnitOfMeasureSerializer(serializers.ModelSerializer):
 
 
 class ProductCategorySerializer(serializers.ModelSerializer):
+    slug = serializers.SlugField(max_length=50, required=False, allow_blank=True)
+
     class Meta:
         model = ProductCategory
         fields = (
@@ -30,6 +33,35 @@ class ProductCategorySerializer(serializers.ModelSerializer):
             "updated_at",
         )
         read_only_fields = ("id", "created_at", "updated_at")
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        raw_slug = attrs.get("slug")
+        if raw_slug is not None:
+            raw_slug = raw_slug.strip()
+
+        if not raw_slug:
+            if self.instance is not None:
+                if "slug" in attrs:
+                    attrs.pop("slug")
+                return attrs
+            base = slugify(attrs.get("name", ""))[:44] or "category"
+            candidate = base
+            suffix = 2
+            while ProductCategory.objects.filter(slug=candidate).exists():
+                suffix_str = f"-{suffix}"
+                candidate = f"{base[: 50 - len(suffix_str)]}{suffix_str}"
+                suffix += 1
+            attrs["slug"] = candidate
+            return attrs
+
+        conflict_qs = ProductCategory.objects.filter(slug=raw_slug)
+        if self.instance is not None:
+            conflict_qs = conflict_qs.exclude(pk=self.instance.pk)
+        if conflict_qs.exists():
+            raise serializers.ValidationError({"slug": "A product category with this slug already exists."})
+        attrs["slug"] = raw_slug
+        return attrs
 
 
 class ProductVariantSerializer(serializers.ModelSerializer):

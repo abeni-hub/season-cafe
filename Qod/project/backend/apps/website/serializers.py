@@ -2,7 +2,7 @@ from uuid import UUID
 
 from rest_framework import serializers
 
-from apps.catalog.models import Product
+from apps.catalog.models import Product, ProductCategory
 from apps.website.models import WebsiteInquiry, WebsiteSettings
 
 
@@ -37,6 +37,12 @@ class WebsiteSettingsSerializer(serializers.ModelSerializer):
         if len(visible_ids) != len(set(product_ids)):
             raise serializers.ValidationError("Featured products must be active and visible on the website.")
         return value
+
+
+class PublicProductCategorySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ProductCategory
+        fields = ("id", "slug", "name", "name_am", "display_order")
 
 
 class PublicProductSerializer(serializers.ModelSerializer):

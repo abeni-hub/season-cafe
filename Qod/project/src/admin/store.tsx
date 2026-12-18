@@ -267,6 +267,9 @@ interface StoreValue {
   createProduct: (input: Omit<Product, 'id'>) => Promise<Product>;
   updateProduct: (id: string, patch: Partial<Product>) => Promise<void>;
   deleteProduct: (id: string) => Promise<void>;
+  createProductCategory: (input: { name: string; nameAm?: string; slug?: string; displayOrder?: number }) => Promise<CatalogCategory>;
+  updateProductCategory: (id: string, patch: Partial<{ name: string; nameAm: string; displayOrder: number; active: boolean }>) => Promise<CatalogCategory>;
+  deleteProductCategory: (id: string) => Promise<void>;
   updateRecipe: (recipeId: string, next: Omit<Recipe, 'id' | 'productId' | 'productName'>) => void;
   createSupplier: (input: Omit<Supplier, 'id' | 'balanceDue'> & { branchId: string }) => Promise<Supplier>;
   createPurchaseOrder: (input: {
@@ -2190,6 +2193,23 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
         if (!existing) return;
         await catalogApi.deactivateProduct(id, existing);
         setApiProducts((prev) => prev.filter((product) => product.id !== id));
+        await reloadProducts();
+      },
+
+      createProductCategory: async (input) => {
+        const created = await catalogApi.createCategory(input);
+        await reloadProducts();
+        return created;
+      },
+
+      updateProductCategory: async (id, patch) => {
+        const updated = await catalogApi.updateCategory(id, patch);
+        await reloadProducts();
+        return updated;
+      },
+
+      deleteProductCategory: async (id) => {
+        await catalogApi.deleteCategory(id);
         await reloadProducts();
       },
 

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, CheckCircle2, CreditCard, RotateCcw, Truck, XCircle } from 'lucide-react';
 import { PageHeader, dateTimeLabel } from '@/components/bms/shared';
-import { Badge, Button, Card, CardHeader, Input, Modal, Select, Textarea, useToast } from '@/components/ui';
+import { Badge, Button, Card, CardHeader, Input, Modal, Select, useToast } from '@/components/ui';
 import { paymentMethods, selectRoleSafeOrders, useAdminStore } from '@/admin/store';
 import { useAdminAuth } from '@/admin/auth';
 import { useI18n } from '@/admin/i18n';
@@ -34,7 +34,6 @@ export function BmsOrderDetailPage() {
     updateBackendOrder,
     branches,
     activeBranchId,
-    minimumDepositPercent,
   } = useAdminStore();
   const toast = useToast();
 
@@ -51,9 +50,6 @@ export function BmsOrderDetailPage() {
   const [payAmountEtb, setPayAmountEtb] = useState('');
   const [payMethod, setPayMethod] = useState<AdminPaymentMethod>('telebirr');
   const [payBankName, setPayBankName] = useState<string>(ETHIOPIAN_BANKS[0]);
-  const [overrideOpen, setOverrideOpen] = useState(false);
-  const [overrideStatus, setOverrideStatus] = useState<AdminOrderStatus>('ready');
-  const [overrideReason, setOverrideReason] = useState('');
   const [history, setHistory] = useState<Array<{ id: string; event_type: string; note: string; created_at: string; performed_by_name: string }>>([]);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [productionBranchId, setProductionBranchId] = useState('');
@@ -133,17 +129,6 @@ export function BmsOrderDetailPage() {
               <Button
                 size="sm"
                 onClick={() => {
-                  const unpaid = order.totalCents > order.paidCents;
-                  const paidPercent = order.totalCents > 0 ? (order.paidCents / order.totalCents) * 100 : 100;
-                  const needsOverride =
-                    (nextStatus === 'ready' || nextStatus === 'fulfilled') && unpaid ||
-                    nextStatus === 'in_production' && paidPercent < (minimumDepositPercent ?? 50);
-                  if (needsOverride && currentUser?.role === 'owner') {
-                    setOverrideStatus(nextStatus);
-                    setOverrideReason('');
-                    setOverrideOpen(true);
-                    return;
-                  }
                   void transitionBackendOrder(order.id, nextStatus).then(() => toast.push(`${order.reference} moved to ${t(`status.${nextStatus}`)}`, 'success')).catch(() => toast.push('Order status update failed.', 'error'));
                 }}
               >
@@ -401,37 +386,6 @@ export function BmsOrderDetailPage() {
         </Card>
         )}
       </div>
-
-      <Modal
-        open={overrideOpen}
-        onClose={() => setOverrideOpen(false)}
-        title="Owner status override"
-        subtitle="A balance or minimum-deposit rule is preventing this status change."
-        size="sm"
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setOverrideOpen(false)}>{t('action.cancel')}</Button>
-            <Button onClick={() => {
-              if (!overrideReason.trim()) {
-                toast.push('Enter a reason for the override.', 'error');
-                return;
-              }
-              void transitionBackendOrder(order.id, overrideStatus, overrideReason.trim()).then(() => {
-                toast.push(`${order.reference} status updated with override`, 'success');
-                setOverrideOpen(false);
-              }).catch(() => toast.push('Status override failed.', 'error'));
-            }}>Confirm override</Button>
-          </>
-        }
-      >
-        <Textarea
-          label="Override reason"
-          value={overrideReason}
-          onChange={(e) => setOverrideReason(e.target.value)}
-          placeholder="Explain why this status change is approved."
-          required
-        />
-      </Modal>
 
       <Modal
         open={payOpen}

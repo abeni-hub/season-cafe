@@ -7,7 +7,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 
-from apps.accounts.permissions import HasActionPermissions
+from apps.accounts.permissions import HasActionPermissions, IsOwnerOrSuperadmin
 from apps.catalog.models import (
     PriceHistory,
     Product,
@@ -29,6 +29,8 @@ from apps.catalog.services import (
     create_product,
     create_unit_of_measure,
     create_variant,
+    delete_category,
+    update_category,
     update_product,
     update_variant,
 )
@@ -76,6 +78,12 @@ class ProductCategoryViewSet(viewsets.ModelViewSet):
     filterset_fields = ("is_active",)
     search_fields = ("slug", "name", "name_am")
 
+    def get_permissions(self):
+        # Product categories are filled and maintained exclusively by the Owner.
+        if self.action in {"create", "update", "partial_update", "destroy"}:
+            return [IsAuthenticated(), IsOwnerOrSuperadmin()]
+        return [permission() for permission in self.permission_classes]
+
     @extend_schema(tags=["Catalog"])
     def create(self, request: Request, *args, **kwargs) -> Response:
         serializer = self.get_serializer(data=request.data)
@@ -86,6 +94,30 @@ class ProductCategoryViewSet(viewsets.ModelViewSet):
             request=request._request,
         )
         return Response(ProductCategorySerializer(category).data, status=status.HTTP_201_CREATED)
+
+    @extend_schema(tags=["Catalog"], responses={200: ProductCategorySerializer})
+    def update(self, request: Request, *args, **kwargs) -> Response:
+        partial = kwargs.pop("partial", False)
+        instance = self.get_object()
+        serializer = self.get_serializer(instance, data=request.data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        updated = update_category(
+            actor=request.user,
+            category=instance,
+            validated_data=dict(serializer.validated_data),
+            request=request._request,
+        )
+        return Response(ProductCategorySerializer(updated).data, status=status.HTTP_200_OK)
+
+    @extend_schema(tags=["Catalog"])
+    def destroy(self, request: Request, *args, **kwargs) -> Response:
+        instance = self.get_object()
+        delete_category(
+            actor=request.user,
+            category=instance,
+            request=request._request,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class ProductViewSet(viewsets.ModelViewSet):

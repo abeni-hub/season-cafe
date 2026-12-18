@@ -256,29 +256,10 @@ def test_full_erp_e2e_refill_pos_kitchen_finance_reconciliation():
     assert q_resp.status_code == 200
     assert any(row["id"] == order_id for row in q_resp.json())
 
-    # Deposit gate: Baker gets 403, Owner without reason gets 400, Owner with override reason succeeds
-    assert (
-        baker_client.post(
-            f"/api/v1/orders/customer-orders/{order_id}/kitchen-progress/",
-            {"kitchen_status": KitchenOrderStatus.PREPARING},
-            format="json",
-        ).status_code
-        == 403
-    )
-    no_reason = owner_client.post(
+    # Baker can start preparing immediately without deposit gate or owner override popup
+    start_ok = baker_client.post(
         f"/api/v1/orders/customer-orders/{order_id}/kitchen-progress/",
         {"kitchen_status": KitchenOrderStatus.PREPARING},
-        format="json",
-    )
-    assert no_reason.status_code == 400
-    assert no_reason.json()["error"]["code"] == "override_reason_required"
-
-    start_ok = owner_client.post(
-        f"/api/v1/orders/customer-orders/{order_id}/kitchen-progress/",
-        {
-            "kitchen_status": KitchenOrderStatus.PREPARING,
-            "override_reason": "Trusted E2E customer pays on delivery",
-        },
         format="json",
     )
     assert start_ok.status_code == 200
@@ -311,11 +292,11 @@ def test_full_erp_e2e_refill_pos_kitchen_finance_reconciliation():
     assert dash["financials"]["gross_profit_etb"] == "4000.00"
     assert dash["financials"]["net_profit_etb"] == "3600.00"
 
-    # 8. Finish kitchen flow: Owner overrides Ready -> Baker dispatches to shop -> Cashier confirms -> pays 3000 -> delivers
+    # 8. Finish kitchen flow without payment gates: Baker marks Ready -> dispatches to shop -> Cashier confirms -> pays 3000 -> delivers
     assert (
-        owner_client.post(
+        baker_client.post(
             f"/api/v1/orders/customer-orders/{order_id}/kitchen-progress/",
-            {"kitchen_status": KitchenOrderStatus.READY, "override_reason": "Paying at counter"},
+            {"kitchen_status": KitchenOrderStatus.READY},
             format="json",
         ).status_code
         == 200

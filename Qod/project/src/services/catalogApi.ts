@@ -6,6 +6,7 @@ export interface CatalogCategory {
   slug: string;
   name: string;
   nameAm: string;
+  displayOrder: number;
   active: boolean;
 }
 
@@ -14,6 +15,7 @@ interface CategoryDto {
   slug: string;
   name: string;
   name_am: string;
+  display_order?: number;
   is_active: boolean;
 }
 
@@ -80,6 +82,27 @@ interface PriceHistoryDto {
   new_price_etb: string;
   changed_by_name: string;
   changed_at: string;
+}
+
+function mapCategory(row: CategoryDto): CatalogCategory {
+  return {
+    id: row.id,
+    slug: row.slug,
+    name: row.name,
+    nameAm: row.name_am ?? '',
+    displayOrder: row.display_order ?? 0,
+    active: row.is_active ?? true,
+  };
+}
+
+function slugifyCategoryName(name: string): string {
+  const base = name
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 44);
+  return base || `cat-${Date.now().toString(36)}`;
 }
 
 const amount = (value: string | number) => Number(value || 0);
@@ -150,17 +173,51 @@ export const catalogApi = {
     return rows.map(mapPublicProduct);
   },
 
+  async listPublicCategories(): Promise<CatalogCategory[]> {
+    const rows = await apiClient.getAllPages<CategoryDto>('/website/categories/', {
+      skipAuth: true,
+    });
+    return rows.map((row) => mapCategory({ ...row, is_active: true }));
+  },
+
   async listCategories(activeOnly = true): Promise<CatalogCategory[]> {
     const rows = await apiClient.getAllPages<CategoryDto>('/catalog/categories/', {
       query: activeOnly ? { is_active: true } : undefined,
     });
-    return rows.map((row) => ({
-      id: row.id,
-      slug: row.slug,
-      name: row.name,
-      nameAm: row.name_am,
-      active: row.is_active,
-    }));
+    return rows.map(mapCategory);
+  },
+
+  async createCategory(input: {
+    name: string;
+    nameAm?: string;
+    slug?: string;
+    displayOrder?: number;
+  }): Promise<CatalogCategory> {
+    const row = await apiClient.post<CategoryDto>('/catalog/categories/', {
+      name: input.name.trim(),
+      name_am: input.nameAm?.trim() ?? '',
+      slug: input.slug?.trim() || slugifyCategoryName(input.name),
+      display_order: input.displayOrder ?? 0,
+      is_active: true,
+    });
+    return mapCategory(row);
+  },
+
+  async updateCategory(
+    id: string,
+    patch: Partial<{ name: string; nameAm: string; displayOrder: number; active: boolean }>
+  ): Promise<CatalogCategory> {
+    const body: Record<string, unknown> = {};
+    if (patch.name !== undefined) body.name = patch.name.trim();
+    if (patch.nameAm !== undefined) body.name_am = patch.nameAm.trim();
+    if (patch.displayOrder !== undefined) body.display_order = patch.displayOrder;
+    if (patch.active !== undefined) body.is_active = patch.active;
+    const row = await apiClient.patch<CategoryDto>(`/catalog/categories/${id}/`, body);
+    return mapCategory(row);
+  },
+
+  async deleteCategory(id: string): Promise<void> {
+    await apiClient.delete(`/catalog/categories/${id}/`);
   },
 
   async listUnits(): Promise<Array<{ id: string; code: string; active: boolean }>> {
@@ -214,10 +271,21 @@ export const catalogApi = {
   },
 
   async createProduct(input: Omit<Product, 'id'>): Promise<Product> {
-    const [categories, units] = await Promise.all([this.listCategories(), apiClient.getAllPages<UnitDto>('/catalog/units/', { query: { is_active: true } })]);
+    const [categories, initialUnits] = await Promise.all([
+      this.listCategories(),
+      apiClient.getAllPages<UnitDto>('/catalog/units/', { query: { is_active: true } }),
+    ]);
     const category = categories.find((item) => item.slug === input.category);
-    const unit = units.find((item) => item.code.toLowerCase() === 'pcs') ?? units[0];
-    if (!category || !unit) throw new Error('Select an active product category and unit first.');
+    if (!category) throw new Error('Create and select an active product category first.');
+    let unit = initialUnits.find((item) => item.code.toLowerCase() === 'pcs') ?? initialUnits[0];
+    if (!unit) {
+      unit = await apiClient.post<UnitDto>('/catalog/units/', {
+        code: 'pcs',
+        name: 'Pieces',
+        is_fractional: false,
+        is_active: true,
+      });
+    }
     const slug = input.name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 64);
     const code = slug || `prod-${Date.now().toString(36)}`;
     const dto = await apiClient.post<ProductDto>('/catalog/products/', {

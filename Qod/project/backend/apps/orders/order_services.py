@@ -279,71 +279,6 @@ def _resolve_order_lines(
     return resolved
 
 
-def _check_deposit_for_production(
-    *,
-    actor: User,
-    order: CustomerOrder,
-    override_reason: str = "",
-) -> str:
-    """Enforce branch minimum deposit % before production starts, or require Owner override."""
-    branch_settings = get_or_create_branch_settings(order.branch)
-    minimum_pct = quantize_etb(branch_settings.minimum_deposit_percent)
-    if order.total_etb <= Decimal("0.00") or minimum_pct <= Decimal("0.00"):
-        return ""
-
-    paid_pct = (order.paid_amount_etb / order.total_etb) * Decimal("100.00")
-    if paid_pct >= minimum_pct:
-        return ""
-
-    if not actor.is_owner_or_superadmin:
-        raise DomainError(
-            f"At least {minimum_pct}% deposit is required before production.",
-            code="deposit_required_for_production",
-            details={
-                "minimum_deposit_percent": str(minimum_pct),
-                "paid_amount_etb": str(order.paid_amount_etb),
-                "total_etb": str(order.total_etb),
-            },
-            status_code=status.HTTP_403_FORBIDDEN,
-        )
-
-    cleaned_reason = (override_reason or "").strip()
-    if not cleaned_reason:
-        raise DomainError(
-            "An owner override reason is required to start production below minimum deposit.",
-            code="override_reason_required",
-        )
-    return cleaned_reason
-
-
-def _check_full_payment_for_release(
-    *,
-    actor: User,
-    order: CustomerOrder,
-    target_label: str,
-    override_reason: str = "",
-) -> str:
-    """Enforce full payment before ready/delivered release, or require Owner override."""
-    if order.balance_due_etb <= Decimal("0.00"):
-        return ""
-
-    if not actor.is_owner_or_superadmin:
-        raise DomainError(
-            f"Owner override is required before {target_label} status for an unpaid balance.",
-            code="payment_required_before_release",
-            details={"balance_due_etb": str(order.balance_due_etb)},
-            status_code=status.HTTP_403_FORBIDDEN,
-        )
-
-    cleaned_reason = (override_reason or "").strip()
-    if not cleaned_reason:
-        raise DomainError(
-            f"An owner override reason is required to mark an unpaid order as {target_label}.",
-            code="override_reason_required",
-        )
-    return cleaned_reason
-
-
 def _adjust_customer_balance(
     *,
     customer_id: Any,
@@ -968,24 +903,15 @@ def transition_order_status(
         prev_status = locked.status
         prev_kitchen = locked.kitchen_status or ""
         now = timezone.now()
-        recorded_override = ""
+        recorded_override = (override_reason or "").strip()
 
         if target_status == OrderStatus.IN_PRODUCTION:
-            recorded_override = _check_deposit_for_production(
-                actor=actor, order=locked, override_reason=override_reason
-            )
             locked.kitchen_status = KitchenOrderStatus.PREPARING
             if locked.kitchen_queued_at is None:
                 locked.kitchen_queued_at = now
             if locked.prep_started_at is None:
                 locked.prep_started_at = now
         elif target_status == OrderStatus.READY:
-            recorded_override = _check_full_payment_for_release(
-                actor=actor,
-                order=locked,
-                target_label="ready",
-                override_reason=override_reason,
-            )
             if locked.kitchen_status in {None, "", KitchenOrderStatus.QUEUED, KitchenOrderStatus.PREPARING}:
                 locked.kitchen_status = KitchenOrderStatus.READY
             if locked.ready_at is None:
@@ -996,12 +922,6 @@ def transition_order_status(
                     "The order must be delivered or collected before it can be marked fulfilled.",
                     code="delivery_required_before_fulfill",
                 )
-            recorded_override = _check_full_payment_for_release(
-                actor=actor,
-                order=locked,
-                target_label="fulfilled",
-                override_reason=override_reason,
-            )
             if locked.delivered_at is None:
                 locked.delivered_at = now
         elif target_status == OrderStatus.CONFIRMED:
@@ -1152,18 +1072,12 @@ def advance_order_kitchen(
         prev_status = locked.status
         prev_kitchen = locked.kitchen_status
         now = timezone.now()
-        recorded_override = ""
+        recorded_override = (override_reason or "").strip()
 
         if next_kitchen_status == KitchenOrderStatus.PREPARING:
-            recorded_override = _check_deposit_for_production(
-                actor=actor, order=locked, override_reason=override_reason
-            )
             locked.status = OrderStatus.IN_PRODUCTION
             locked.prep_started_at = locked.prep_started_at or now
         elif next_kitchen_status == KitchenOrderStatus.READY:
-            recorded_override = _check_full_payment_for_release(
-                actor=actor, order=locked, target_label="ready", override_reason=override_reason
-            )
             locked.status = OrderStatus.READY
             locked.ready_at = locked.ready_at or now
         elif next_kitchen_status == KitchenOrderStatus.DISPATCHED_TO_SHOP:
@@ -1176,9 +1090,6 @@ def advance_order_kitchen(
             locked.status = OrderStatus.READY
             locked.out_for_delivery_at = now
         elif next_kitchen_status == KitchenOrderStatus.DELIVERED:
-            recorded_override = _check_full_payment_for_release(
-                actor=actor, order=locked, target_label="delivered", override_reason=override_reason
-            )
             locked.status = OrderStatus.FULFILLED
             locked.delivered_at = now
 

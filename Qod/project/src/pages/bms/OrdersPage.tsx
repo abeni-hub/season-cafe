@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowDown, ArrowUp, ClipboardList, Layers, MoreHorizontal, Plus, Printer, Receipt, Search, Trash2, X } from 'lucide-react';
 import { PageHeader, dateLabel, dateTimeLabel } from '@/components/bms/shared';
-import { Badge, Button, Card, DataTable, EmptyState, Input, Modal, Select, Tabs, Textarea, useToast } from '@/components/ui';
+import { Badge, Button, Card, DataTable, EmptyState, Input, Modal, Select, Tabs, useToast } from '@/components/ui';
 import { paymentMethods, selectRoleSafeOrders, useAdminStore } from '@/admin/store';
 import { useAdminAuth } from '@/admin/auth';
 import { useI18n } from '@/admin/i18n';
@@ -133,7 +133,7 @@ function DateRangeFilter({
 }
 
 export function OrdersPage() {
-  const { orders, customers, products, branches, activeBranchId, createBackendOrder, transitionBackendOrder, progressBackendKitchen, payBackendOrder, cancelBackendOrder, ordersLoading, ordersError, reloadOrders, minimumDepositPercent } =
+  const { orders, customers, products, branches, activeBranchId, createBackendOrder, transitionBackendOrder, progressBackendKitchen, payBackendOrder, cancelBackendOrder, ordersLoading, ordersError, reloadOrders } =
     useAdminStore();
   const { currentUser, hasPermission } = useAdminAuth();
   const { t, formatMoney, productName, language } = useI18n();
@@ -162,10 +162,6 @@ export function OrdersPage() {
   const [paymentAmount, setPaymentAmount] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<AdminPaymentMethod>('cash');
   const [paymentBank, setPaymentBank] = useState<string>(ETHIOPIAN_BANKS[0]);
-  const [overrideOrderId, setOverrideOrderId] = useState<string | null>(null);
-  const [overrideStatus, setOverrideStatus] = useState<AdminOrderStatus>('ready');
-  const [overrideReason, setOverrideReason] = useState('');
-  const [overrideViaKitchen, setOverrideViaKitchen] = useState(false);
 
   // Daily Counter Sales (POS) state
   const [salesQuery, setSalesQuery] = useState('');
@@ -448,31 +444,12 @@ export function OrdersPage() {
   const requestDelivery = (orderId: string) => {
     const order = customerOrders.find((item) => item.id === orderId);
     if (!order) return;
-    if (currentUser?.role === 'owner' && order.totalCents > order.paidCents) {
-      setOverrideOrderId(orderId);
-      setOverrideStatus('fulfilled');
-      setOverrideViaKitchen(true);
-      setOverrideReason('');
-      return;
-    }
     void progressBackendKitchen(orderId, 'delivered').then(() => toast.push(`${order.reference} marked delivered`, 'success')).catch(() => toast.push('Delivery update failed.', 'error'));
   };
 
   const requestStatusChange = (orderId: string, nextStatus: AdminOrderStatus) => {
     const order = customerOrders.find((item) => item.id === orderId);
     if (!order) return;
-    const unpaid = order.totalCents > order.paidCents;
-    const paidPercent = order.totalCents > 0 ? (order.paidCents / order.totalCents) * 100 : 100;
-    const needsOverride =
-      (nextStatus === 'ready' || nextStatus === 'fulfilled') && unpaid ||
-      nextStatus === 'in_production' && paidPercent < (minimumDepositPercent ?? 50);
-    if (needsOverride && currentUser?.role === 'owner') {
-      setOverrideOrderId(orderId);
-      setOverrideStatus(nextStatus);
-      setOverrideViaKitchen(false);
-      setOverrideReason('');
-      return;
-    }
     void transitionBackendOrder(orderId, nextStatus).then(() => toast.push(`${order.reference} → ${t(`status.${displayStatus(nextStatus)}`)}`, 'success')).catch(() => toast.push('Order status update failed. The backend rejected or could not save this transition.', 'error'));
   };
 
@@ -515,21 +492,6 @@ export function OrdersPage() {
       };
     }
     return null;
-  };
-
-  const submitStatusOverride = () => {
-    if (!overrideOrderId || !overrideReason.trim()) {
-      toast.push('Enter a reason for the override.', 'error');
-      return;
-    }
-    const order = customerOrders.find((item) => item.id === overrideOrderId);
-    const request = overrideViaKitchen
-      ? progressBackendKitchen(overrideOrderId, overrideStatus === 'fulfilled' ? 'delivered' : 'ready', overrideReason.trim())
-      : transitionBackendOrder(overrideOrderId, overrideStatus, overrideReason.trim());
-    void request.then(() => {
-      toast.push(`${order?.reference ?? 'Order'} status updated with override`, 'success');
-      setOverrideOrderId(null); setOverrideReason('');
-    }).catch(() => toast.push('Status override failed. The backend did not confirm the change.', 'error'));
   };
 
   const handleLineProductChange = (lineId: string, selectedProductId: string) => {
@@ -1306,30 +1268,6 @@ export function OrdersPage() {
             </Select>
           )}
         </div>
-      </Modal>
-
-      <Modal
-        open={overrideOrderId !== null}
-        onClose={() => setOverrideOrderId(null)}
-        title="Owner status override"
-        subtitle="A balance or minimum-deposit rule is preventing this status change."
-        size="sm"
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setOverrideOrderId(null)}>
-              {t('action.cancel')}
-            </Button>
-            <Button onClick={submitStatusOverride}>Confirm override</Button>
-          </>
-        }
-      >
-        <Textarea
-          label="Override reason"
-          value={overrideReason}
-          onChange={(e) => setOverrideReason(e.target.value)}
-          placeholder="Explain why this status change is approved."
-          required
-        />
       </Modal>
 
       {/* Multi-line & Variety Bulk / Custom Order Modal */}

@@ -542,14 +542,15 @@ def test_complete_via_shop_workflow_payment_gates_overrides_and_history(order_en
         == 200
     )
 
-    # Deposit < 50%: Baker cannot move queued -> preparing (403 deposit_required_for_production)
-    low_dep = baker_client.post(
+    # Baker can start production immediately without deposit gate even below minimum deposit %
+    prep_resp = baker_client.post(
         f"/api/v1/orders/customer-orders/{order_id}/kitchen-progress/",
         {"kitchen_status": KitchenOrderStatus.PREPARING},
         format="json",
     )
-    assert low_dep.status_code == 403
-    assert low_dep.json()["error"]["code"] == "deposit_required_for_production"
+    assert prep_resp.status_code == 200
+    assert prep_resp.json()["status"] == OrderStatus.IN_PRODUCTION
+    assert prep_resp.json()["kitchen_status"] == KitchenOrderStatus.PREPARING
 
     # Record another 3000.00 deposit (now 5000 / 10000 = 50%) via Bank Transfer
     dep_resp = cashier_client.post(
@@ -567,46 +568,14 @@ def test_complete_via_shop_workflow_payment_gates_overrides_and_history(order_en
     assert dep_resp.json()["order"]["paid_amount_etb"] == "5000.00"
     assert dep_resp.json()["order"]["payment_status"] == "partial"
 
-    # Now Baker CAN start production (queued -> preparing -> order.status == in_production)
-    prep_resp = baker_client.post(
-        f"/api/v1/orders/customer-orders/{order_id}/kitchen-progress/",
-        {"kitchen_status": KitchenOrderStatus.PREPARING},
-        format="json",
-    )
-    assert prep_resp.status_code == 200
-    assert prep_resp.json()["status"] == OrderStatus.IN_PRODUCTION
-    assert prep_resp.json()["kitchen_status"] == KitchenOrderStatus.PREPARING
-
-    # Unpaid balance (5000.00 due): Baker cannot mark READY (403 payment_required_before_release)
-    unpaid_ready = baker_client.post(
+    # Baker can mark READY directly even while remaining balance is unpaid (optional override_reason recorded if provided)
+    owner_ready = baker_client.post(
         f"/api/v1/orders/customer-orders/{order_id}/kitchen-progress/",
         {"kitchen_status": KitchenOrderStatus.READY},
-        format="json",
-    )
-    assert unpaid_ready.status_code == 403
-    assert unpaid_ready.json()["error"]["code"] == "payment_required_before_release"
-
-    # Owner without override_reason fails (400 override_reason_required)
-    owner_no_reason = owner_client.post(
-        f"/api/v1/orders/customer-orders/{order_id}/kitchen-progress/",
-        {"kitchen_status": KitchenOrderStatus.READY},
-        format="json",
-    )
-    assert owner_no_reason.status_code == 400
-    assert owner_no_reason.json()["error"]["code"] == "override_reason_required"
-
-    # Owner WITH override_reason approves READY before full payment
-    owner_ready = owner_client.post(
-        f"/api/v1/orders/customer-orders/{order_id}/kitchen-progress/",
-        {
-            "kitchen_status": KitchenOrderStatus.READY,
-            "override_reason": "VIP corporate client pays on pickup",
-        },
         format="json",
     )
     assert owner_ready.status_code == 200
     assert owner_ready.json()["status"] == OrderStatus.READY
-    assert owner_ready.json()["status_override_reason"] == "VIP corporate client pays on pickup"
 
     # Baker dispatches to shop (ready -> dispatched_to_shop)
     dispatch_resp = baker_client.post(

@@ -3,7 +3,6 @@ import { useSearchParams } from 'react-router-dom';
 import {
   ArrowRightLeft,
   CheckCircle2,
-  ChefHat,
   Minus,
   PackageCheck,
   Plus,
@@ -11,7 +10,6 @@ import {
   Receipt,
   RefreshCw,
   Search,
-  Store,
   Trash2,
   Truck,
   X,
@@ -46,7 +44,6 @@ export function PosPage() {
     setActiveBranch,
     reloadInventory,
     reloadRefills,
-    createBackendOrder,
     payBackendOrder,
     progressBackendKitchen,
     confirmShopReceipt,
@@ -80,15 +77,7 @@ export function PosPage() {
   const [cancelReason, setCancelReason] = useState('');
   const [saleActionBusy, setSaleActionBusy] = useState(false);
   const [selectedBranchId, setSelectedBranchId] = useState('');
-  const [mode, setMode] = useState<'shelf' | 'kitchen'>('shelf');
-  const [splitMode, setSplitMode] = useState<'rest' | 'all'>('rest');
-  const [directKitchen, setDirectKitchen] = useState(false);
   const [catFilter, setCatFilter] = useState<'all' | Product['category']>('all');
-  const [scheduled, setScheduled] = useState(false);
-  const [deliveryDate, setDeliveryDate] = useState(
-    new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)
-  );
-  const [deliveryAddress, setDeliveryAddress] = useState('');
   const [cart, setCart] = useState<CartLine[]>([]);
   const [qtyDrafts, setQtyDrafts] = useState<Record<string, string>>({});
   const prevActiveBranchRef = useRef(activeBranchId);
@@ -102,8 +91,6 @@ export function PosPage() {
   const [discountPercent, setDiscountPercent] = useState(0);
   const [paymentMethod, setPaymentMethod] = useState<AdminPaymentMethod>('cash');
   const [bankName, setBankName] = useState<string>(ETHIOPIAN_BANKS[0]);
-  const [kitchenPayMode, setKitchenPayMode] = useState<'full' | 'partial' | 'pickup'>('full');
-  const [kitchenDepositEtb, setKitchenDepositEtb] = useState('');
   const [cashTendered, setCashTendered] = useState('');
   const [receipt, setReceipt] = useState<AdminOrder | null>(null);
   const [deliveryPaymentOrder, setDeliveryPaymentOrder] = useState<AdminOrder | null>(null);
@@ -235,12 +222,12 @@ export function PosPage() {
   };
 
   useEffect(() => {
-    if (!saleBranchId || mode !== 'shelf') return;
+    if (!saleBranchId) return;
     let active = true;
     posApi.getCart(saleBranchId).then((snapshot) => { if (active) applyCartSnapshot(snapshot); })
       .catch((error) => { if (active) toast.push(extractErrorMessage(error, 'POS cart could not be loaded.'), 'error'); });
     return () => { active = false; };
-  }, [saleBranchId, mode]);
+  }, [saleBranchId]);
 
   const reloadSalesHistory = async () => {
     setHistoryLoading(true); setHistoryError(null);
@@ -267,10 +254,13 @@ export function PosPage() {
       }, 0),
     [cart, products]
   );
-  const categories = useMemo(
-    () => [...new Set(products.map((product) => product.category))].sort(),
-    [products]
-  );
+  const categories = useMemo(() => {
+    const activeSlugs = productCategories
+      .filter((category) => category.active !== false)
+      .map((category) => category.slug);
+    const productSlugs = products.map((product) => product.category).filter(Boolean);
+    return [...new Set([...activeSlugs, ...productSlugs])];
+  }, [productCategories, products]);
   const filteredProducts = products.filter((product) => {
     const query = productSearch.trim().toLocaleLowerCase();
     return (
@@ -285,7 +275,7 @@ export function PosPage() {
 
   const effectiveDiscount = isOwner ? discountPercent : Math.min(10, discountPercent);
   useEffect(() => {
-    if (mode !== 'shelf' || !saleBranchId || !cartSnapshot || cartBusy) return;
+    if (!saleBranchId || !cartSnapshot || cartBusy) return;
     const timer = window.setTimeout(() => {
       posApi.updateCartMetadata(saleBranchId, {
         customerId: customerId || undefined,
@@ -294,42 +284,18 @@ export function PosPage() {
       }).then(setCartSnapshot).catch((error) => toast.push(extractErrorMessage(error, 'Cart totals could not be refreshed.'), 'error'));
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [mode, saleBranchId, customerId, customerName, effectiveDiscount]);
-  const usingServerCartTotals = mode === 'shelf' && cartSnapshot?.branchId === saleBranchId;
+  }, [saleBranchId, customerId, customerName, effectiveDiscount]);
+  const usingServerCartTotals = cartSnapshot?.branchId === saleBranchId;
   const subtotalCents = usingServerCartTotals ? Math.round(cartSnapshot.subtotalEtb * 100) : localSubtotalCents;
   const discountCents = usingServerCartTotals ? Math.round(cartSnapshot.discountEtb * 100) : Math.round((subtotalCents * effectiveDiscount) / 100);
   const totalCents = usingServerCartTotals ? Math.round(cartSnapshot.totalEtb * 100) : Math.max(0, subtotalCents - discountCents);
-  const depositValueCents = Math.round(Number(kitchenDepositEtb || 0) * 100);
-  const invalidKitchenDeposit =
-    mode === 'kitchen' &&
-    kitchenPayMode === 'partial' &&
-    (!Number.isFinite(depositValueCents) || depositValueCents <= 0 || depositValueCents > totalCents);
-
-  const allAvailableInShop = useMemo(() => {
-    if (mode !== 'kitchen' || splitMode !== 'rest' || cart.length === 0) return false;
-    return cart.every((line) => {
-      const prod = products.find((p) => p.id === line.productId);
-      return Boolean(prod?.available) && availableProductStock(line.productId, location, saleBranchId) >= line.quantity;
-    });
-  }, [mode, splitMode, cart, products, location, saleBranchId, availableProductStock]);
-
-  const chargeNowCents =
-    mode === 'shelf'
-      ? totalCents
-      : kitchenPayMode === 'full'
-        ? totalCents
-        : kitchenPayMode === 'partial'
-          ? Math.min(totalCents, Math.max(0, depositValueCents))
-          : 0;
 
   const cashValueCents = Math.round(Number(cashTendered || 0) * 100);
-  const requiresImmediateCashValidation =
-    paymentMethod === 'cash' && (mode === 'shelf' || kitchenPayMode !== 'pickup');
   const cashShortfall =
-    requiresImmediateCashValidation &&
+    paymentMethod === 'cash' &&
     cashTendered.trim() !== '' &&
-    (!Number.isFinite(cashValueCents) || cashValueCents < chargeNowCents);
-  const cashValid = !cashShortfall && !invalidKitchenDeposit;
+    (!Number.isFinite(cashValueCents) || cashValueCents < totalCents);
+  const cashValid = !cashShortfall;
 
   const addToCart = (productId: string) => {
     const product = products.find((p) => p.id === productId);
@@ -337,30 +303,19 @@ export function PosPage() {
     const shelfQty = stockAtSelected(productId);
     const existing = cart.find((c) => c.productId === productId)?.quantity ?? 0;
 
-    if (mode === 'shelf') {
-      if (!product.available || shelfQty <= 0) {
-        toast.push(`${productName(product)} is out of stock at ${t(`location.${location}`)}.`, 'warning');
-        return;
-      }
-      if (existing >= shelfQty) {
-        toast.push(`Only ${shelfQty} in ${t(`location.${location}`)} stock.`, 'warning');
-        return;
-      }
-      if (!saleBranchId || !product.variantId || cartBusy) return;
-      setCartBusy(true);
-      void posApi.addCartItem(saleBranchId, product.variantId).then(applyCartSnapshot)
-        .catch((error) => toast.push(extractErrorMessage(error, 'Could not add this product to the server cart.'), 'error'))
-        .finally(() => setCartBusy(false));
+    if (!product.available || shelfQty <= 0) {
+      toast.push(`${productName(product)} is out of stock at ${t(`location.${location}`)}.`, 'warning');
       return;
     }
-
-    setCart((prev) =>
-      prev.some((c) => c.productId === productId)
-        ? prev.map((c) =>
-            c.productId === productId ? { ...c, quantity: Math.min(999, c.quantity + 1) } : c
-          )
-        : [...prev, { productId, quantity: 1 }]
-    );
+    if (existing >= shelfQty) {
+      toast.push(`Only ${shelfQty} in ${t(`location.${location}`)} stock.`, 'warning');
+      return;
+    }
+    if (!saleBranchId || !product.variantId || cartBusy) return;
+    setCartBusy(true);
+    void posApi.addCartItem(saleBranchId, product.variantId).then(applyCartSnapshot)
+      .catch((error) => toast.push(extractErrorMessage(error, 'Could not add this product to the server cart.'), 'error'))
+      .finally(() => setCartBusy(false));
   };
 
   const clearQtyDraft = (productId: string) => {
@@ -375,50 +330,37 @@ export function PosPage() {
   const setCartQty = (productId: string, nextQty: number) => {
     clearQtyDraft(productId);
     const product = products.find((x) => x.id === productId);
-    if (mode === 'shelf') {
-      const line = cart.find((item) => item.productId === productId);
-      if (!line?.cartItemId || !saleBranchId || cartBusy) return;
-      const shelfStock = stockAtSelected(productId);
-      if (!Number.isFinite(nextQty) || nextQty <= 0) {
-        setCartBusy(true);
-        void posApi.removeCartItem(saleBranchId, line.cartItemId)
-          .then(applyCartSnapshot)
-          .catch((error) => toast.push(extractErrorMessage(error, 'Could not update the server cart.'), 'error'))
-          .finally(() => setCartBusy(false));
-        return;
-      }
-      const clampedQty = Math.min(shelfStock, nextQty);
-      if (nextQty > shelfStock) {
-        toast.push(
-          `Only ${shelfStock} ${product ? productName(product) : ''} in ${t(`location.${location}`)} stock.`,
-          'warning'
-        );
-      }
-      if (clampedQty <= 0) {
-        setCartBusy(true);
-        void posApi.removeCartItem(saleBranchId, line.cartItemId)
-          .then(applyCartSnapshot)
-          .catch((error) => toast.push(extractErrorMessage(error, 'Could not update the server cart.'), 'error'))
-          .finally(() => setCartBusy(false));
-        return;
-      }
+    const line = cart.find((item) => item.productId === productId);
+    if (!line?.cartItemId || !saleBranchId || cartBusy) return;
+    const shelfStock = stockAtSelected(productId);
+    if (!Number.isFinite(nextQty) || nextQty <= 0) {
       setCartBusy(true);
-      void posApi.updateCartItem(saleBranchId, line.cartItemId, clampedQty)
+      void posApi.removeCartItem(saleBranchId, line.cartItemId)
         .then(applyCartSnapshot)
         .catch((error) => toast.push(extractErrorMessage(error, 'Could not update the server cart.'), 'error'))
         .finally(() => setCartBusy(false));
       return;
     }
-
-    setCart((prev) =>
-      prev
-        .map((c) => {
-          if (c.productId !== productId) return c;
-          if (!Number.isFinite(nextQty) || nextQty <= 0) return null;
-          return { ...c, quantity: Math.min(999, nextQty) };
-        })
-        .filter((x): x is CartLine => Boolean(x))
-    );
+    const clampedQty = Math.min(shelfStock, nextQty);
+    if (nextQty > shelfStock) {
+      toast.push(
+        `Only ${shelfStock} ${product ? productName(product) : ''} in ${t(`location.${location}`)} stock.`,
+        'warning'
+      );
+    }
+    if (clampedQty <= 0) {
+      setCartBusy(true);
+      void posApi.removeCartItem(saleBranchId, line.cartItemId)
+        .then(applyCartSnapshot)
+        .catch((error) => toast.push(extractErrorMessage(error, 'Could not update the server cart.'), 'error'))
+        .finally(() => setCartBusy(false));
+      return;
+    }
+    setCartBusy(true);
+    void posApi.updateCartItem(saleBranchId, line.cartItemId, clampedQty)
+      .then(applyCartSnapshot)
+      .catch((error) => toast.push(extractErrorMessage(error, 'Could not update the server cart.'), 'error'))
+      .finally(() => setCartBusy(false));
   };
 
   const updateCartQty = (productId: string, delta: number) => {
@@ -447,45 +389,12 @@ export function PosPage() {
 
   const clearCurrentCart = () => {
     setQtyDrafts({});
-    if (mode === 'shelf' && saleBranchId) {
-      if (cartBusy) return;
-      setCartBusy(true);
-      void posApi.clearCart(saleBranchId)
-        .then(applyCartSnapshot)
-        .catch((error) => toast.push(extractErrorMessage(error, 'Could not clear the server cart.'), 'error'))
-        .finally(() => setCartBusy(false));
-      return;
-    }
-    setCart([]);
-  };
-
-  const handleSwitchMode = (nextMode: 'shelf' | 'kitchen') => {
-    if (nextMode === mode) return;
-    setMode(nextMode);
-    if (nextMode === 'shelf' && saleBranchId) {
-      setCartBusy(true);
-      void posApi.getCart(saleBranchId).then(applyCartSnapshot)
-        .catch((error) => toast.push(extractErrorMessage(error, 'POS cart could not be restored.'), 'error'))
-        .finally(() => setCartBusy(false));
-    } else if (nextMode === 'kitchen' && saleBranchId) {
-      setCartBusy(true);
-      void posApi.clearCart(saleBranchId).then(setCartSnapshot)
-        .catch((error) => toast.push(extractErrorMessage(error, 'Could not clear the suspended shelf cart.'), 'error'))
-        .finally(() => setCartBusy(false));
-    }
-    if (nextMode === 'shelf') {
-      setScheduled(false);
-      setCart((prev) =>
-        prev
-          .map((line) => {
-            const avail = stockAtSelected(line.productId);
-            const p = products.find((x) => x.id === line.productId);
-            if (!p?.available || avail <= 0) return null;
-            return { ...line, quantity: Math.min(line.quantity, avail) };
-          })
-          .filter((x): x is CartLine => Boolean(x))
-      );
-    }
+    if (!saleBranchId || cartBusy) return;
+    setCartBusy(true);
+    void posApi.clearCart(saleBranchId)
+      .then(applyCartSnapshot)
+      .catch((error) => toast.push(extractErrorMessage(error, 'Could not clear the server cart.'), 'error'))
+      .finally(() => setCartBusy(false));
   };
 
   const submitSale = async () => {
@@ -494,63 +403,38 @@ export function PosPage() {
     setSaleBusy(true);
     try {
       const key = saleRequestKey.current ?? (saleRequestKey.current = createIdempotencyKey());
-      let completed: AdminOrder;
-      if (mode === 'shelf') {
-        await posApi.updateCartMetadata(saleBranchId, {
-          customerId: selectedCustomer?.id,
-          customerName: selectedCustomer?.name ?? customerName.trim(),
-          discountPercent: effectiveDiscount,
-        });
-        const sale = await posApi.checkout({
-          branchId: saleBranchId,
-          customerId: selectedCustomer?.id,
-          customerName: (selectedCustomer?.name ?? customerName.trim()) || 'Walk-in customer',
-          discountPercent: effectiveDiscount,
-          method: paymentMethod,
-          cashTenderedEtb: paymentMethod === 'cash' && cashTendered.trim() ? Number(cashTendered) : undefined,
-          bankName: paymentMethod === 'transfer' ? bankName : undefined,
-          idempotencyKey: key,
-        });
-        completed = saleAsOrder(sale);
-        setReceiptSaleId(sale.id);
-        void reloadSalesHistory();
-        void reloadInventory();
-        void posApi.searchProducts({ branchId: saleBranchId, query: productSearch, category: catFilter }).then(setPosProducts);
-      } else {
-        setReceiptSaleId(null);
-        const lines = cart.map((line) => {
-          const product = products.find((item) => item.id === line.productId);
-          const shopQuantity = splitMode === 'rest' ? Math.min(stockAtSelected(line.productId), line.quantity) : 0;
-          return {
-            productId: line.productId, description: product?.name ?? line.productId, quantity: line.quantity,
-            unitPriceEtb: product?.price ?? 0, shopQuantity, kitchenQuantity: line.quantity - shopQuantity,
-          };
-        });
-        const kitchenOrder = await createBackendOrder({
-          branchId: saleBranchId, customerId: selectedCustomer?.id,
-          customerName: (selectedCustomer?.name ?? customerName.trim()) || 'Walk-in customer', customerPhone: selectedCustomer?.phone,
-          kind: 'regular', sourceChannel: 'pos', fulfillmentChannel: directKitchen ? 'direct_kitchen' : 'via_shop',
-          status: 'confirmed', deliveryDate: scheduled ? deliveryDate : undefined,
-          deliveryAddress: scheduled ? deliveryAddress : undefined, discountPercent: effectiveDiscount,
-          depositEtb: kitchenPayMode === 'full' ? totalCents / 100 : kitchenPayMode === 'partial' ? depositValueCents / 100 : 0,
-          paymentMethod: paymentMethod, cashTenderedEtb: paymentMethod === 'cash' && cashTendered.trim() ? Number(cashTendered) : undefined,
-          bankName: paymentMethod === 'transfer' ? bankName : undefined, idempotencyKey: key, lines,
-        });
-        completed = kitchenOrder;
-      }
+      await posApi.updateCartMetadata(saleBranchId, {
+        customerId: selectedCustomer?.id,
+        customerName: selectedCustomer?.name ?? customerName.trim(),
+        discountPercent: effectiveDiscount,
+      });
+      const sale = await posApi.checkout({
+        branchId: saleBranchId,
+        customerId: selectedCustomer?.id,
+        customerName: (selectedCustomer?.name ?? customerName.trim()) || 'Walk-in customer',
+        discountPercent: effectiveDiscount,
+        method: paymentMethod,
+        cashTenderedEtb: paymentMethod === 'cash' && cashTendered.trim() ? Number(cashTendered) : undefined,
+        bankName: paymentMethod === 'transfer' ? bankName : undefined,
+        idempotencyKey: key,
+      });
+      const completed = saleAsOrder(sale);
+      setReceiptSaleId(sale.id);
+      void reloadSalesHistory();
+      void posApi.searchProducts({ branchId: saleBranchId, query: productSearch, category: catFilter }).then(setPosProducts);
       saleRequestKey.current = null;
       setReceipt(completed);
       setCart([]);
       setQtyDrafts({});
       setCartSnapshot(null);
-      setCustomerName(''); setCustomerId(''); setCashTendered(''); setKitchenDepositEtb('');
-      setDiscountPercent(0); setDirectKitchen(false); setMobileCartOpen(false);
+      setCustomerName(''); setCustomerId(''); setCashTendered('');
+      setDiscountPercent(0); setMobileCartOpen(false);
       setCatalogReloadKey((k) => k + 1);
       void reloadInventory();
-      toast.push(mode === 'shelf' ? `${completed.reference} completed` : `${completed.reference} queued in Kitchen`, 'success');
+      toast.push(`${completed.reference} completed`, 'success');
     } catch (error) {
-      toast.push(extractErrorMessage(error, 'Checkout failed. No sale or order was confirmed; the cart is still available to retry.'), 'error');
-      if (mode === 'shelf') void posApi.getCart(saleBranchId).then(applyCartSnapshot).catch(() => undefined);
+      toast.push(extractErrorMessage(error, 'Checkout failed. The cart is still available to retry.'), 'error');
+      void posApi.getCart(saleBranchId).then(applyCartSnapshot).catch(() => undefined);
     } finally { setSaleBusy(false); }
   };
 
@@ -747,7 +631,7 @@ export function PosPage() {
           tabs={[
             {
               id: 'sale',
-              label: `${t('nav.pos')} (${mode === 'shelf' ? t('pos.shelfSale') : t('pos.sendKitchen')})`,
+              label: t('nav.pos'),
             },
             { id: 'dispatches', label: `${t('pos.dispatches')} (${pendingDispatchCount})` },
             { id: 'sales-history', label: 'Sales history' },
@@ -772,41 +656,23 @@ export function PosPage() {
       ) : activeTab === 'sale' ? (
         <div className="grid lg:grid-cols-[1fr_360px] gap-6 items-start pb-20 lg:pb-0">
           <div>
-            {/* Regular products bar + Location dropdown + Mode switcher */}
-            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="font-display text-lg font-semibold text-charcoal mr-2">
-                  Regular products
-                </h2>
-                <div className="inline-flex rounded-full border border-beige-300 bg-white p-0.5">
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchMode('shelf')}
-                    className={`px-3 h-7 rounded-full text-xs font-semibold transition-colors inline-flex items-center gap-1.5 ${
-                      mode === 'shelf'
-                        ? 'bg-green-900 text-cream-100'
-                        : 'text-charcoal-soft hover:bg-beige-100'
-                    }`}
-                  >
-                    <Store className="w-3.5 h-3.5" />
-                    {t('pos.shelfSale')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchMode('kitchen')}
-                    className={`px-3 h-7 rounded-full text-xs font-semibold transition-colors inline-flex items-center gap-1.5 ${
-                      mode === 'kitchen'
-                        ? 'bg-green-900 text-cream-100'
-                        : 'text-charcoal-soft hover:bg-beige-100'
-                    }`}
-                  >
-                    <ChefHat className="w-3.5 h-3.5" />
-                    {t('pos.sendKitchen')}
-                  </button>
-                </div>
+            {/* Search + Branch toolbar */}
+            <div className="flex flex-col sm:flex-row sm:items-center gap-3 mb-3">
+              <div className="relative flex-1">
+                <Search
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-charcoal-muted"
+                />
+                <Input
+                  aria-label={t('pos.searchProducts')}
+                  placeholder={t('pos.searchProducts')}
+                  value={productSearch}
+                  onChange={(event) => setProductSearch(event.target.value)}
+                  className="pl-10"
+                />
               </div>
 
-              <div className="w-56">
+              <div className="sm:w-64 shrink-0">
                 <Select
                   value={saleBranchId}
                   onChange={(e) => {
@@ -832,100 +698,6 @@ export function PosPage() {
               </div>
             </div>
 
-            {mode === 'kitchen' && (
-              <Card className="p-4 mb-4 space-y-3 bg-white border border-beige-200">
-                <div className="flex flex-wrap items-center gap-5 text-sm">
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="radio"
-                      name="splitMode"
-                      checked={splitMode === 'rest'}
-                      onChange={() => setSplitMode('rest')}
-                    />
-                    <span className="font-medium text-charcoal">{t('pos.requestRest')}</span>
-                  </label>
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="radio"
-                      name="splitMode"
-                      checked={splitMode === 'all'}
-                      onChange={() => setSplitMode('all')}
-                    />
-                    <span className="font-medium text-charcoal">{t('pos.requestAll')}</span>
-                  </label>
-                  <label className="inline-flex items-center gap-2 cursor-pointer ml-auto">
-                    <input
-                      type="checkbox"
-                      checked={scheduled}
-                      onChange={(e) => {
-                        setScheduled(e.target.checked);
-                        if (e.target.checked) setSplitMode('all');
-                      }}
-                    />
-                    <span className="text-charcoal-soft">{t('pos.scheduleLater')}</span>
-                  </label>
-                </div>
-                <label className="inline-flex items-center gap-2 cursor-pointer text-xs text-green-900 font-medium">
-                  <input
-                    type="checkbox"
-                    checked={directKitchen}
-                    onChange={(e) => {
-                      setDirectKitchen(e.target.checked);
-                      if (e.target.checked) setSplitMode('all');
-                    }}
-                  />
-                  <span>{t('orders.directKitchen')}</span>
-                </label>
-                {scheduled && (
-                  <div className="grid sm:grid-cols-2 gap-3 pt-2 border-t border-beige-100">
-                    <Input
-                      label={t('pos.deliveryDate')}
-                      type="date"
-                      value={deliveryDate}
-                      onChange={(e) => setDeliveryDate(e.target.value)}
-                    />
-                    <Input
-                      label={t('pos.deliveryAddress')}
-                      placeholder="e.g. Pickup 3pm / Bole delivery note"
-                      value={deliveryAddress}
-                      onChange={(e) => setDeliveryAddress(e.target.value)}
-                    />
-                  </div>
-                )}
-                <p className="text-xs text-charcoal-muted pt-1 border-t border-beige-100">
-                  Note: Send to Kitchen creates a customer pickup/delivery order in the Kitchen Queue. To restock Café display shelves directly, switch to <strong>Shelf Sale</strong> and click <strong>Request Refill</strong> on an out-of-stock item.
-                </p>
-              </Card>
-            )}
-
-            {allAvailableInShop && (
-              <div className="mb-4 rounded-xl border border-gold-300 bg-gold-100/70 p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-charcoal">
-                <span>{t('pos.splitGuard')}</span>
-                <div className="flex gap-2">
-                  <Button size="sm" variant="outline" onClick={() => setMode('shelf')}>
-                    {t('pos.shelfSale')}
-                  </Button>
-                  <Button size="sm" variant="secondary" onClick={() => setSplitMode('all')}>
-                    {t('pos.requestAll')}
-                  </Button>
-                </div>
-              </div>
-            )}
-
-            <div className="relative mb-3">
-              <Search
-                aria-hidden="true"
-                className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-charcoal-muted"
-              />
-              <Input
-                aria-label={t('pos.searchProducts')}
-                placeholder={t('pos.searchProducts')}
-                value={productSearch}
-                onChange={(event) => setProductSearch(event.target.value)}
-                className="pl-10"
-              />
-            </div>
-
             {/* Product Category Pills */}
             <div className="flex flex-wrap gap-1.5 mb-4">
               {(['all', ...categories] as const).map((cat) => (
@@ -934,7 +706,7 @@ export function PosPage() {
                   type="button"
                   onClick={() => setCatFilter(cat)}
                   aria-pressed={catFilter === cat}
-                  className={`px-3 py-1 rounded-full text-xs font-semibold border transition-colors ${
+                  className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors ${
                     catFilter === cat
                       ? 'bg-green-900 text-cream-100 border-green-900'
                       : 'bg-white text-charcoal-soft border-beige-200 hover:bg-beige-100'
@@ -943,8 +715,7 @@ export function PosPage() {
                   {(() => {
                     if (cat === 'all') return t('common.all');
                     const matched = productCategories.find((category) => category.slug === cat);
-                    const fallback = matched ? (language === 'am' ? matched.nameAm || matched.name : matched.name) : cat;
-                    return t(`cat.${cat}`, fallback);
+                    return matched ? (language === 'am' ? matched.nameAm || matched.name : matched.name) : t(`cat.${cat}`, cat);
                   })()}
                 </button>
               ))}
@@ -953,14 +724,13 @@ export function PosPage() {
             {/* Product Grid */}
             {productLoading && <p className="mb-3 text-sm text-charcoal-muted">Loading products…</p>}
             {productError && <div role="alert" className="mb-3 flex items-center justify-between rounded-lg bg-red-50 p-3 text-sm text-red-800">{productError}<Button variant="outline" onClick={() => { setProductError(null); setCatalogReloadKey((key) => key + 1); }}>Retry</Button></div>}
-            {mode === 'shelf' &&
-              !productLoading &&
+            {!productLoading &&
               filteredProducts.length > 0 &&
               filteredProducts.every((p) => !p.available || stockAtSelected(p.id) <= 0) && (
                 <div className="mb-4 rounded-xl border border-beige-300 bg-cream-50 px-4 py-3 text-xs text-charcoal-soft">
                   All products shown currently have <strong>0</strong> finished stock at this branch. Add opening/baked stock under{' '}
-                  <strong>Products → Details &amp; Make</strong>, bake &amp; confirm a refill under{' '}
-                  <strong>Dispatch &amp; Delivery</strong>, or switch to <strong>Send to Kitchen</strong> above for baked-to-order requests.
+                  <strong>Products → Details &amp; Make</strong>, or request &amp; confirm a refill under{' '}
+                  <strong>Dispatches</strong>.
                 </div>
               )}
             <div className="grid sm:grid-cols-2 md:grid-cols-3 gap-4">
@@ -969,8 +739,7 @@ export function PosPage() {
                 const otherStock = stockAtOther(p.id);
                 const inCartQty = cart.find((c) => c.productId === p.id)?.quantity ?? 0;
                 const isShelfOut = !p.available || shelfStock <= 0;
-                const cardDisabled =
-                  mode === 'shelf' && (isShelfOut || inCartQty >= shelfStock);
+                const cardDisabled = isShelfOut || inCartQty >= shelfStock;
 
                 return (
                   <article
@@ -983,9 +752,7 @@ export function PosPage() {
                       <ProductArt product={p} className="h-full w-full" />
                       <div className="absolute top-2 right-2">
                         {isShelfOut ? (
-                          <Badge tone={mode === 'kitchen' ? 'info' : 'danger'}>
-                            {mode === 'kitchen' ? t('pos.kitchenPrep') : t('pos.outOfStock')}
-                          </Badge>
+                          <Badge tone="danger">{t('pos.outOfStock')}</Badge>
                         ) : (
                           <Badge tone="success">
                             {selectedBranch?.code ?? t(`location.${location}`)}: {shelfStock}
@@ -997,23 +764,16 @@ export function PosPage() {
                       <p className="font-display text-base font-semibold text-charcoal truncate">
                         {productName(p)}
                       </p>
-                      <div className="mt-1 flex items-center justify-between text-xs text-charcoal-muted">
-                        {mode === 'kitchen' && (
-                          <span>
-                            {p.prepMinutes ?? 45} {t('pos.prepTime')}
-                          </span>
-                        )}
-                        {otherStock > 0 && isShelfOut && (
-                          <span className="text-[11px] text-amber-700 font-medium">
-                            {location === 'cafe' ? t('location.home_bakery') : t('location.cafe')}: {otherStock}
-                          </span>
-                        )}
-                      </div>
-                      <div className="mt-2 flex items-center justify-between gap-2">
+                      {otherStock > 0 && isShelfOut && (
+                        <p className="mt-1 text-[11px] text-amber-700 font-medium">
+                          {location === 'cafe' ? t('location.home_bakery') : t('location.cafe')}: {otherStock}
+                        </p>
+                      )}
+                      <div className="mt-2.5 flex items-center justify-between gap-2">
                         <span className="text-sm font-semibold text-charcoal">
                           {formatEtb(p.price)}
                         </span>
-                        {mode === 'shelf' && isShelfOut && location === 'cafe' ? (
+                        {isShelfOut && location === 'cafe' ? (
                           <button
                             type="button"
                             aria-label={`${t('pos.requestRefill')} ${productName(p)}`}
@@ -1133,13 +893,6 @@ export function PosPage() {
                   const p = products.find((x) => x.id === line.productId);
                   if (!p) return null;
                   const shelfStock = stockAtSelected(p.id);
-                  const shopPart =
-                    mode === 'shelf'
-                      ? line.quantity
-                      : splitMode === 'rest'
-                        ? Math.min(shelfStock, line.quantity)
-                        : 0;
-                  const kitchenPart = Math.max(0, line.quantity - shopPart);
 
                   return (
                     <div
@@ -1152,8 +905,6 @@ export function PosPage() {
                         </p>
                         <p className="text-xs text-charcoal-muted">
                           {formatEtb(p.price)} × {line.quantity}
-                          {mode === 'kitchen' &&
-                            ` · Shop ${shopPart} / Kitchen ${kitchenPart}`}
                         </p>
                       </div>
                       <button
@@ -1169,7 +920,7 @@ export function PosPage() {
                         type="number"
                         min="0"
                         step="any"
-                        max={mode === 'shelf' ? shelfStock : 999}
+                        max={shelfStock}
                         value={qtyDrafts[line.productId] ?? String(line.quantity)}
                         onChange={(event) =>
                           setQtyDrafts((prev) => ({ ...prev, [line.productId]: event.target.value }))
@@ -1192,7 +943,7 @@ export function PosPage() {
                       />
                       <button
                         type="button"
-                        disabled={cartBusy || (mode === 'shelf' && line.quantity >= shelfStock)}
+                        disabled={cartBusy || line.quantity >= shelfStock}
                         onClick={() => updateCartQty(line.productId, 1)}
                         className="w-7 h-7 rounded-full border border-beige-300 bg-white flex items-center justify-center disabled:opacity-40"
                         aria-label={`${t('pos.increaseQuantity')} ${productName(p)}`}
@@ -1294,74 +1045,25 @@ export function PosPage() {
               </Select>
             )}
 
-            {mode === 'kitchen' && (
-              <div className="space-y-2.5 rounded-xl border border-beige-200 bg-cream-50 p-3">
-                <p className="text-xs font-semibold uppercase tracking-wider text-charcoal-muted">
-                  Order Payment Option
-                </p>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {[
-                    { id: 'full', label: 'Full Pay' },
-                    { id: 'partial', label: 'Deposit' },
-                    { id: 'pickup', label: 'At Pickup' },
-                  ].map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setKitchenPayMode(opt.id as 'full' | 'partial' | 'pickup')}
-                      className={`h-8 rounded-lg border text-xs font-semibold transition-colors ${
-                        kitchenPayMode === opt.id
-                          ? 'bg-green-900 text-cream-100 border-green-900'
-                          : 'bg-white text-charcoal-soft border-beige-300'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-                {kitchenPayMode === 'partial' && (
-                  <div className="space-y-1">
-                    <Input
-                      label={`Initial Deposit (${t('currency.code')})`}
-                      type="number"
-                      min="0.01"
-                      step="0.01"
-                      max={Math.round(totalCents / 100)}
-                      placeholder={String(Math.round(totalCents / 200))}
-                      value={kitchenDepositEtb}
-                      onChange={(e) => setKitchenDepositEtb(e.target.value)}
-                      error={invalidKitchenDeposit ? t('pos.invalidDeposit') : undefined}
-                    />
-                    <div className="flex justify-between text-xs pt-1">
-                      <span className="text-charcoal-muted">Remaining Balance Left:</span>
-                      <span className="font-semibold text-terra-600">
-                        {formatMoney(Math.max(0, totalCents - chargeNowCents))}
-                      </span>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {requiresImmediateCashValidation && (
+            {paymentMethod === 'cash' && (
               <div className="space-y-1.5">
                 <Input
                   label={`${t('pos.cashTendered')} (${t('currency.code')}) — optional`}
                   type="number"
                   min="0"
                   step="0.01"
-                  placeholder={`Exact (${Math.round(chargeNowCents / 100)})`}
+                  placeholder={`Exact (${Math.round(totalCents / 100)})`}
                   value={cashTendered}
                   onChange={(e) => setCashTendered(e.target.value)}
                 />
                 {cashShortfall && (
                   <p className="text-xs font-medium text-red-600">
-                    Entered cash is less than {formatMoney(chargeNowCents)} (leave blank for exact amount).
+                    Entered cash is less than {formatMoney(totalCents)} (leave blank for exact amount).
                   </p>
                 )}
                 {cashTendered && !cashShortfall && (
                   <p className="text-xs font-medium text-green-700">
-                    {t('pos.changeDue')}: {formatMoney(cashValueCents - chargeNowCents)}
+                    {t('pos.changeDue')}: {formatMoney(cashValueCents - totalCents)}
                   </p>
                 )}
               </div>
@@ -1387,12 +1089,10 @@ export function PosPage() {
               <Button
                 size="lg"
                 className="mt-3 w-full"
-                disabled={!cart.length || !cashValid || allAvailableInShop}
+                disabled={!cart.length || !cashValid || saleBusy}
                 onClick={submitSale}
               >
-                {mode === 'shelf'
-                  ? `${t('pos.confirm')} · ${formatMoney(totalCents)}`
-                  : `${t('pos.sendKitchen')} · ${formatMoney(totalCents)}`}
+                {`${t('pos.confirm')} · ${formatMoney(totalCents)}`}
               </Button>
             </div>
           </Card>

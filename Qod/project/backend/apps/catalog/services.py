@@ -2,6 +2,7 @@ from typing import Any
 
 from django.db import transaction
 from django.http import HttpRequest
+from rest_framework import status
 
 from apps.accounts.models import User
 from apps.catalog.models import (
@@ -13,6 +14,7 @@ from apps.catalog.models import (
 )
 from apps.core.audit import record_audit_log
 from apps.core.decimal_utils import quantize_etb
+from apps.core.exceptions import DomainError
 
 
 def create_unit_of_measure(
@@ -51,6 +53,58 @@ def create_category(
             metadata={"slug": category.slug},
         )
         return category
+
+
+def update_category(
+    *,
+    actor: User,
+    category: ProductCategory,
+    validated_data: dict[str, Any],
+    request: HttpRequest | None = None,
+) -> ProductCategory:
+    """Update an owner-managed product category and record an audit log entry."""
+    with transaction.atomic():
+        locked = ProductCategory.objects.select_for_update().get(pk=category.pk)
+        for field, value in validated_data.items():
+            setattr(locked, field, value)
+        locked.save()
+        record_audit_log(
+            action="catalog.category_updated",
+            actor=actor,
+            target_type="product_category",
+            target_id=str(locked.id),
+            request=request,
+            metadata={"slug": locked.slug, "is_active": locked.is_active},
+        )
+        return locked
+
+
+def delete_category(
+    *,
+    actor: User,
+    category: ProductCategory,
+    request: HttpRequest | None = None,
+) -> None:
+    """Delete an unused product category; fail with 409 if products reference it."""
+    with transaction.atomic():
+        locked = ProductCategory.objects.select_for_update().get(pk=category.pk)
+        if locked.products.exists():
+            raise DomainError(
+                "Cannot delete a category that still has products. Deactivate it or move its products first.",
+                code="category_in_use",
+                status_code=status.HTTP_409_CONFLICT,
+            )
+        target_id = str(locked.id)
+        slug = locked.slug
+        locked.delete()
+        record_audit_log(
+            action="catalog.category_deleted",
+            actor=actor,
+            target_type="product_category",
+            target_id=target_id,
+            request=request,
+            metadata={"slug": slug},
+        )
 
 
 def create_product(
