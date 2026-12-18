@@ -58,11 +58,13 @@ export function DashboardPage() {
   const [customFrom, setCustomFrom] = useState(todayKey);
   const [customTo, setCustomTo] = useState(todayKey);
 
-  const authRole = currentUser?.role ?? 'cafe';
-  const scopedBranchId =
+  const canViewMultiBranch = Boolean(
     currentUser?.hasGlobalBranchAccess ||
     currentUser?.allBranchesAccess ||
-    authRole === 'owner'
+    (currentUser?.authorizedBranchIds?.length ?? 0) > 1
+  );
+  const scopedBranchId =
+    activeBranchId !== 'all' || canViewMultiBranch
       ? activeBranchId
       : (currentUser?.branchId ?? activeBranchId);
   const canViewFinancials = hasPermission('finance.view') || hasPermission('reports.view');

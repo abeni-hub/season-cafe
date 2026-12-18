@@ -441,8 +441,9 @@ export function BranchesPage() {
                     variant={isCurrent ? 'primary' : 'outline'}
                     icon={isCurrent ? <CheckCircle2 className="w-3.5 h-3.5" /> : undefined}
                     onClick={() => {
-                      const nextId =
-                        isCurrent && currentUser?.hasGlobalBranchAccess ? 'all' : branch.id;
+                      const canSelectAll =
+                        Boolean(currentUser?.hasGlobalBranchAccess) || branches.length > 1;
+                      const nextId = isCurrent && canSelectAll ? 'all' : branch.id;
                       setActiveBranch(nextId);
                       toast.push(
                         nextId === 'all' ? t('branches.all') : `Workspace filtered to ${branch.name}`,

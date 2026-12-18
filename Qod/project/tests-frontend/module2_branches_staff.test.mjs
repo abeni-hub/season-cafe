@@ -208,3 +208,23 @@ test('accountsApi creates ERP users with multi-branch permissions and manages at
   assert.equal(profile.restDay, 'tue');
   resetHttpClientDefaults();
 });
+
+test('selectRoleSafeOrders lets a multi-branch cashier switch between Gazebo, Bole, and all assigned branches', async () => {
+  const { selectRoleSafeOrders } = await import('../src/admin/orderSelectors.ts');
+  const sampleOrders = [
+    { id: 'o-gazebo', reference: 'ORD-1', kind: 'regular', status: 'confirmed', branchId: 'gazebo', customerName: 'G1', lines: [], subtotalCents: 100, discountPercent: 0, discountCents: 0, totalCents: 100, paidCents: 100, prepMinutes: 10, slaMinutes: 10, createdAt: '2026-12-18T00:00:00Z' },
+    { id: 'o-bole', reference: 'ORD-2', kind: 'regular', status: 'confirmed', branchId: 'bole', customerName: 'B1', lines: [], subtotalCents: 100, discountPercent: 0, discountCents: 0, totalCents: 100, paidCents: 100, prepMinutes: 10, slaMinutes: 10, createdAt: '2026-12-18T00:00:00Z' },
+    { id: 'o-hq', reference: 'ORD-3', kind: 'regular', status: 'confirmed', branchId: 'hq', customerName: 'H1', lines: [], subtotalCents: 100, discountPercent: 0, discountCents: 0, totalCents: 100, paidCents: 100, prepMinutes: 10, slaMinutes: 10, createdAt: '2026-12-18T00:00:00Z' },
+  ];
+
+  // Switching activeBranchId to Bole works even when primary branchId is Gazebo
+  assert.deepEqual(
+    selectRoleSafeOrders(sampleOrders, 'cafe', 'gazebo', 'bole', ['gazebo', 'bole']).map((o) => o.id),
+    ['o-bole']
+  );
+  // Selecting 'all' shows both Gazebo and Bole, excluding unauthorized HQ
+  assert.deepEqual(
+    selectRoleSafeOrders(sampleOrders, 'cafe', 'gazebo', 'all', ['gazebo', 'bole']).map((o) => o.id),
+    ['o-gazebo', 'o-bole']
+  );
+});

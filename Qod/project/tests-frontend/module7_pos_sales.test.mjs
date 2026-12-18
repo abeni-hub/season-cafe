@@ -15,7 +15,9 @@ test('POS uses backend product search, server cart totals, idempotent checkout, 
   configureHttpClient({ baseUrl: 'http://test.local/api/v1', primaryStorage: storage(), secondaryStorage: storage(), fetchImpl: async (url, init = {}) => {
     const target = new URL(String(url)); const body = init.body ? JSON.parse(String(init.body)) : {}; calls.push({ path: target.pathname, method: init.method, query: target.searchParams, body });
     if (target.pathname.endsWith('/orders/pos/products/')) return new Response(JSON.stringify([{ variant_id: 'variant-1', product_id: 'product-1', product_code: 'CAKE', product_name: 'Cake', product_name_am: '', variant_name: 'Regular', variant_name_am: '', sku: 'CAKE-1', category_slug: 'cake', category_name: 'Cake', unit_code: 'piece', price_etb: '100.00', available: true, stock_quantity: '5.000', reorder_level: '1.000', in_stock: true, low_stock: false, image_url: '' }]), { status: 200 });
-    if (target.pathname.endsWith('/orders/pos/cart/')) return new Response(JSON.stringify({ id: 'cart-1', branch_id: 'branch-1', branch_code: 'BOLE', customer_id: null, customer_name: '', items: [{ id: 'item-1', product_id: 'product-1', variant_id: 'variant-1', product_name: 'Cake', variant_name: 'Regular', sku: 'CAKE-1', unit_code: 'piece', quantity: '1.000', unit_price_etb: '100.00', line_total_etb: '100.00', available_stock: '5.000' }], subtotal_etb: '100.00', discount_percent: '10.00', discount_amount_etb: '10.00', tax_amount_etb: '13.50', total_etb: '103.50', updated_at: saleDto.created_at }), { status: 200 });
+    if (target.pathname.endsWith('/orders/pos/cart/') || target.pathname.includes('/orders/pos/cart/items/') || target.pathname.endsWith('/orders/pos/cart/clear/')) {
+      return new Response(JSON.stringify({ id: 'cart-1', branch_id: 'branch-1', branch_code: 'BOLE', customer_id: null, customer_name: '', items: target.pathname.endsWith('/clear/') ? [] : [{ id: 'item-1', product_id: 'product-1', variant_id: 'variant-1', product_name: 'Cake', variant_name: 'Regular', sku: 'CAKE-1', unit_code: 'piece', quantity: String(body.quantity ?? '1.000'), unit_price_etb: '100.00', line_total_etb: '100.00', available_stock: '100.000' }], subtotal_etb: '100.00', discount_percent: '10.00', discount_amount_etb: '10.00', tax_amount_etb: '13.50', total_etb: '103.50', updated_at: saleDto.created_at }), { status: 200 });
+    }
     if (target.pathname.endsWith('/orders/sales/checkout/')) return new Response(JSON.stringify(saleDto), { status: 201 });
     if (target.pathname.endsWith('/receipt/print/')) return new Response(JSON.stringify({ receipt_number: 'SC-1001', printed_count: 1 }), { status: 200 });
     if (target.pathname.endsWith('/receipt/')) return new Response(JSON.stringify({ receipt_number: 'SC-1001', payload: {}, printed_count: 0 }), { status: 200 });
@@ -29,6 +31,10 @@ test('POS uses backend product search, server cart totals, idempotent checkout, 
   assert.equal(products[0].costPerUnit, 0);
   const cart = await posApi.getCart('branch-1');
   assert.equal(cart.totalEtb, 103.5);
+  const directQtyCart = await posApi.updateCartItem('branch-1', 'item-1', 50);
+  assert.equal(directQtyCart.items[0].quantity, 50);
+  const clearedCart = await posApi.clearCart('branch-1');
+  assert.equal(clearedCart.items.length, 0);
   const sale = await posApi.checkout({ branchId: 'branch-1', customerName: 'Walk-in customer', discountPercent: 10, method: 'cash', cashTenderedEtb: 110, idempotencyKey: 'checkout-1' });
   assert.equal(sale.totalEtb, 103.5);
   assert.equal(saleAsOrder(sale).totalCents, 10350);

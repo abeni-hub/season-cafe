@@ -192,7 +192,7 @@ export function OrdersPage() {
   const authorizedBranches = useMemo(() => {
     const active = branches.filter((branch) => branch.active);
     if (!currentUser) return active;
-    if (currentUser.hasGlobalBranchAccess || currentUser.allBranchesAccess || currentUser.role === 'owner') {
+    if (currentUser.hasGlobalBranchAccess || currentUser.allBranchesAccess) {
       return active;
     }
     const allowedIds = new Set<string>([
@@ -245,9 +245,10 @@ export function OrdersPage() {
       orders,
       currentUser?.role ?? 'cafe',
       currentUser?.branchId,
-      activeBranchId
+      activeBranchId,
+      currentUser?.hasGlobalBranchAccess ? undefined : currentUser?.authorizedBranchIds
     ),
-    [orders, currentUser?.role, currentUser?.branchId, activeBranchId]
+    [orders, currentUser?.role, currentUser?.branchId, currentUser?.hasGlobalBranchAccess, currentUser?.authorizedBranchIds, activeBranchId]
   );
 
   const customerOrders = useMemo(

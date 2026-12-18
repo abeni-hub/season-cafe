@@ -265,3 +265,98 @@ def test_branch_access_scoping_for_owner_and_branch_staff(users, branches):
         format="json",
     )
     assert perm_escalation.status_code == 403
+
+
+@pytest.mark.django_db
+def test_multi_branch_cashier_operates_both_assigned_branches_and_bulk_cart_qty(users, branches):
+    from decimal import Decimal
+
+    from apps.branches.models import BranchOperationalSettings
+    from apps.catalog.models import Product, ProductCategory, ProductVariant, UnitOfMeasure
+    from apps.finance.models import PaymentMethod
+    from apps.inventory.models import FinishedProductStock
+
+    gazebo = Branch.objects.create(
+        code="GAZ",
+        name="Gazebo Café",
+        branch_type=BranchType.CAFE_BRANCH,
+        is_active=True,
+    )
+    BranchOperationalSettings.objects.create(branch=gazebo, allow_negative_stock=False)
+    BranchOperationalSettings.objects.create(branch=branches["bole"], allow_negative_stock=False)
+
+    pcs = UnitOfMeasure.objects.create(code="pcs", name="Pieces", is_fractional=False)
+    cat = ProductCategory.objects.create(slug="cakes", name="Cakes")
+    vanilla = Product.objects.create(
+        code="vanilla-std", category=cat, unit=pcs, name="Vanilla Cake", base_price_etb=Decimal("200.00")
+    )
+    variant = ProductVariant.objects.create(
+        product=vanilla, sku="VAN-STD", name="Standard", price_etb=Decimal("200.00"), is_default=True
+    )
+    FinishedProductStock.objects.create(
+        branch=gazebo, product=vanilla, variant=variant, quantity=Decimal("100.000")
+    )
+    FinishedProductStock.objects.create(
+        branch=branches["bole"], product=vanilla, variant=variant, quantity=Decimal("100.000")
+    )
+
+    owner_client = _auth_client(users["owner"])
+    create_resp = owner_client.post(
+        "/api/v1/accounts/users/",
+        {
+            "email": "yemisrach@seasoncake.example",
+            "full_name": "Yemisrach",
+            "password": "StrongPassword123!",
+            "role": UserRole.CASHIER,
+            "branch_id": str(gazebo.id),
+            "authorized_branch_ids": [str(gazebo.id), str(branches["bole"].id)],
+        },
+        format="json",
+    )
+    assert create_resp.status_code == 201, create_resp.json()
+    yemisrach = User.objects.get(email="yemisrach@seasoncake.example")
+    y_client = _auth_client(yemisrach)
+
+    # Both Gazebo and Bole appear in authorized-branches and /branches/
+    auth_br = y_client.get("/api/v1/accounts/authorized-branches/").json()
+    assert {b["code"] for b in auth_br["branches"]} == {"GAZ", "BOLE"}
+
+    # Can run POS cart (including direct update to 50 units) and checkout in BOTH Gazebo and Bole
+    for target_branch in (gazebo, branches["bole"]):
+        pos_prods = y_client.get(f"/api/v1/orders/pos/products/?branch_id={target_branch.id}")
+        assert pos_prods.status_code == 200
+        assert Decimal(pos_prods.json()[0]["stock_quantity"]) == Decimal("100.000")
+
+        add_resp = y_client.post(
+            "/api/v1/orders/pos/cart/items/",
+            {"branch_id": str(target_branch.id), "variant_id": str(variant.id), "quantity": "1"},
+            format="json",
+        )
+        assert add_resp.status_code == 200
+        item_id = add_resp.json()["items"][0]["id"]
+
+        qty50_resp = y_client.patch(
+            f"/api/v1/orders/pos/cart/items/{item_id}/",
+            {"branch_id": str(target_branch.id), "quantity": "50"},
+            format="json",
+        )
+        assert qty50_resp.status_code == 200
+        assert qty50_resp.json()["items"][0]["quantity"] == "50.000"
+
+        checkout = y_client.post(
+            "/api/v1/orders/sales/checkout/",
+            {
+                "branch_id": str(target_branch.id),
+                "use_cart": True,
+                "payment_method": PaymentMethod.CASH,
+            },
+            format="json",
+        )
+        assert checkout.status_code == 201
+        assert checkout.json()["total_etb"] == "10000.00"
+
+    # Dashboard scoped individually OR combined across both authorized branches succeeds, while HQ stays 403
+    assert y_client.get(f"/api/v1/reporting/dashboard/?branch_id={gazebo.id}").status_code == 200
+    assert y_client.get(f"/api/v1/reporting/dashboard/?branch_id={branches['bole'].id}").status_code == 200
+    assert y_client.get("/api/v1/reporting/dashboard/").status_code == 200
+    assert y_client.get(f"/api/v1/orders/pos/products/?branch_id={branches['hq'].id}").status_code == 403

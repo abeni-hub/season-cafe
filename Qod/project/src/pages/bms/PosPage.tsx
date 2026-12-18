@@ -43,6 +43,7 @@ export function PosPage() {
     availableProductStock,
     branches,
     productCategories,
+    setActiveBranch,
     reloadInventory,
     reloadRefills,
     createBackendOrder,
@@ -89,6 +90,8 @@ export function PosPage() {
   );
   const [deliveryAddress, setDeliveryAddress] = useState('');
   const [cart, setCart] = useState<CartLine[]>([]);
+  const [qtyDrafts, setQtyDrafts] = useState<Record<string, string>>({});
+  const prevActiveBranchRef = useRef(activeBranchId);
   const [productSearch, setProductSearch] = useState('');
   const [mobileCartOpen, setMobileCartOpen] = useState(false);
   const mobileCartDialogRef = useRef<HTMLDivElement>(null);
@@ -153,16 +156,16 @@ export function PosPage() {
   );
   const resolvePosBranchId = (matcher: (branch: (typeof branches)[number]) => boolean) => {
     if (
-      currentUser?.branchId &&
-      branches.some((branch) => branch.id === currentUser.branchId && matcher(branch) && canAccessBranch(branch.id))
-    ) {
-      return currentUser.branchId;
-    }
-    if (
       activeBranchId !== 'all' &&
       branches.some((branch) => branch.id === activeBranchId && matcher(branch) && canAccessBranch(branch.id))
     ) {
       return activeBranchId;
+    }
+    if (
+      currentUser?.branchId &&
+      branches.some((branch) => branch.id === currentUser.branchId && matcher(branch) && canAccessBranch(branch.id))
+    ) {
+      return currentUser.branchId;
     }
     return branches.find((branch) => matcher(branch) && canAccessBranch(branch.id))?.id ?? '';
   };
@@ -189,13 +192,26 @@ export function PosPage() {
   const stockAtSelected = (productId: string) => posProducts.find((product) => product.id === productId)?.stockQuantity ?? 0;
 
   useEffect(() => {
-    if (activeBranchId !== 'all' && accessibleBranches.some((b) => b.id === activeBranchId)) {
-      setSelectedBranchId(activeBranchId);
-    } else if (
-      (!selectedBranchId || !accessibleBranches.some((b) => b.id === selectedBranchId)) &&
-      (cafeBranchId || hqBranchId || accessibleBranches[0]?.id)
+    const activeBranchChanged = prevActiveBranchRef.current !== activeBranchId;
+    prevActiveBranchRef.current = activeBranchId;
+
+    if (
+      activeBranchChanged &&
+      activeBranchId !== 'all' &&
+      accessibleBranches.some((b) => b.id === activeBranchId)
     ) {
-      setSelectedBranchId(cafeBranchId || hqBranchId || accessibleBranches[0]?.id || '');
+      setSelectedBranchId(activeBranchId);
+      setQtyDrafts({});
+      return;
+    }
+
+    if (!selectedBranchId || !accessibleBranches.some((b) => b.id === selectedBranchId)) {
+      if (activeBranchId !== 'all' && accessibleBranches.some((b) => b.id === activeBranchId)) {
+        setSelectedBranchId(activeBranchId);
+      } else {
+        setSelectedBranchId(cafeBranchId || hqBranchId || accessibleBranches[0]?.id || '');
+      }
+      setQtyDrafts({});
     }
   }, [activeBranchId, accessibleBranches, cafeBranchId, hqBranchId, selectedBranchId]);
 
@@ -215,6 +231,7 @@ export function PosPage() {
   const applyCartSnapshot = (snapshot: PosCartSnapshot) => {
     setCartSnapshot(snapshot);
     setCart(snapshot.items.map((item) => ({ productId: item.productId, quantity: item.quantity, variantId: item.variantId, cartItemId: item.id })));
+    setQtyDrafts({});
   };
 
   useEffect(() => {
@@ -227,11 +244,15 @@ export function PosPage() {
 
   const reloadSalesHistory = async () => {
     setHistoryLoading(true); setHistoryError(null);
-    try { setSalesHistory(await posApi.listSales()); }
+    try {
+      const filterBranch =
+        saleBranchId && activeBranchId !== 'all' ? saleBranchId : activeBranchId !== 'all' ? activeBranchId : undefined;
+      setSalesHistory(await posApi.listSales(filterBranch));
+    }
     catch (error) { setSalesHistory([]); setHistoryError(extractErrorMessage(error, 'Sales history could not be loaded.')); }
     finally { setHistoryLoading(false); }
   };
-  useEffect(() => { if (hasPermission('pos.use')) void reloadSalesHistory(); }, [hasPermission, currentUser?.id]);
+  useEffect(() => { if (hasPermission('pos.use')) void reloadSalesHistory(); }, [hasPermission, currentUser?.id, saleBranchId, activeBranchId]);
 
   const stockAtOther = (productId: string) =>
     location === 'cafe'
@@ -342,30 +363,100 @@ export function PosPage() {
     );
   };
 
-  const updateCartQty = (productId: string, delta: number) => {
+  const clearQtyDraft = (productId: string) => {
+    setQtyDrafts((prev) => {
+      if (!(productId in prev)) return prev;
+      const next = { ...prev };
+      delete next[productId];
+      return next;
+    });
+  };
+
+  const setCartQty = (productId: string, nextQty: number) => {
+    clearQtyDraft(productId);
+    const product = products.find((x) => x.id === productId);
     if (mode === 'shelf') {
       const line = cart.find((item) => item.productId === productId);
       if (!line?.cartItemId || !saleBranchId || cartBusy) return;
-      const targetQty = line.quantity + delta;
+      const shelfStock = stockAtSelected(productId);
+      if (!Number.isFinite(nextQty) || nextQty <= 0) {
+        setCartBusy(true);
+        void posApi.removeCartItem(saleBranchId, line.cartItemId)
+          .then(applyCartSnapshot)
+          .catch((error) => toast.push(extractErrorMessage(error, 'Could not update the server cart.'), 'error'))
+          .finally(() => setCartBusy(false));
+        return;
+      }
+      const clampedQty = Math.min(shelfStock, nextQty);
+      if (nextQty > shelfStock) {
+        toast.push(
+          `Only ${shelfStock} ${product ? productName(product) : ''} in ${t(`location.${location}`)} stock.`,
+          'warning'
+        );
+      }
+      if (clampedQty <= 0) {
+        setCartBusy(true);
+        void posApi.removeCartItem(saleBranchId, line.cartItemId)
+          .then(applyCartSnapshot)
+          .catch((error) => toast.push(extractErrorMessage(error, 'Could not update the server cart.'), 'error'))
+          .finally(() => setCartBusy(false));
+        return;
+      }
       setCartBusy(true);
-      const request = targetQty <= 0
-        ? posApi.removeCartItem(saleBranchId, line.cartItemId)
-        : posApi.updateCartItem(saleBranchId, line.cartItemId, targetQty);
-      void request.then(applyCartSnapshot)
+      void posApi.updateCartItem(saleBranchId, line.cartItemId, clampedQty)
+        .then(applyCartSnapshot)
         .catch((error) => toast.push(extractErrorMessage(error, 'Could not update the server cart.'), 'error'))
         .finally(() => setCartBusy(false));
       return;
     }
+
     setCart((prev) =>
       prev
         .map((c) => {
           if (c.productId !== productId) return c;
-          const nextQty = c.quantity + delta;
-          if (nextQty <= 0) return null;
+          if (!Number.isFinite(nextQty) || nextQty <= 0) return null;
           return { ...c, quantity: Math.min(999, nextQty) };
         })
         .filter((x): x is CartLine => Boolean(x))
     );
+  };
+
+  const updateCartQty = (productId: string, delta: number) => {
+    const line = cart.find((item) => item.productId === productId);
+    if (!line) return;
+    setCartQty(productId, Number((line.quantity + delta).toFixed(3)));
+  };
+
+  const commitCartQtyDraft = (productId: string, currentQty: number, rawValue: string) => {
+    const trimmed = rawValue.trim();
+    if (!trimmed) {
+      clearQtyDraft(productId);
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      clearQtyDraft(productId);
+      return;
+    }
+    if (Math.abs(parsed - currentQty) < 1e-6) {
+      clearQtyDraft(productId);
+      return;
+    }
+    setCartQty(productId, parsed);
+  };
+
+  const clearCurrentCart = () => {
+    setQtyDrafts({});
+    if (mode === 'shelf' && saleBranchId) {
+      if (cartBusy) return;
+      setCartBusy(true);
+      void posApi.clearCart(saleBranchId)
+        .then(applyCartSnapshot)
+        .catch((error) => toast.push(extractErrorMessage(error, 'Could not clear the server cart.'), 'error'))
+        .finally(() => setCartBusy(false));
+      return;
+    }
+    setCart([]);
   };
 
   const handleSwitchMode = (nextMode: 'shelf' | 'kitchen') => {
@@ -450,6 +541,7 @@ export function PosPage() {
       saleRequestKey.current = null;
       setReceipt(completed);
       setCart([]);
+      setQtyDrafts({});
       setCartSnapshot(null);
       setCustomerName(''); setCustomerId(''); setCashTendered(''); setKitchenDepositEtb('');
       setDiscountPercent(0); setDirectKitchen(false); setMobileCartOpen(false);
@@ -718,7 +810,10 @@ export function PosPage() {
                 <Select
                   value={saleBranchId}
                   onChange={(e) => {
-                    setSelectedBranchId(e.target.value);
+                    const nextId = e.target.value;
+                    setSelectedBranchId(nextId);
+                    if (activeBranchId !== 'all') setActiveBranch(nextId);
+                    setQtyDrafts({});
                     saleRequestKey.current = null;
                   }}
                   aria-label={t('pos.sellingFrom')}
@@ -1006,8 +1101,9 @@ export function PosPage() {
               {cart.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => setCart([])}
-                  className="text-xs text-charcoal-muted hover:text-terra-600 inline-flex items-center gap-1"
+                  disabled={cartBusy}
+                  onClick={clearCurrentCart}
+                  className="text-xs text-charcoal-muted hover:text-terra-600 inline-flex items-center gap-1 disabled:opacity-40"
                 >
                   <Trash2 className="w-3.5 h-3.5" /> Clear
                 </button>
@@ -1062,16 +1158,41 @@ export function PosPage() {
                       </div>
                       <button
                         type="button"
+                        disabled={cartBusy}
                         onClick={() => updateCartQty(line.productId, -1)}
-                        className="w-7 h-7 rounded-full border border-beige-300 bg-white flex items-center justify-center"
+                        className="w-7 h-7 rounded-full border border-beige-300 bg-white flex items-center justify-center disabled:opacity-40"
                         aria-label={`${t('pos.decreaseQuantity')} ${productName(p)}`}
                       >
                         <Minus className="w-3 h-3" />
                       </button>
-                      <span className="text-sm font-medium w-5 text-center">{line.quantity}</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        max={mode === 'shelf' ? shelfStock : 999}
+                        value={qtyDrafts[line.productId] ?? String(line.quantity)}
+                        onChange={(event) =>
+                          setQtyDrafts((prev) => ({ ...prev, [line.productId]: event.target.value }))
+                        }
+                        onFocus={(event) => event.currentTarget.select()}
+                        onBlur={(event) =>
+                          commitCartQtyDraft(line.productId, line.quantity, event.target.value)
+                        }
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter') {
+                            event.currentTarget.blur();
+                          } else if (event.key === 'Escape') {
+                            clearQtyDraft(line.productId);
+                            event.currentTarget.blur();
+                          }
+                        }}
+                        disabled={cartBusy}
+                        aria-label={`${productName(p)} quantity`}
+                        className="w-14 h-7 rounded-lg border border-beige-300 bg-white px-1.5 text-center text-sm font-medium text-charcoal tabular-nums focus:outline-none focus:ring-2 focus:ring-green-700 disabled:opacity-50"
+                      />
                       <button
                         type="button"
-                        disabled={mode === 'shelf' && line.quantity >= shelfStock}
+                        disabled={cartBusy || (mode === 'shelf' && line.quantity >= shelfStock)}
                         onClick={() => updateCartQty(line.productId, 1)}
                         className="w-7 h-7 rounded-full border border-beige-300 bg-white flex items-center justify-center disabled:opacity-40"
                         aria-label={`${t('pos.increaseQuantity')} ${productName(p)}`}

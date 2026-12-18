@@ -9,6 +9,7 @@ import { purchasingApi, type SupplierPaymentRecord } from '@/services/purchasing
 import { ordersApi, type OrderCreateInput } from '@/services/ordersApi';
 import { productionApi } from '@/services/productionApi';
 import { extractErrorMessage } from '@/services/http';
+import { selectBranchOrders, selectRoleSafeOrders } from '@/admin/orderSelectors';
 import {
   applyFifoAddition,
   applyFifoConsumption,
@@ -61,52 +62,7 @@ export type SaleResult = { ok: true; order: AdminOrder } | { ok: false; error: s
 export type ActionResult = { ok: true } | { ok: false; error: string };
 
 const paymentMethods: AdminPaymentMethod[] = ['cash', 'telebirr', 'cbe_birr', 'card', 'transfer', 'pos'];
-export { paymentMethods };
-
-export function selectBranchOrders(
-  orders: AdminOrder[],
-  activeBranchId: string,
-  assignedBranchId?: string
-): AdminOrder[] {
-  const effectiveBranchId = assignedBranchId ?? activeBranchId;
-  if (!effectiveBranchId || effectiveBranchId === 'all') return orders;
-  return orders.filter((order) => !order.branchId || order.branchId === effectiveBranchId);
-}
-
-export function selectRoleSafeOrders(
-  orders: AdminOrder[],
-  role: AdminRole,
-  assignedBranchId?: string,
-  activeBranchId = 'all'
-): AdminOrder[] {
-  const branchOrders = selectBranchOrders(
-    orders,
-    activeBranchId,
-    role === 'owner' ? undefined : assignedBranchId
-  );
-  if (role !== 'kitchen') return branchOrders;
-
-  return branchOrders
-    .filter((order) => !order.reference.startsWith('POS-'))
-    .map((order) => ({
-      ...order,
-      lines: order.lines.map((line) => ({
-        ...line,
-        unitPriceCents: 0,
-      })),
-      subtotalCents: 0,
-      discountPercent: 0,
-      discountCents: 0,
-      totalCents: 0,
-      paidCents: 0,
-      paymentMethod: undefined,
-      bankName: undefined,
-      paidOnOrder: undefined,
-      soldBy: undefined,
-      soldByRole: undefined,
-      deliveryAddress: undefined,
-    }));
-}
+export { paymentMethods, selectBranchOrders, selectRoleSafeOrders };
 
 const SOUND_PREF_KEY = 'season-cake-sound-enabled';
 
@@ -430,11 +386,10 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
       setBranches(list);
       const allowedBranchIds = new Set(list.map((branch) => branch.id));
       setActiveBranchIdState((prev) => {
-        if (currentUser.hasGlobalBranchAccess) {
-          if (prev === 'all' || allowedBranchIds.has(prev)) return prev;
-          return 'all';
-        }
+        const canSelectAll = Boolean(currentUser.hasGlobalBranchAccess) || list.length > 1;
+        if (canSelectAll && prev === 'all') return 'all';
         if (prev && prev !== 'all' && allowedBranchIds.has(prev)) return prev;
+        if (currentUser.hasGlobalBranchAccess) return 'all';
         if (currentUser.branchId && allowedBranchIds.has(currentUser.branchId)) {
           return currentUser.branchId;
         }
@@ -957,7 +912,8 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
         apiOrders,
         senderRole,
         currentUser?.branchId,
-        activeBranchIdState
+        activeBranchIdState,
+        currentUser?.hasGlobalBranchAccess ? undefined : currentUser?.authorizedBranchIds
       ),
       inventory: state.inventory,
       fifoBatches: state.fifoBatches,
@@ -2491,8 +2447,9 @@ export function AdminStoreProvider({ children }: { children: ReactNode }) {
 
       setActiveBranch: (branchId) => {
         if (!currentUser) return;
+        const canSelectAll = Boolean(currentUser.hasGlobalBranchAccess) || branches.length > 1;
         if (branchId === 'all') {
-          if (!currentUser.hasGlobalBranchAccess) return;
+          if (!canSelectAll) return;
         } else if (!branches.some((branch) => branch.id === branchId)) {
           return;
         }

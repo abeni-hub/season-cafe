@@ -43,7 +43,8 @@ export function BmsOrderDetailPage() {
     orders,
     currentUser?.role ?? 'cafe',
     currentUser?.branchId,
-    activeBranchId
+    activeBranchId,
+    currentUser?.hasGlobalBranchAccess ? undefined : currentUser?.authorizedBranchIds
   ).find((o) => o.id === orderId);
   const [payOpen, setPayOpen] = useState(false);
   const [payType, setPayType] = useState<'order_deposit' | 'order_balance' | 'refund'>('order_balance');

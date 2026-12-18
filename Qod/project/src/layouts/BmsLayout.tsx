@@ -110,10 +110,10 @@ export function BmsLayout() {
   const canSwitchBranch = hasGlobalBranchAccess || branches.length > 1;
 
   useEffect(() => {
-    if (!hasGlobalBranchAccess && assignedBranchId && activeBranchId === 'all') {
+    if (!canSwitchBranch && assignedBranchId && activeBranchId === 'all') {
       setActiveBranch(assignedBranchId);
     }
-  }, [hasGlobalBranchAccess, assignedBranchId, activeBranchId, setActiveBranch]);
+  }, [canSwitchBranch, assignedBranchId, activeBranchId, setActiveBranch]);
 
   const roleNotifications = apiNotifications.map((notification) => ({
     ...notification,
@@ -487,7 +487,11 @@ export function BmsLayout() {
                 disabled={!canSwitchBranch}
                 className="bg-transparent text-xs font-medium text-charcoal focus:outline-none cursor-pointer disabled:cursor-not-allowed"
               >
-                {hasGlobalBranchAccess && <option value="all">{t('branches.all')}</option>}
+                {canSwitchBranch && (
+                  <option value="all">
+                    {hasGlobalBranchAccess ? t('branches.all') : 'All My Branches'}
+                  </option>
+                )}
                 {branches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name} ({b.code})

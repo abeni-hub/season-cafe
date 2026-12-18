@@ -99,10 +99,21 @@ export function BmsKitchenPage() {
   const [queueError, setQueueError] = useState<string | null>(null);
   const [queueLoading, setQueueLoading] = useState(true);
 
+  const hasMultiBranch = Boolean(
+    currentUser?.hasGlobalBranchAccess ||
+    (currentUser?.authorizedBranchIds?.length ?? 0) > 1
+  );
+
   useEffect(() => {
     let active = true;
     setQueueLoading(true); setQueueError(null);
-    ordersApi.listKitchenQueue(activeBranchId !== 'all' ? activeBranchId : currentUser?.branchId)
+    const branchFilter =
+      activeBranchId !== 'all'
+        ? activeBranchId
+        : hasMultiBranch
+          ? undefined
+          : currentUser?.branchId;
+    ordersApi.listKitchenQueue(branchFilter)
       .then((rows) => { if (active) setKitchenQueue(rows); })
       .catch((err) => {
         if (active) {
@@ -112,7 +123,7 @@ export function BmsKitchenPage() {
       })
       .finally(() => { if (active) setQueueLoading(false); });
     return () => { active = false; };
-  }, [activeBranchId, currentUser?.branchId, orders]);
+  }, [activeBranchId, hasMultiBranch, currentUser?.branchId, orders]);
 
   const [, setTick] = useState(0);
 
@@ -127,7 +138,8 @@ export function BmsKitchenPage() {
     kitchenQueue,
     currentUser?.role ?? 'kitchen',
     currentUser?.branchId,
-    activeBranchId
+    activeBranchId,
+    currentUser?.hasGlobalBranchAccess ? undefined : currentUser?.authorizedBranchIds
   ).filter(
     (o) =>
       o.status !== 'cancelled' &&

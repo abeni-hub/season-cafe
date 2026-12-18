@@ -1030,7 +1030,7 @@ export function StaffPage() {
             value={draft.branchId}
             onChange={(e) => setDraft({ ...draft, branchId: e.target.value })}
           >
-            <option value="">None / Global</option>
+            <option value="">None (use checked branches below)</option>
             {branches.map((b) => (
               <option key={b.id} value={b.id}>
                 {b.name} ({b.code})
