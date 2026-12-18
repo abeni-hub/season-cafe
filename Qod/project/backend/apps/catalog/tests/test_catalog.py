@@ -186,7 +186,7 @@ def test_owner_only_product_category_crud_and_manager_denied(db):
         email="cat-manager@seasoncake.example",
         password="StrongPassword123!",
         full_name="Manager",
-        role=UserRole.BRANCH_MANAGER,
+        role=UserRole.MANAGER,
         branch=bole,
     )
     owner_client = _client_for(owner)
