@@ -479,7 +479,6 @@ def test_complete_via_shop_workflow_payment_gates_overrides_and_history(order_en
     manager_client = _auth_client(order_env["bole_manager"])
     cashier_client = _auth_client(order_env["bole_cashier"])
     baker_client = _auth_client(order_env["bole_baker"])
-    owner_client = _auth_client(order_env["owner"])
     customer = order_env["customer"]
 
     # Create custom order with only 20% deposit (2000 of 10000 ETB -> minimum is 50%)
