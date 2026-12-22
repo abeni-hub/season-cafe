@@ -47,6 +47,10 @@ class Customer(UUIDModel, TimestampedModel):
         validators=[MinValueValidator(Decimal("0.00"))],
     )
     total_orders = models.PositiveIntegerField(default=0)
+    is_loyal = models.BooleanField(default=False, db_index=True)
+    loyalty_visits = models.PositiveIntegerField(default=0)
+    loyalty_rewards_given = models.PositiveIntegerField(default=0)
+    last_rewarded_at = models.DateTimeField(null=True, blank=True)
     is_active = models.BooleanField(default=True, db_index=True)
 
     class Meta:

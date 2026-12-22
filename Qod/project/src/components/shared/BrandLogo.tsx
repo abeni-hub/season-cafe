@@ -22,7 +22,7 @@ export function BrandLogo({
   return (
     <img
       src={imgSrc}
-      alt="Season Cake"
+      alt="Seasons Cake"
       onError={() => {
         if (imgSrc !== DEFAULT_LOGO_SRC) setImgSrc(DEFAULT_LOGO_SRC);
       }}

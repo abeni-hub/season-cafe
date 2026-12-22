@@ -529,7 +529,7 @@ export function BranchesPage() {
         open={modalOpen}
         onClose={() => !savingBranch && setModalOpen(false)}
         title={editing ? 'Edit Branch' : t('branches.add')}
-        subtitle="Expand Season Cake across additional Addis Ababa locations and manage branch stock & staff."
+        subtitle="Expand Seasons Cake across additional Addis Ababa locations and manage branch stock & staff."
         footer={
           <>
             <Button

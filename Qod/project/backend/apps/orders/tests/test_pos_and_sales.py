@@ -456,6 +456,27 @@ def test_customers_crud_branch_isolation_and_sale_selection(pos_env):
     customer_obj = Customer.objects.get(pk=bole_customer_id)
     assert customer_obj.total_orders == 1
 
+    # Loyalty: enroll, record visit, verify total_visits, enforce RBAC on reward grant
+    enrolled = owner_client.patch(
+        f"/api/v1/orders/customers/{bole_customer_id}/",
+        {"is_loyal": True},
+        format="json",
+    )
+    assert enrolled.status_code == 200
+    assert enrolled.json()["is_loyal"] is True
+
+    visit_resp = cashier_client.post(f"/api/v1/orders/customers/{bole_customer_id}/record-visit/")
+    assert visit_resp.status_code == 200
+    assert visit_resp.json()["loyalty_visits"] == 1
+    assert visit_resp.json()["total_visits"] == 2
+
+    # Cashier cannot grant giveaway reward; Owner can
+    assert cashier_client.post(f"/api/v1/orders/customers/{bole_customer_id}/grant-reward/").status_code == 403
+    reward_resp = owner_client.post(f"/api/v1/orders/customers/{bole_customer_id}/grant-reward/")
+    assert reward_resp.status_code == 200
+    assert reward_resp.json()["loyalty_rewards_given"] == 1
+    assert reward_resp.json()["last_rewarded_at"] is not None
+
 
 def test_cart_checkout_taxes_receipt_printing_and_immutability(pos_env):
     cashier_client = _auth_client(pos_env["bole_cashier"])

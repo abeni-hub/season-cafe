@@ -132,10 +132,12 @@ class CustomerViewSet(viewsets.ModelViewSet):
         "update": ("customers.manage",),
         "partial_update": ("customers.manage",),
         "destroy": ("customers.manage",),
+        "record_visit": ("customers.manage", "pos.use"),
+        "grant_reward": ("customers.manage",),
     }
-    filterset_fields = ("customer_type", "is_active")
+    filterset_fields = ("customer_type", "is_loyal", "is_active")
     search_fields = ("name", "organization_name", "phone", "email")
-    ordering_fields = ("name", "total_orders", "outstanding_balance_etb", "created_at")
+    ordering_fields = ("name", "total_orders", "loyalty_visits", "outstanding_balance_etb", "created_at")
 
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
@@ -206,6 +208,46 @@ class CustomerViewSet(viewsets.ModelViewSet):
             metadata={"name": name},
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @extend_schema(tags=["Orders"], responses={200: CustomerSerializer})
+    @action(detail=True, methods=["post"], url_path="record-visit")
+    def record_visit(self, request: Request, pk=None) -> Response:
+        customer = self.get_object()
+        customer.loyalty_visits += 1
+        customer.save(update_fields=["loyalty_visits", "updated_at"])
+        record_audit_log(
+            action="orders.customer_visit_recorded",
+            actor=request.user,
+            target_type="customer",
+            target_id=str(customer.id),
+            branch=customer.branch,
+            request=request._request,
+            metadata={"loyalty_visits": customer.loyalty_visits, "total_orders": customer.total_orders},
+        )
+        return Response(CustomerSerializer(customer).data, status=status.HTTP_200_OK)
+
+    @extend_schema(tags=["Orders"], responses={200: CustomerSerializer})
+    @action(detail=True, methods=["post"], url_path="grant-reward")
+    def grant_reward(self, request: Request, pk=None) -> Response:
+        from django.utils import timezone
+
+        customer = self.get_object()
+        customer.loyalty_rewards_given += 1
+        customer.last_rewarded_at = timezone.now()
+        customer.save(update_fields=["loyalty_rewards_given", "last_rewarded_at", "updated_at"])
+        record_audit_log(
+            action="orders.customer_reward_granted",
+            actor=request.user,
+            target_type="customer",
+            target_id=str(customer.id),
+            branch=customer.branch,
+            request=request._request,
+            metadata={
+                "loyalty_rewards_given": customer.loyalty_rewards_given,
+                "total_visits": customer.total_orders + customer.loyalty_visits,
+            },
+        )
+        return Response(CustomerSerializer(customer).data, status=status.HTTP_200_OK)
 
 
 class PosProductSearchView(APIView):

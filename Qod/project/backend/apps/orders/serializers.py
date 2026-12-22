@@ -33,6 +33,7 @@ class CustomerSerializer(serializers.ModelSerializer):
     customer_type_display = serializers.CharField(
         source="get_customer_type_display", read_only=True
     )
+    total_visits = serializers.SerializerMethodField()
 
     class Meta:
         model = Customer
@@ -50,11 +51,19 @@ class CustomerSerializer(serializers.ModelSerializer):
             "notes",
             "outstanding_balance_etb",
             "total_orders",
+            "is_loyal",
+            "loyalty_visits",
+            "total_visits",
+            "loyalty_rewards_given",
+            "last_rewarded_at",
             "is_active",
             "created_at",
             "updated_at",
         )
         read_only_fields = fields
+
+    def get_total_visits(self, obj: Customer) -> int:
+        return obj.total_orders + obj.loyalty_visits
 
 
 class CustomerWriteSerializer(serializers.ModelSerializer):
@@ -76,6 +85,8 @@ class CustomerWriteSerializer(serializers.ModelSerializer):
             "phone",
             "address",
             "notes",
+            "is_loyal",
+            "loyalty_visits",
             "is_active",
         )
 

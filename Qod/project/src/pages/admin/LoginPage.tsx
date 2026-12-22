@@ -62,7 +62,7 @@ export function LoginPage() {
             <BrandLogo className="w-full h-full" />
           </span>
           <div>
-            <p className="font-display text-xl font-semibold text-charcoal">SEASON CAKE</p>
+            <p className="font-display text-xl font-semibold text-charcoal">SEASONS CAKE</p>
             <p className="text-xs uppercase tracking-[0.2em] text-charcoal-muted">
               {t('brand.portal')}
             </p>

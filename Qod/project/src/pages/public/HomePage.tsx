@@ -194,13 +194,13 @@ export function HomePage() {
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-16 sm:py-20 grid md:grid-cols-2 gap-12 lg:gap-16 items-center">
           <Parallax distance={40} className="order-2 md:order-1">
             <div className="rounded-2xl overflow-hidden shadow-lift aspect-[4/5]">
-              <img src={bakeryImage} alt="Fresh baking at the Season Cake kitchen" className="w-full h-full object-cover" loading="lazy" />
+              <img src={bakeryImage} alt="Fresh baking at the Seasons Cake kitchen" className="w-full h-full object-cover" loading="lazy" />
             </div>
           </Parallax>
           <div className="order-1 md:order-2">
             <SectionHeading eyebrow="Our Story" title="Small batches, honest ingredients." />
             <p className="mt-5 text-charcoal-soft leading-relaxed">
-              Season Cake grew from a home oven and a family recipe for vanilla custard cake. Today we still bake
+              Seasons Cake grew from a home oven and a family recipe for vanilla custard cake. Today we still bake
               in small batches, weigh every ingredient by hand, and never send out a cake we wouldn't serve at our
               own table.
             </p>
@@ -234,7 +234,7 @@ export function HomePage() {
 
       {/* ── Quality highlights ─────────────────────────────────────── */}
       <section className="max-w-6xl mx-auto px-4 sm:px-6 py-16 sm:py-20">
-        <SectionHeading eyebrow="Why Season Cake" title="Quality you can taste in every layer" center />
+        <SectionHeading eyebrow="Why Seasons Cake" title="Quality you can taste in every layer" center />
         <StaggerGroup className="mt-10 grid sm:grid-cols-3 gap-5 sm:gap-6">
           {[
             { icon: <Wheat className="w-6 h-6" />, title: 'Real ingredients', body: 'Butter, fresh milk, whole eggs and couverture chocolate — no shortcuts hiding in the crumb.' },

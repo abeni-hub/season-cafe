@@ -92,7 +92,7 @@ export function createInitialLedgerState(): BmsLedgerState {
     payments: [],
     inquiries: [],
     websiteSettings: {
-      heroTitle: 'Season Cake & Bakery',
+      heroTitle: 'Seasons Cake & Bakery',
       heroSubtitle: 'Fresh Ethiopian Bakery & Pastry House',
       cafeHours: 'Daily · 7:00 AM – 8:30 PM',
       homeBakeryNote: '',

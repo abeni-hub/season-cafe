@@ -18,7 +18,7 @@ export function AboutPage() {
       <div className="space-y-6 text-charcoal-soft leading-relaxed text-[16px]">
         <Reveal>
           <p className="font-display text-xl text-charcoal-soft leading-relaxed">
-            SEASON CAKE is an artisan bakery built around a simple belief: the cakes people remember are the ones
+            SEASONS CAKE is an artisan bakery built around a simple belief: the cakes people remember are the ones
             made with patience and honest ingredients.
           </p>
         </Reveal>
@@ -41,7 +41,7 @@ export function AboutPage() {
 
       <div className="my-16 rounded-2xl overflow-hidden shadow-lift aspect-[16/9]">
         <Parallax distance={40} className="w-full h-full">
-          <img src={aboutImage} alt="Baking at the SEASON CAKE kitchen" className="w-full h-full object-cover" loading="lazy" />
+          <img src={aboutImage} alt="Baking at the SEASONS CAKE kitchen" className="w-full h-full object-cover" loading="lazy" />
         </Parallax>
       </div>
 

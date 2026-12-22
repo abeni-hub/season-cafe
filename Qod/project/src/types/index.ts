@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// SEASON CAKE — shared typed domain models
+// SEASONS CAKE — shared typed domain models
 // Prepared for a Django REST backend; these mirror the eventual API payloads.
 // ---------------------------------------------------------------------------
 

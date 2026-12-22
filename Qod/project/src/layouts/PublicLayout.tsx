@@ -57,10 +57,10 @@ export function PublicLayout() {
         }`}
       >
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-20 flex items-center justify-between gap-4">
-          <Link to="/" className="flex items-center gap-2.5 shrink-0" aria-label="Season Cake home">
+          <Link to="/" className="flex items-center gap-2.5 shrink-0" aria-label="Seasons Cake home">
             <BrandLogo src={settings?.logoUrl} blendOnLight className="h-12 w-12 sm:h-14 sm:w-14" />
             <span className="font-display text-xl sm:text-2xl font-semibold text-green-900 tracking-tight whitespace-nowrap">
-              Season Cake
+              Seasons Cake
             </span>
           </Link>
 
@@ -123,7 +123,7 @@ export function PublicLayout() {
               <div className="flex items-center justify-between px-5 h-20 border-b border-beige-200">
                 <div className="flex items-center gap-2">
                   <BrandLogo src={settings?.logoUrl} blendOnLight className="h-10 w-10" />
-                  <span className="font-display text-lg font-semibold text-green-900">Season Cake</span>
+                  <span className="font-display text-lg font-semibold text-green-900">Seasons Cake</span>
                 </div>
                 <button
                   type="button"
@@ -171,7 +171,7 @@ export function PublicLayout() {
           <div>
             <div className="flex items-center gap-3 mb-4">
               <BrandLogo src={settings?.logoUrl} className="h-12 w-12" light />
-              <span className="font-display text-xl font-semibold text-cream-100">Season Cake</span>
+              <span className="font-display text-xl font-semibold text-cream-100">Seasons Cake</span>
             </div>
             <p className="text-sm text-cream-200/75 leading-relaxed max-w-xs">
               Hand-finished custard cakes, pastries and tarts — baked fresh daily in small batches.
@@ -252,7 +252,7 @@ export function PublicLayout() {
         </div>
         <div className="border-t border-green-800">
           <div className="max-w-6xl mx-auto px-4 sm:px-6 py-5 flex flex-col sm:flex-row justify-between gap-2 text-xs text-cream-200/55">
-            <p>© {new Date().getFullYear()} Season Cake. All rights reserved.</p>
+            <p>© {new Date().getFullYear()} Seasons Cake. All rights reserved.</p>
             <p>Custom cakes · Corporate &amp; institutional orders · Bulk supply</p>
           </div>
         </div>

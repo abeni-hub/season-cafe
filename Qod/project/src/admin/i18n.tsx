@@ -8,7 +8,7 @@ import {
 
 const translations = {
   en: {
-    'brand.name': 'Season Cake',
+    'brand.name': 'Seasons Cake',
     'brand.portal': 'Business System',
     'brand.subtitle': 'Business Portal',
     'brand.roleView': 'Role-scoped workspace',
@@ -66,7 +66,7 @@ const translations = {
     'action.transfer': 'Transfer',
     'action.view': 'View',
     'action.resetDemo': 'Reset demo data',
-    'login.title': 'Season Cake Portal Sign In',
+    'login.title': 'Seasons Cake Portal Sign In',
     'login.subtitle': 'Sign in with your role account to access your workspace.',
     'login.email': 'Email',
     'login.password': 'Password',
@@ -307,7 +307,7 @@ const translations = {
     'kitchen.markDirectDelivered': 'Delivered Direct to Customer',
     'nav.branches': 'Branches',
     'branches.title': 'Branch Management',
-    'branches.subtitle': 'Track Home Bakery hub, Bole Café, and new retail branches as Season Cake expands.',
+    'branches.subtitle': 'Track Home Bakery hub, Bole Café, and new retail branches as Seasons Cake expands.',
     'branches.add': 'Add New Branch',
     'branches.all': 'All Branches',
     'branches.sendStock': 'Send Cakes to Branch',

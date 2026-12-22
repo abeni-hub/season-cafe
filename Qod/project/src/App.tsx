@@ -11,6 +11,7 @@ import { BmsLayout } from '@/layouts/BmsLayout';
 import { DashboardPage } from '@/pages/bms/DashboardPage';
 import { PosPage } from '@/pages/bms/PosPage';
 import { OrdersPage } from '@/pages/bms/OrdersPage';
+import { CustomersPage } from '@/pages/bms/CustomersPage';
 import { ProductsManagePage } from '@/pages/bms/ProductsManagePage';
 import { InventoryPage } from '@/pages/bms/InventoryPage';
 import { ProductionPage } from '@/pages/bms/ProductionPage';
@@ -126,6 +127,7 @@ export default function App() {
                   <Route element={<RequirePermission permission="pos.use" />}><Route path="pos" element={<PosPage />} /></Route>
                   <Route element={<RequirePermission permission="kitchen.view" />}><Route path="kitchen" element={<BmsKitchenPage />} /></Route>
                   <Route element={<RequirePermission permission="orders.view" />}><Route path="orders" element={<OrdersPage />} /><Route path="orders/:orderId" element={<BmsOrderDetailPage />} /></Route>
+                  <Route element={<RequirePermission anyOf={['customers.manage', 'pos.use']} />}><Route path="customers" element={<CustomersPage />} /></Route>
                   <Route element={<RequirePermission permission="production.view" />}><Route path="production" element={<ProductionPage />} /></Route>
                   <Route element={<RequirePermission permission="products.view" />}><Route path="products" element={<ProductsManagePage />} /></Route>
                   <Route element={<RequirePermission permission="inventory.view" />}><Route path="inventory" element={<InventoryPage />} /></Route>
