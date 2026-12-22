@@ -1,17 +1,29 @@
 from rest_framework import generics, status, viewsets
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts.permissions import require_permissions
+from apps.branches.models import Branch
+from apps.branches.services import get_or_create_branch_settings
 from apps.catalog.models import Product, ProductCategory
+from apps.core.audit import record_audit_log
+from apps.core.image_validation import (
+    build_unique_image_name,
+    safe_delete_field_file,
+    validate_uploaded_image,
+)
 from apps.website.models import WebsiteInquiry, WebsiteSettings
 from apps.website.serializers import (
+    PublicBranchSerializer,
     PublicProductCategorySerializer,
     PublicProductSerializer,
+    WebsiteBranchSerializer,
     WebsiteInquirySerializer,
     WebsiteInquiryStaffSerializer,
+    WebsiteProductWriteSerializer,
     WebsiteSettingsSerializer,
 )
 
@@ -38,6 +50,136 @@ class WebsiteSettingsView(APIView):
         serializer.is_valid(raise_exception=True)
         serializer.save()
         return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class WebsiteLogoView(APIView):
+    parser_classes = (MultiPartParser, FormParser)
+    permission_classes = (IsAuthenticated, require_permissions("website.manage"))
+
+    def post(self, request: Request) -> Response:
+        settings_obj = get_website_settings()
+        uploaded = request.FILES.get("logo")
+        ext = validate_uploaded_image(uploaded, field_name="logo")
+        old_logo = settings_obj.logo
+        settings_obj.logo.save(
+            build_unique_image_name("season-cake-logo", ext),
+            uploaded,
+            save=False,
+        )
+        settings_obj.save(update_fields=["logo", "updated_at"])
+        if old_logo and old_logo.name != settings_obj.logo.name:
+            safe_delete_field_file(old_logo)
+        record_audit_log(
+            action="website.logo_updated",
+            actor=request.user,
+            target_type="website_settings",
+            target_id=str(settings_obj.id),
+            request=request._request,
+        )
+        return Response(WebsiteSettingsSerializer(settings_obj).data, status=status.HTTP_200_OK)
+
+    def delete(self, request: Request) -> Response:
+        settings_obj = get_website_settings()
+        old_logo = settings_obj.logo
+        settings_obj.logo = None
+        settings_obj.save(update_fields=["logo", "updated_at"])
+        safe_delete_field_file(old_logo)
+        record_audit_log(
+            action="website.logo_removed",
+            actor=request.user,
+            target_type="website_settings",
+            target_id=str(settings_obj.id),
+            request=request._request,
+        )
+        return Response(WebsiteSettingsSerializer(settings_obj).data, status=status.HTTP_200_OK)
+
+
+class PublicBranchListView(generics.ListAPIView):
+    authentication_classes = ()
+    permission_classes = (AllowAny,)
+    serializer_class = PublicBranchSerializer
+    queryset = (
+        Branch.objects.filter(is_active=True, show_on_website=True)
+        .select_related("operational_settings")
+        .order_by("code")
+    )
+
+
+class WebsiteBranchListView(generics.ListAPIView):
+    permission_classes = (IsAuthenticated, require_permissions("website.manage"))
+    serializer_class = WebsiteBranchSerializer
+    queryset = Branch.objects.filter(is_active=True).select_related("operational_settings").order_by("code")
+
+
+class WebsiteBranchDetailView(APIView):
+    permission_classes = (IsAuthenticated, require_permissions("website.manage"))
+
+    def patch(self, request: Request, pk) -> Response:
+        branch = generics.get_object_or_404(
+            Branch.objects.select_related("operational_settings"),
+            pk=pk,
+            is_active=True,
+        )
+        serializer = WebsiteBranchSerializer(branch, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        operating_hours = data.pop("operating_hours", None)
+        changed_fields: list[str] = []
+        for field in ("name", "name_am", "address", "phone", "show_on_website"):
+            if field in data and getattr(branch, field) != data[field]:
+                setattr(branch, field, data[field])
+                changed_fields.append(field)
+        if changed_fields:
+            branch.save(update_fields=[*changed_fields, "updated_at"])
+        if operating_hours is not None:
+            branch_settings = get_or_create_branch_settings(branch)
+            if branch_settings.operating_hours != operating_hours:
+                branch_settings.operating_hours = operating_hours
+                branch_settings.save(update_fields=["operating_hours", "updated_at"])
+                changed_fields.append("operating_hours")
+        record_audit_log(
+            action="website.branch_updated",
+            actor=request.user,
+            target_type="branch",
+            target_id=str(branch.id),
+            branch=branch,
+            request=request._request,
+            metadata={"changed_fields": changed_fields},
+        )
+        branch.refresh_from_db()
+        return Response(WebsiteBranchSerializer(branch).data, status=status.HTTP_200_OK)
+
+
+class WebsiteProductDetailView(APIView):
+    permission_classes = (IsAuthenticated, require_permissions("website.manage"))
+
+    def patch(self, request: Request, pk) -> Response:
+        product = generics.get_object_or_404(Product, pk=pk, is_active=True)
+        serializer = WebsiteProductWriteSerializer(product, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        changed: list[str] = []
+        for field, value in serializer.validated_data.items():
+            if getattr(product, field) != value:
+                setattr(product, field, value)
+                changed.append(field)
+        if changed:
+            product.save(update_fields=[*changed, "updated_at"])
+        record_audit_log(
+            action="website.product_updated",
+            actor=request.user,
+            target_type="product",
+            target_id=str(product.id),
+            request=request._request,
+            metadata={"changed_fields": changed},
+        )
+        return Response(
+            {
+                "id": str(product.id),
+                "description": product.description,
+                "visible_on_website": product.visible_on_website,
+            },
+            status=status.HTTP_200_OK,
+        )
 
 
 class PublicProductCategoryListView(generics.ListAPIView):

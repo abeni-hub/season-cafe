@@ -35,6 +35,7 @@ class Branch(UUIDModel, TimestampedModel):
         related_name="managed_branches",
     )
     is_active = models.BooleanField(default=True, db_index=True)
+    show_on_website = models.BooleanField(default=True, db_index=True)
 
     class Meta:
         ordering = ("code",)

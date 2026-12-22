@@ -1,5 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { AdminLanguage, Product } from '@/types';
+import {
+  formatCalendarDate,
+  formatShortCalendarDate,
+  type CalendarFormat,
+} from '@/utils/ethiopianCalendar';
 
 const translations = {
   en: {
@@ -173,7 +178,7 @@ const translations = {
     'dashboard.alerts.lowStock': 'Low Stock Items',
     'dashboard.alerts.pendingConfirm': 'Shop Stock to Confirm',
     'dashboard.alerts.clickOpen': 'Click to open',
-    'dashboard.topSold': 'Most Sold Products',
+    'dashboard.topSold': 'Top Products by Revenue',
     'dashboard.topSoldSub': 'Units and revenue from completed orders',
     'dashboard.topSoldSubUnits': 'Units sold from completed orders',
     'dashboard.topSoldPeriod': 'Top products period',
@@ -739,7 +744,7 @@ const translations = {
     'dashboard.alerts.lowStock': 'ያነሱ ክምችቶች',
     'dashboard.alerts.pendingConfirm': 'ለማረጋገጥ የቀረ ርክክብ',
     'dashboard.alerts.clickOpen': 'ለመክፈት ይንኩ',
-    'dashboard.topSold': 'በብዛት የተሸጡ ምርቶች',
+    'dashboard.topSold': 'በገቢ ከፍተኛ ምርቶች',
     'dashboard.topSoldSub': 'ከተጠናቀቁ ትዕዛዞች የተሸጡ ፍሬዎች እና ገቢ',
     'dashboard.topSoldSubUnits': 'ከተጠናቀቁ ትዕዛዞች የተሸጡ ፍሬዎች',
     'dashboard.topSoldPeriod': 'የምርት ሽያጭ ጊዜ',
@@ -1143,6 +1148,10 @@ interface I18nValue {
   setLanguage: (language: AdminLanguage) => void;
   lang: AdminLanguage;
   setLang: (language: AdminLanguage) => void;
+  calendarFormat: CalendarFormat;
+  setCalendarFormat: (format: CalendarFormat) => void;
+  formatDate: (dateInput: Date | string) => string;
+  formatShortDate: (dateInput: Date | string) => string;
   t: (key: string, fallback?: string) => string;
   formatMoney: (cents: number) => string;
   formatEtb: (etb: number) => string;
@@ -1152,6 +1161,7 @@ interface I18nValue {
 const I18nContext = createContext<I18nValue | null>(null);
 
 const languageStorageKey = 'season-cake-bms-lang';
+const calendarFormatStorageKey = 'season-cake-bms-calendar';
 
 export function I18nProvider({
   children,
@@ -1168,6 +1178,14 @@ export function I18nProvider({
       if (saved === 'en' || saved === 'am') return saved;
     }
     return initialLanguage;
+  });
+
+  const [calendarFormat, setCalendarFormatState] = useState<CalendarFormat>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = window.localStorage.getItem(calendarFormatStorageKey);
+      if (saved === 'ethiopian' || saved === 'gregorian') return saved;
+    }
+    return 'ethiopian';
   });
 
   useEffect(() => {
@@ -1188,12 +1206,23 @@ export function I18nProvider({
     [onLanguageChange]
   );
 
+  const setCalendarFormat = useCallback((next: CalendarFormat) => {
+    setCalendarFormatState(next);
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(calendarFormatStorageKey, next);
+    }
+  }, []);
+
   const value = useMemo<I18nValue>(
     () => ({
       language,
       setLanguage,
       lang: language,
       setLang: setLanguage,
+      calendarFormat,
+      setCalendarFormat,
+      formatDate: (dateInput) => formatCalendarDate(dateInput, calendarFormat, language),
+      formatShortDate: (dateInput) => formatShortCalendarDate(dateInput, calendarFormat, language),
       t: (key, fallback) => {
         const dict = translations[language] as Record<string, string>;
         const enDict = translations.en as Record<string, string>;
@@ -1209,7 +1238,7 @@ export function I18nProvider({
       },
       productName: (product) => (language === 'am' ? product.nameAm || product.name : product.name),
     }),
-    [language, setLanguage]
+    [language, setLanguage, calendarFormat, setCalendarFormat]
   );
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;

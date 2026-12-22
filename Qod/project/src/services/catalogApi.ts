@@ -328,6 +328,16 @@ export const catalogApi = {
     return this.updateProduct(id, current, { isActive: false, available: false, visibleOnWebsite: false });
   },
 
+  async uploadProductImage(id: string, file: File): Promise<Product> {
+    const formData = new FormData();
+    formData.append('image', file);
+    return mapProduct(await apiClient.post<ProductDto>(`/catalog/products/${id}/image/`, formData));
+  },
+
+  async deleteProductImage(id: string): Promise<Product> {
+    return mapProduct(await apiClient.delete<ProductDto>(`/catalog/products/${id}/image/`));
+  },
+
   async listPriceHistory(productId: string): Promise<PriceHistoryEntry[]> {
     const rows = await apiClient.getAllPages<PriceHistoryDto>(`/catalog/products/${productId}/price-history/`);
     return rows.map((row) => ({

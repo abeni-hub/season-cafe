@@ -10,6 +10,7 @@ import {
   Plus,
   Tag,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import { PageHeader, dateTimeLabel } from '@/components/bms/shared';
 import {
@@ -32,6 +33,7 @@ import { createIdempotencyKey, extractErrorMessage } from '@/services/http';
 import { catalogApi, type CatalogCategory } from '@/services/catalogApi';
 import { inventoryApi } from '@/services/inventoryApi';
 import { productionApi, type RecipeRecord } from '@/services/productionApi';
+import { validateImageFile } from '@/utils/imageValidation';
 import type { Product } from '@/types';
 
 interface ProductDraft {
@@ -132,6 +134,9 @@ export function ProductsManagePage() {
   const [recipeLines, setRecipeLines] = useState<RecipeDraftLine[]>([]);
   const [openingBranchId, setOpeningBranchId] = useState('');
   const [openingStockQty, setOpeningStockQty] = useState('0');
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
+  const [photoUploading, setPhotoUploading] = useState(false);
 
   // Details & Make Modal state
   const [detailProduct, setDetailProduct] = useState<Product | null>(null);
@@ -279,12 +284,16 @@ export function ProductsManagePage() {
     setRecipeLines(initBlankRecipeLine());
     setOpeningBranchId(defaultBranchId);
     setOpeningStockQty('0');
+    setPhotoFile(null);
+    setPhotoPreviewUrl(null);
     setModalOpen(true);
   };
 
   const openEdit = (p: Product, forceRecipeOpen = false) => {
     const existingRecipe = recipesByProductId.get(p.id);
     setEditing(p);
+    setPhotoFile(null);
+    setPhotoPreviewUrl(p.imageUrl ?? null);
     setDraft({
       name: p.name,
       nameAm: p.nameAm ?? '',
@@ -412,7 +421,7 @@ export function ProductsManagePage() {
         savedProduct = await createProduct({
           name: draft.name.trim(),
           nameAm: draft.nameAm.trim() || draft.name.trim(),
-          description: draft.description.trim() || 'Freshly baked House patisserie.',
+          description: draft.description.trim(),
           price,
           costPerUnit: 0,
           prepMinutes: Number.isFinite(prepMinutes) ? prepMinutes : 45,
@@ -420,6 +429,16 @@ export function ProductsManagePage() {
           available: draft.available,
           visibleOnWebsite: draft.visibleOnWebsite,
         });
+        if (photoFile) {
+          try {
+            savedProduct = await catalogApi.uploadProductImage(savedProduct.id, photoFile);
+          } catch (imgErr) {
+            toast.push(
+              `Product created, but photo upload failed: ${extractErrorMessage(imgErr, 'Upload failed.')}`,
+              'warning'
+            );
+          }
+        }
       }
 
       if (includeRecipe && canManageRecipes && parsedLines.length > 0) {
@@ -1101,6 +1120,100 @@ export function ProductsManagePage() {
         }
       >
         <div className="space-y-5">
+          {/* Product Photo Upload */}
+          <div className="flex flex-wrap items-center gap-4 rounded-xl border border-beige-200 bg-cream-50/70 p-3.5">
+            <div className="w-24 aspect-[4/3] rounded-lg overflow-hidden border border-beige-200 bg-beige-100 shrink-0">
+              {photoPreviewUrl ? (
+                <img src={photoPreviewUrl} alt="Product preview" className="w-full h-full object-cover" />
+              ) : (
+                <ProductArt
+                  product={
+                    editing ?? {
+                      id: 'preview',
+                      name: draft.name || 'Product',
+                      description: '',
+                      price: 0,
+                      costPerUnit: 0,
+                      category: draft.category,
+                      available: true,
+                      visibleOnWebsite: true,
+                    }
+                  }
+                  className="w-full h-full"
+                />
+              )}
+            </div>
+            <div className="space-y-1.5 flex-1 min-w-[180px]">
+              <p className="text-sm font-semibold text-charcoal">Product Photo</p>
+              <p className="text-xs text-charcoal-muted">JPG, PNG, or WEBP (max 5 MB). Used on POS and the public website.</p>
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <label className="inline-flex items-center gap-1.5 rounded-lg border border-beige-300 bg-white hover:bg-beige-100 px-3 py-1.5 text-xs font-semibold text-charcoal cursor-pointer transition-colors">
+                  <Upload className="w-3.5 h-3.5" />
+                  {photoUploading ? 'Uploading…' : photoPreviewUrl ? 'Replace Photo' : 'Upload Photo'}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="sr-only"
+                    disabled={photoUploading}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      const validationError = validateImageFile(file);
+                      if (validationError) {
+                        toast.push(validationError, 'error');
+                        return;
+                      }
+                      if (editing) {
+                        setPhotoUploading(true);
+                        void catalogApi
+                          .uploadProductImage(editing.id, file)
+                          .then((updated) => {
+                            setPhotoPreviewUrl(updated.imageUrl ?? null);
+                            void reloadProducts();
+                            toast.push(`Photo updated for ${updated.name}.`, 'success');
+                          })
+                          .catch((err) => toast.push(extractErrorMessage(err, 'Photo upload failed.'), 'error'))
+                          .finally(() => setPhotoUploading(false));
+                      } else {
+                        setPhotoFile(file);
+                        setPhotoPreviewUrl(URL.createObjectURL(file));
+                      }
+                    }}
+                  />
+                </label>
+                {photoPreviewUrl && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    icon={<Trash2 className="w-3.5 h-3.5" />}
+                    disabled={photoUploading}
+                    onClick={() => {
+                      if (editing) {
+                        setPhotoUploading(true);
+                        void catalogApi
+                          .deleteProductImage(editing.id)
+                          .then(() => {
+                            setPhotoPreviewUrl(null);
+                            void reloadProducts();
+                            toast.push('Product photo removed.', 'success');
+                          })
+                          .catch((err) => toast.push(extractErrorMessage(err, 'Could not remove photo.'), 'error'))
+                          .finally(() => setPhotoUploading(false));
+                      } else {
+                        setPhotoFile(null);
+                        setPhotoPreviewUrl(null);
+                      }
+                    }}
+                  >
+                    Remove
+                  </Button>
+                )}
+              </div>
+            </div>
+          </div>
+
           <div className="grid sm:grid-cols-2 gap-4">
             <Input
               label="Product Name (EN)"

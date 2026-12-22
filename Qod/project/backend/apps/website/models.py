@@ -14,6 +14,7 @@ class WebsiteSettings(UUIDModel, TimestampedModel):
     home_bakery_note = models.CharField(max_length=255, blank=True, default="")
     featured_product_ids = models.JSONField(default=list, blank=True)
     banner_text = models.CharField(max_length=255, blank=True, default="")
+    logo = models.ImageField(upload_to="website/", null=True, blank=True)
 
     class Meta:
         verbose_name_plural = "website settings"

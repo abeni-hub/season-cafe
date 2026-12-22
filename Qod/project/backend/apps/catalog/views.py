@@ -3,6 +3,7 @@ from typing import ClassVar
 from drf_spectacular.utils import extend_schema
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -33,6 +34,12 @@ from apps.catalog.services import (
     update_category,
     update_product,
     update_variant,
+)
+from apps.core.audit import record_audit_log
+from apps.core.image_validation import (
+    build_unique_image_name,
+    safe_delete_field_file,
+    validate_uploaded_image,
 )
 
 
@@ -131,6 +138,7 @@ class ProductViewSet(viewsets.ModelViewSet):
         "update": ("catalogue.manage",),
         "partial_update": ("catalogue.manage",),
         "destroy": ("catalogue.manage",),
+        "upload_image": ("catalogue.manage", "website.manage"),
     }
     filterset_fields = ("category__slug", "available", "visible_on_website", "is_active")
     search_fields = ("code", "name", "name_am", "description")
@@ -174,6 +182,53 @@ class ProductViewSet(viewsets.ModelViewSet):
         product = self.get_object()
         history = PriceHistory.objects.filter(product=product).select_related("changed_by")
         return Response(PriceHistorySerializer(history, many=True).data, status=status.HTTP_200_OK)
+
+    @extend_schema(tags=["Catalog"], responses={200: ProductSerializer})
+    @action(
+        detail=True,
+        methods=["post", "delete"],
+        url_path="image",
+        parser_classes=[MultiPartParser, FormParser],
+    )
+    def upload_image(self, request: Request, pk=None) -> Response:
+        product = self.get_object()
+        if request.method == "DELETE":
+            old_image = product.image
+            product.image = None
+            product.image_url = ""
+            product.save(update_fields=["image", "image_url", "updated_at"])
+            safe_delete_field_file(old_image)
+            record_audit_log(
+                action="catalog.product_image_removed",
+                actor=request.user,
+                target_type="product",
+                target_id=str(product.id),
+                request=request._request,
+                metadata={"code": product.code},
+            )
+            return Response(ProductSerializer(product).data, status=status.HTTP_200_OK)
+
+        uploaded = request.FILES.get("image")
+        ext = validate_uploaded_image(uploaded, field_name="image")
+        old_image = product.image
+        product.image.save(
+            build_unique_image_name(f"product-{product.code[:24]}", ext),
+            uploaded,
+            save=False,
+        )
+        product.image_url = ""
+        product.save(update_fields=["image", "image_url", "updated_at"])
+        if old_image and old_image.name != product.image.name:
+            safe_delete_field_file(old_image)
+        record_audit_log(
+            action="catalog.product_image_updated",
+            actor=request.user,
+            target_type="product",
+            target_id=str(product.id),
+            request=request._request,
+            metadata={"code": product.code},
+        )
+        return Response(ProductSerializer(product).data, status=status.HTTP_200_OK)
 
 
 class ProductVariantViewSet(viewsets.ModelViewSet):

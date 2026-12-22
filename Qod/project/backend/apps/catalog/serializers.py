@@ -130,6 +130,7 @@ class ProductSerializer(serializers.ModelSerializer):
     unit = UnitOfMeasureSerializer(read_only=True)
     unit_id = serializers.UUIDField(read_only=True)
     variants = ProductVariantSerializer(many=True, read_only=True)
+    image_url = serializers.SerializerMethodField()
 
     class Meta:
         model = Product
@@ -155,6 +156,11 @@ class ProductSerializer(serializers.ModelSerializer):
             "updated_at",
         )
         read_only_fields = fields
+
+    def get_image_url(self, obj: Product) -> str:
+        if obj.image:
+            return obj.image.url
+        return obj.image_url or ""
 
 
 class ProductWriteSerializer(serializers.ModelSerializer):

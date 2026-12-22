@@ -70,6 +70,7 @@ class Product(UUIDModel, TimestampedModel):
     )
     prep_minutes = models.PositiveIntegerField(default=45)
     image_url = models.URLField(max_length=500, blank=True)
+    image = models.ImageField(upload_to="products/", null=True, blank=True)
     available = models.BooleanField(default=True)
     visible_on_website = models.BooleanField(default=True)
     is_active = models.BooleanField(default=True, db_index=True)

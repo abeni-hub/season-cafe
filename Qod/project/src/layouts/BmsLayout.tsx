@@ -31,7 +31,7 @@ import { BrandLogo } from '@/components/shared/BrandLogo';
 import { useAdminAuth } from '@/admin/auth';
 import { orderUrgency, useAdminStore } from '@/admin/store';
 import { useI18n } from '@/admin/i18n';
-import { computeReminderDue, formatEthiopianDate } from '@/utils/ethiopianCalendar';
+import { computeReminderDue } from '@/utils/ethiopianCalendar';
 import type { AdminPermission } from '@/types';
 import { coreApi, type CoreNotification, type NotificationPreferences } from '@/services/coreApi';
 
@@ -99,7 +99,7 @@ export function BmsLayout() {
     setSoundEnabled,
     playTestChime,
   } = useAdminStore();
-  const { language, setLanguage, t } = useI18n();
+  const { language, setLanguage, calendarFormat, setCalendarFormat, formatDate, t } = useI18n();
 
   const role = currentUser?.role ?? 'cafe';
   const roleLabel = currentUser?.backendRole
@@ -339,21 +339,21 @@ export function BmsLayout() {
 
   const sidebar = (
     <div className="h-full flex flex-col bg-green-900 text-cream-100">
-      <div className="h-14 flex items-center gap-2.5 px-4 border-b border-green-800 shrink-0">
-        <span className="w-8 h-8 rounded-full bg-cream-100 overflow-hidden flex items-center justify-center shrink-0">
+      <div className="h-12 flex items-center gap-2.5 px-3.5 border-b border-green-800 shrink-0">
+        <span className="w-7 h-7 rounded-full bg-cream-100 overflow-hidden flex items-center justify-center shrink-0">
           <BrandLogo className="w-full h-full" />
         </span>
         <div className="min-w-0">
           <p className="font-display text-sm font-semibold text-cream-100 leading-tight truncate">
             {t('brand.name').toUpperCase()}
           </p>
-          <p className="text-[10px] uppercase tracking-[0.18em] text-cream-200/60 truncate">
+          <p className="text-[9.5px] uppercase tracking-[0.16em] text-cream-200/60 truncate">
             {t('brand.portal')}
           </p>
         </div>
       </div>
 
-      <nav className="flex-1 overflow-y-auto px-2.5 py-2.5 space-y-2" aria-label="BMS navigation">
+      <nav className="flex-1 min-h-0 overflow-y-auto px-2 py-1.5 space-y-1.5" aria-label="BMS navigation">
         {visibleGroups.map((group) => {
           const isCollapsed = Boolean(collapsedGroups[group.titleKey]);
           return (
@@ -362,7 +362,7 @@ export function BmsLayout() {
                 type="button"
                 onClick={() => toggleGroup(group.titleKey)}
                 aria-expanded={!isCollapsed}
-                className="w-full flex items-center justify-between px-2.5 py-1 rounded-md text-[10px] font-semibold uppercase tracking-[0.16em] text-cream-200/55 hover:text-cream-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-cream-100/80 transition-colors"
+                className="w-full flex items-center justify-between px-2 py-0.5 rounded-md text-[9.5px] font-semibold uppercase tracking-[0.14em] text-cream-200/55 hover:text-cream-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-cream-100/80 transition-colors"
               >
                 <span>{t(group.titleKey)}</span>
                 {isCollapsed ? (
@@ -380,7 +380,7 @@ export function BmsLayout() {
                         end={item.end}
                         onClick={() => setMobileOpen(false)}
                         className={({ isActive }) =>
-                          `flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] leading-5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cream-100/80 ${
+                          `flex items-center gap-2 px-2.5 py-1 rounded-lg text-[12.5px] leading-4 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cream-100/80 ${
                             isActive
                               ? 'bg-cream-100 text-green-800 font-semibold'
                               : 'text-cream-200/85 hover:bg-green-800 hover:text-cream-100'
@@ -416,23 +416,36 @@ export function BmsLayout() {
         })}
       </nav>
 
-      <div className="p-2.5 border-t border-green-800 space-y-0.5 shrink-0">
-        <Link
-          to="/"
-          className="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] text-cream-200/80 hover:bg-green-800 hover:text-cream-100 transition-colors"
-        >
-          <ExternalLink className="w-[17px] h-[17px]" /> {t('brand.viewWebsite')}
-        </Link>
-        <button
-          type="button"
-          onClick={handleSignOut}
-          className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] text-cream-200/80 hover:bg-green-800 hover:text-cream-100 transition-colors text-left"
-        >
-          <LogOut className="w-[17px] h-[17px]" /> {t('action.signOut')}
-        </button>
-        <p className="px-2.5 pt-1 text-[10px] text-cream-200/60 leading-relaxed truncate">
-          {currentUser?.fullName} · {roleLabel}
-        </p>
+      <div className="px-2.5 py-2 border-t border-green-800 space-y-1.5 shrink-0">
+        <div className="flex items-center gap-2 px-1">
+          <span className="w-6 h-6 rounded-full bg-green-800 text-cream-100 flex items-center justify-center shrink-0">
+            <User className="w-3.5 h-3.5" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="text-[11px] font-semibold text-cream-100 leading-tight truncate">
+              {currentUser?.fullName || roleLabel}
+            </p>
+            <p className="text-[10px] text-cream-200/65 leading-tight truncate">{roleLabel}</p>
+          </div>
+        </div>
+        <div className="grid grid-cols-2 gap-1">
+          <Link
+            to="/"
+            title={t('brand.viewWebsite')}
+            className="flex items-center justify-center gap-1.5 px-2 py-1 rounded-lg bg-green-800/50 text-[11px] font-medium text-cream-200/90 hover:bg-green-800 hover:text-cream-100 transition-colors truncate"
+          >
+            <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Website</span>
+          </Link>
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className="flex items-center justify-center gap-1.5 px-2 py-1 rounded-lg bg-green-800/50 text-[11px] font-medium text-cream-200/90 hover:bg-green-800 hover:text-cream-100 transition-colors truncate"
+          >
+            <LogOut className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{t('action.signOut')}</span>
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -499,8 +512,8 @@ export function BmsLayout() {
                 ))}
               </select>
             </div>
-            <span className="inline-flex items-center rounded-full border border-beige-300 bg-white px-2.5 py-1 font-medium text-charcoal-soft">
-              {formatEthiopianDate(new Date(), language)}
+            <span className="inline-flex items-center rounded-full border border-beige-300 bg-white px-2.5 py-1 font-medium text-charcoal-soft tabular-nums">
+              {formatDate(new Date())}
             </span>
             {urgentKitchenCount > 0 && hasPermission('kitchen.view') && (
               <Link
@@ -709,6 +722,27 @@ export function BmsLayout() {
                             }`}
                           >
                             {langOption === 'en' ? 'EN' : 'አማርኛ'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Calendar Format */}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-charcoal-soft font-medium">Calendar</span>
+                      <div className="inline-flex rounded-full border border-beige-300 bg-cream-50 p-0.5">
+                        {(['ethiopian', 'gregorian'] as const).map((calOption) => (
+                          <button
+                            key={calOption}
+                            type="button"
+                            onClick={() => setCalendarFormat(calOption)}
+                            className={`px-2.5 h-6 rounded-full text-[11px] font-semibold transition-colors ${
+                              calendarFormat === calOption
+                                ? 'bg-green-900 text-cream-100'
+                                : 'text-charcoal-soft hover:bg-beige-100'
+                            }`}
+                          >
+                            {calOption === 'ethiopian' ? 'Ethiopian' : 'Gregorian'}
                           </button>
                         ))}
                       </div>

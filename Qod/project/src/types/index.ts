@@ -574,6 +574,23 @@ export interface WebsiteSettings {
   homeBakeryNote: string;
   featuredProductIds: string[];
   bannerText: string;
+  logoUrl?: string;
+}
+
+export interface PublicBranch {
+  id: string;
+  name: string;
+  nameAm?: string;
+  branchType: string;
+  address: string;
+  phone: string;
+  operatingHours: string;
+}
+
+export interface WebsiteBranch extends PublicBranch {
+  code: string;
+  showOnWebsite: boolean;
+  isActive: boolean;
 }
 
 export type WeekdayKey = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';

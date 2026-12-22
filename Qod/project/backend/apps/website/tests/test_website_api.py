@@ -170,3 +170,97 @@ def test_public_categories_only_include_active_categories(website_setup):
     assert "Custard" in names
     assert "Seasonal" in names
     assert "Archived" not in names
+
+
+def _make_png_bytes(width: int = 8, height: int = 8) -> bytes:
+    from io import BytesIO
+
+    from PIL import Image
+
+    buf = BytesIO()
+    Image.new("RGBA", (width, height), (24, 39, 32, 255)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+@pytest.mark.django_db
+def test_website_cms_branches_logo_and_product_uploads_enforce_rbac_and_validation(website_setup, settings, tmp_path):
+    from django.core.files.uploadedfile import SimpleUploadedFile
+
+    from apps.branches.models import Branch, BranchOperationalSettings
+
+    settings.MEDIA_ROOT = tmp_path
+
+    public = APIClient()
+    owner = _client_for(website_setup["owner"])
+    cashier = _client_for(website_setup["cashier"])
+    product = website_setup["product"]
+
+    # Branches: create two existing Branch records
+    bole = Branch.objects.create(code="BOLE", name="Bole", address="Bole Rd", phone="+251911111111", show_on_website=True)
+    BranchOperationalSettings.objects.create(branch=bole, operating_hours="8:00 AM - 8:00 PM")
+    hidden_branch = Branch.objects.create(code="HQ", name="Hidden Kitchen", show_on_website=False)
+    BranchOperationalSettings.objects.create(branch=hidden_branch, operating_hours="6:00 AM - 6:00 PM")
+
+    # Public endpoint returns only visible active branches
+    pub_branches = public.get("/api/v1/website/branches/")
+    assert pub_branches.status_code == 200
+    assert [b["name"] for b in pub_branches.json()["results"]] == ["Bole"]
+    assert pub_branches.json()["results"][0]["operating_hours"] == "8:00 AM - 8:00 PM"
+
+    # Non-authorized roles are blocked from CMS branch & logo mutations
+    assert cashier.get("/api/v1/website/manage/branches/").status_code == 403
+    assert cashier.patch(f"/api/v1/website/manage/branches/{bole.id}/", {"address": "Hacked"}, format="json").status_code == 403
+    assert public.post("/api/v1/website/settings/logo/", {}, format="multipart").status_code == 401
+    assert cashier.post("/api/v1/website/settings/logo/", {}, format="multipart").status_code == 403
+
+    # Owner edits branch info & hides/shows it on website
+    updated_branch = owner.patch(
+        f"/api/v1/website/manage/branches/{bole.id}/",
+        {"name": "Bole Cafe", "address": "Bole Medhanialem", "phone": "+251911222333", "operating_hours": "Daily 7:30 AM - 8:30 PM", "show_on_website": True},
+        format="json",
+    )
+    assert updated_branch.status_code == 200
+    assert updated_branch.json()["address"] == "Bole Medhanialem"
+    assert updated_branch.json()["operating_hours"] == "Daily 7:30 AM - 8:30 PM"
+
+    # Invalid file type rejected on logo upload
+    bad_logo = SimpleUploadedFile("evil.svg", b"<svg></svg>", content_type="image/svg+xml")
+    assert owner.post("/api/v1/website/settings/logo/", {"logo": bad_logo}, format="multipart").status_code == 400
+
+    # Valid PNG logo upload & delete
+    good_logo = SimpleUploadedFile("logo.png", _make_png_bytes(), content_type="image/png")
+    logo_resp = owner.post("/api/v1/website/settings/logo/", {"logo": good_logo}, format="multipart")
+    assert logo_resp.status_code == 200
+    assert logo_resp.json()["logo_url"].startswith("/media/website/")
+    del_logo = owner.delete("/api/v1/website/settings/logo/")
+    assert del_logo.status_code == 200
+    assert del_logo.json()["logo_url"] == ""
+
+    # Product photo upload & RBAC + invalid content rejection
+    assert cashier.post(f"/api/v1/catalog/products/{product.id}/image/", {}, format="multipart").status_code == 403
+    bad_img = SimpleUploadedFile("fake.png", b"not-a-real-image", content_type="image/png")
+    assert owner.post(f"/api/v1/catalog/products/{product.id}/image/", {"image": bad_img}, format="multipart").status_code == 400
+    good_img = SimpleUploadedFile("cake.png", _make_png_bytes(16, 12), content_type="image/png")
+    img_resp = owner.post(f"/api/v1/catalog/products/{product.id}/image/", {"image": good_img}, format="multipart")
+    assert img_resp.status_code == 200
+    assert img_resp.json()["image_url"].startswith("/media/products/")
+
+    # Public product endpoint reflects uploaded photo immediately
+    pub_prods = public.get("/api/v1/website/products/")
+    assert pub_prods.status_code == 200
+    assert pub_prods.json()["results"][0]["image_url"].startswith("/media/products/")
+
+    # Website product description editor enforces RBAC and updates description
+    assert cashier.patch(f"/api/v1/website/manage/products/{product.id}/", {"description": "No"}, format="json").status_code == 403
+    desc_resp = owner.patch(
+        f"/api/v1/website/manage/products/{product.id}/",
+        {"description": "Rich vanilla custard layered with soft sponge."},
+        format="json",
+    )
+    assert desc_resp.status_code == 200
+    assert desc_resp.json()["description"] == "Rich vanilla custard layered with soft sponge."
+
+    # Remove product photo
+    rm_img = owner.delete(f"/api/v1/catalog/products/{product.id}/image/")
+    assert rm_img.status_code == 200
+    assert rm_img.json()["image_url"] == ""

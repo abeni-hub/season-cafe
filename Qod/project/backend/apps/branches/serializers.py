@@ -50,6 +50,7 @@ class BranchSerializer(serializers.ModelSerializer):
             "manager_name",
             "manager_id",
             "is_active",
+            "show_on_website",
             "staff_count",
             "operational_settings",
             "created_at",
@@ -82,6 +83,7 @@ class BranchWriteSerializer(serializers.ModelSerializer):
             "manager_name",
             "manager_id",
             "is_active",
+            "show_on_website",
             "operational_settings",
         )
 

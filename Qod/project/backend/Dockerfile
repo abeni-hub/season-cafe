@@ -17,7 +17,8 @@ RUN DJANGO_SETTINGS_MODULE=config.settings.base \
     DJANGO_SECRET_KEY=collectstatic-build-placeholder-key-not-used-in-runtime \
     python manage.py collectstatic --noinput
 
-RUN sed -i 's/\r$//' /app/docker-entrypoint.sh \
+RUN mkdir -p /app/media \
+    && sed -i 's/\r$//' /app/docker-entrypoint.sh \
     && chmod +x /app/docker-entrypoint.sh \
     && chown -R appuser:appgroup /app
 

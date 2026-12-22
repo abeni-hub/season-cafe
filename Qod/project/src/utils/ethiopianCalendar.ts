@@ -91,11 +91,52 @@ export function ethiopianToGregorianIso(ethYear: number, ethMonth: number, ethDa
   return jdnToGregorianIso(jdn);
 }
 
+export type CalendarFormat = 'ethiopian' | 'gregorian';
+
 export function formatEthiopianDate(dateInput: Date | string, lang: 'en' | 'am' = 'en'): string {
   const eth = toEthiopianDate(dateInput);
   return lang === 'am'
     ? `${eth.monthNameAm} ${eth.day}፣ ${eth.year} ዓ.ም`
     : `${eth.monthNameEn} ${eth.day}, ${eth.year} E.C.`;
+}
+
+function parseCalendarDate(dateInput: Date | string): Date {
+  return typeof dateInput === 'string'
+    ? new Date(dateInput.length <= 10 ? `${dateInput}T12:00:00` : dateInput)
+    : dateInput;
+}
+
+export function formatCalendarDate(
+  dateInput: Date | string,
+  format: CalendarFormat = 'ethiopian',
+  lang: 'en' | 'am' = 'en'
+): string {
+  const parsed = parseCalendarDate(dateInput);
+  if (Number.isNaN(parsed.getTime())) return String(dateInput);
+  if (format === 'ethiopian') return formatEthiopianDate(parsed, lang);
+  return new Intl.DateTimeFormat(lang === 'am' ? 'am-ET' : 'en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  }).format(parsed);
+}
+
+export function formatShortCalendarDate(
+  dateInput: Date | string,
+  format: CalendarFormat = 'ethiopian',
+  lang: 'en' | 'am' = 'en'
+): string {
+  const parsed = parseCalendarDate(dateInput);
+  if (Number.isNaN(parsed.getTime())) return String(dateInput);
+  if (format === 'ethiopian') {
+    const eth = toEthiopianDate(parsed);
+    const monthLabel = lang === 'am' ? eth.monthNameAm : eth.monthNameEn.slice(0, 3);
+    return `${monthLabel} ${eth.day}`;
+  }
+  return new Intl.DateTimeFormat(lang === 'am' ? 'am-ET' : 'en-US', {
+    month: 'short',
+    day: 'numeric',
+  }).format(parsed);
 }
 
 export interface ComplianceDueInfo {

@@ -48,6 +48,8 @@ services:
       DEFAULT_FROM_EMAIL: ${DEFAULT_FROM_EMAIL:-noreply@seasoncake.example}
       GUNICORN_WORKERS: ${GUNICORN_WORKERS:-3}
       GUNICORN_THREADS: ${GUNICORN_THREADS:-2}
+    volumes:
+      - media_data:/app/media
     expose:
       - "8000"
 
@@ -60,6 +62,8 @@ services:
     restart: unless-stopped
     environment:
       BACKEND_ORIGIN: http://backend:8000
+    volumes:
+      - media_data:/usr/share/nginx/media:ro
     depends_on:
       backend:
         condition: service_healthy
@@ -68,3 +72,4 @@ services:
 
 volumes:
   postgres_data:
+  media_data:

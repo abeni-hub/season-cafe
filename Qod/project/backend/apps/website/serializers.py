@@ -2,11 +2,14 @@ from uuid import UUID
 
 from rest_framework import serializers
 
+from apps.branches.models import Branch
 from apps.catalog.models import Product, ProductCategory
 from apps.website.models import WebsiteInquiry, WebsiteSettings
 
 
 class WebsiteSettingsSerializer(serializers.ModelSerializer):
+    logo_url = serializers.SerializerMethodField()
+
     class Meta:
         model = WebsiteSettings
         fields = (
@@ -16,7 +19,12 @@ class WebsiteSettingsSerializer(serializers.ModelSerializer):
             "home_bakery_note",
             "featured_product_ids",
             "banner_text",
+            "logo_url",
         )
+        read_only_fields = ("logo_url",)
+
+    def get_logo_url(self, obj: WebsiteSettings) -> str:
+        return obj.logo.url if obj.logo else ""
 
     def validate_featured_product_ids(self, value):
         if not isinstance(value, list) or len(value) > 50:
@@ -45,9 +53,62 @@ class PublicProductCategorySerializer(serializers.ModelSerializer):
         fields = ("id", "slug", "name", "name_am", "display_order")
 
 
+class PublicBranchSerializer(serializers.ModelSerializer):
+    operating_hours = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Branch
+        fields = (
+            "id",
+            "name",
+            "name_am",
+            "branch_type",
+            "address",
+            "phone",
+            "operating_hours",
+        )
+
+    def get_operating_hours(self, obj: Branch) -> str:
+        settings_obj = getattr(obj, "operational_settings", None)
+        return (settings_obj.operating_hours or "").strip() if settings_obj else ""
+
+
+class WebsiteBranchSerializer(serializers.ModelSerializer):
+    operating_hours = serializers.CharField(required=False, allow_blank=True, max_length=120)
+
+    class Meta:
+        model = Branch
+        fields = (
+            "id",
+            "code",
+            "name",
+            "name_am",
+            "branch_type",
+            "address",
+            "phone",
+            "operating_hours",
+            "show_on_website",
+            "is_active",
+        )
+        read_only_fields = ("id", "code", "branch_type", "is_active")
+
+    def to_representation(self, instance: Branch):
+        data = super().to_representation(instance)
+        settings_obj = getattr(instance, "operational_settings", None)
+        data["operating_hours"] = (settings_obj.operating_hours or "").strip() if settings_obj else ""
+        return data
+
+
+class WebsiteProductWriteSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Product
+        fields = ("description", "visible_on_website")
+
+
 class PublicProductSerializer(serializers.ModelSerializer):
     price = serializers.SerializerMethodField()
     category = serializers.SlugRelatedField(read_only=True, slug_field="slug")
+    image_url = serializers.SerializerMethodField()
 
     class Meta:
         model = Product
@@ -56,6 +117,11 @@ class PublicProductSerializer(serializers.ModelSerializer):
     def get_price(self, obj):
         default_variant = next((variant for variant in obj.variants.all() if variant.is_default and variant.is_active), None)
         return default_variant.price_etb if default_variant else obj.base_price_etb
+
+    def get_image_url(self, obj: Product) -> str:
+        if obj.image:
+            return obj.image.url
+        return obj.image_url or ""
 
 
 class WebsiteInquirySerializer(serializers.ModelSerializer):
