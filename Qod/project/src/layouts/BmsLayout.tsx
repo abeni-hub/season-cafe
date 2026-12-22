@@ -50,7 +50,16 @@ export function BmsLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [bellOpen, setBellOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() => {
+    if (typeof window === 'undefined') return {};
+    try {
+      const saved = window.localStorage.getItem('season-cake-bms-collapsed-groups');
+      const parsed = saved ? JSON.parse(saved) : null;
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  });
   const [popupNotif, setPopupNotif] = useState<CoreNotification | null>(null);
   const [apiNotifications, setApiNotifications] = useState<CoreNotification[]>([]);
   const [notificationsLoading, setNotificationsLoading] = useState(false);
@@ -335,7 +344,17 @@ export function BmsLayout() {
   };
 
   const toggleGroup = (key: string) =>
-    setCollapsedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
+    setCollapsedGroups((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem('season-cake-bms-collapsed-groups', JSON.stringify(next));
+        } catch {
+          // Ignore storage quota or private-mode errors
+        }
+      }
+      return next;
+    });
 
   const sidebar = (
     <div className="h-full flex flex-col bg-green-900 text-cream-100">
@@ -353,26 +372,26 @@ export function BmsLayout() {
         </div>
       </div>
 
-      <nav className="flex-1 min-h-0 overflow-y-auto px-2 py-1.5 space-y-1.5" aria-label="BMS navigation">
+      <nav className="sidebar-scroll flex-1 min-h-0 overflow-y-auto px-2.5 py-2.5" aria-label="BMS navigation">
         {visibleGroups.map((group) => {
           const isCollapsed = Boolean(collapsedGroups[group.titleKey]);
           return (
-            <div key={group.titleKey}>
+            <div key={group.titleKey} className="mt-5 first:mt-0">
               <button
                 type="button"
                 onClick={() => toggleGroup(group.titleKey)}
                 aria-expanded={!isCollapsed}
-                className="w-full flex items-center justify-between px-2 py-0.5 rounded-md text-[9.5px] font-semibold uppercase tracking-[0.14em] text-cream-200/55 hover:text-cream-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-cream-100/80 transition-colors"
+                className="w-full flex items-center justify-between px-2.5 py-1 mb-2 rounded-md text-[10px] font-semibold uppercase tracking-[0.14em] text-cream-200/55 hover:text-cream-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-cream-100/80 transition-colors"
               >
                 <span>{t(group.titleKey)}</span>
                 {isCollapsed ? (
-                  <ChevronRight className="w-3 h-3 opacity-70" />
+                  <ChevronRight className="w-3.5 h-3.5 opacity-70" />
                 ) : (
-                  <ChevronDown className="w-3 h-3 opacity-70" />
+                  <ChevronDown className="w-3.5 h-3.5 opacity-70" />
                 )}
               </button>
               {!isCollapsed && (
-                <ul className="space-y-0.5 mt-0.5">
+                <ul className="space-y-1">
                   {group.items.map((item) => (
                     <li key={item.to}>
                       <NavLink
@@ -380,7 +399,7 @@ export function BmsLayout() {
                         end={item.end}
                         onClick={() => setMobileOpen(false)}
                         className={({ isActive }) =>
-                          `flex items-center gap-2 px-2.5 py-1 rounded-lg text-[12.5px] leading-4 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cream-100/80 ${
+                          `min-h-[40px] flex items-center gap-2.5 px-3 py-2 rounded-lg text-[13.5px] leading-5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cream-100/80 ${
                             isActive
                               ? 'bg-cream-100 text-green-800 font-semibold'
                               : 'text-cream-200/85 hover:bg-green-800 hover:text-cream-100'
