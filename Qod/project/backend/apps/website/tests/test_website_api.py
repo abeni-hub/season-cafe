@@ -297,3 +297,32 @@ def test_public_custom_order_creates_customer_order_and_notification(website_set
     assert resp.json()["order_reference"] == order.reference
     assert str(order.delivery_date) == "2027-01-15"
     assert Notification.objects.filter(target_id=str(order.id), target_route="/bms/orders").exists()
+
+    # Verify BMS GET /orders/customer-orders/ visibility for Owner vs Café Staff
+    bole = Branch.objects.get(code="BOL")
+    gazebo_cashier = User.objects.create_user(
+        email="gaz.cashier@seasoncake.example",
+        password="StrongPassword123!",
+        full_name="Gazebo Cashier",
+        role=UserRole.CASHIER,
+        branch=gazebo,
+    )
+    bole_cashier = User.objects.create_user(
+        email="bol.cashier@seasoncake.example",
+        password="StrongPassword123!",
+        full_name="Bole Cashier",
+        role=UserRole.CASHIER,
+        branch=bole,
+    )
+
+    owner_orders = _client_for(website_setup["owner"]).get("/api/v1/orders/customer-orders/?page_size=100")
+    assert owner_orders.status_code == 200
+    assert any(row["reference"] == order.reference for row in owner_orders.json()["results"])
+
+    gazebo_orders = _client_for(gazebo_cashier).get("/api/v1/orders/customer-orders/?page_size=100")
+    assert gazebo_orders.status_code == 200
+    assert any(row["reference"] == order.reference for row in gazebo_orders.json()["results"])
+
+    bole_orders = _client_for(bole_cashier).get("/api/v1/orders/customer-orders/?page_size=100")
+    assert bole_orders.status_code == 200
+    assert not any(row["reference"] == order.reference for row in bole_orders.json()["results"])

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useSearchParams } from 'react-router-dom';
-import { ArrowDown, ArrowUp, ClipboardList, Layers, MoreHorizontal, Plus, Printer, Receipt, Search, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ClipboardList, Layers, MoreHorizontal, Plus, Printer, Receipt, RefreshCw, Search, Trash2, X } from 'lucide-react';
 import { PageHeader, dateLabel, dateTimeLabel } from '@/components/bms/shared';
 import { Badge, Button, Card, DataTable, EmptyState, Input, Modal, Select, Tabs, useToast } from '@/components/ui';
 import { paymentMethods, selectRoleSafeOrders, useAdminStore } from '@/admin/store';
@@ -159,6 +159,10 @@ export function OrdersPage() {
   const [page, setPage] = useState(0);
   const pageSize = 10;
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+
+  useEffect(() => {
+    void reloadOrders();
+  }, [reloadOrders]);
   const [openMenu, setOpenMenu] = useState<{
     orderId: string;
     top?: number;
@@ -686,11 +690,21 @@ export function OrdersPage() {
       <PageHeader
         title={t('orders.title')}
         actions={
-          canCreate && (
-            <Button icon={<Plus className="w-4 h-4" />} onClick={() => setModalOpen(true)}>
-              {t('orders.newCustom')}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              icon={<RefreshCw className={`w-4 h-4 ${ordersLoading ? 'animate-spin' : ''}`} />}
+              onClick={() => void reloadOrders()}
+              disabled={ordersLoading}
+            >
+              {t('common.refresh', 'Refresh')}
             </Button>
-          )
+            {canCreate && (
+              <Button icon={<Plus className="w-4 h-4" />} onClick={() => setModalOpen(true)}>
+                {t('orders.newCustom')}
+              </Button>
+            )}
+          </div>
         }
       />
       {ordersError && <Card className="mb-4 p-4 text-sm text-red-800">{ordersError} <Button size="sm" variant="outline" onClick={() => void reloadOrders()}>Retry</Button></Card>}
