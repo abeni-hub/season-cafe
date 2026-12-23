@@ -546,7 +546,7 @@ export function BranchesPage() {
         }
       >
         <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Input
               label="Branch Name (EN)"
               placeholder="e.g. Kazanchis Café Branch"
@@ -560,7 +560,7 @@ export function BranchesPage() {
               onChange={(e) => setDraft({ ...draft, nameAm: e.target.value })}
             />
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Input
               label="Short Code"
               placeholder="e.g. KAZ"
@@ -583,7 +583,7 @@ export function BranchesPage() {
             value={draft.address}
             onChange={(e) => setDraft({ ...draft, address: e.target.value })}
           />
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Input
               label="Branch Manager (optional)"
               placeholder="e.g. Meron T."

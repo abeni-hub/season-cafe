@@ -689,7 +689,7 @@ export function ProductsManagePage() {
         </p>
       ) : null}
 
-      <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-5">
         {visibleProducts.map((p) => {
           const recipe = recipesByProductId.get(p.id);
           const visibleBranches =
@@ -1415,7 +1415,7 @@ export function ProductsManagePage() {
                       return (
                         <div
                           key={`${line.materialId}-${index}`}
-                          className="grid sm:grid-cols-[1fr_140px_auto] gap-2 items-center rounded-lg border border-beige-200 bg-white p-2.5"
+                          className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_140px_auto] gap-2 items-center rounded-lg border border-beige-200 bg-white p-2.5"
                         >
                           <Select
                             aria-label={`Raw material ${index + 1}`}

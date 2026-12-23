@@ -726,7 +726,7 @@ export function StaffPage() {
         </Card>
       ) : (
         <>
-          <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-3 mb-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3 mb-6">
             {BACKEND_ROLES.map((bRole) => {
               const count = users.filter((u) => u.backendRole === bRole && u.active).length;
               return (
@@ -888,7 +888,7 @@ export function StaffPage() {
             value={memberDraft.fullName}
             onChange={(e) => setMemberDraft({ ...memberDraft, fullName: e.target.value })}
           />
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Select
               label="ERP Role"
               value={memberDraft.role}
@@ -910,7 +910,7 @@ export function StaffPage() {
               onChange={(e) => setMemberDraft({ ...memberDraft, roleTitle: e.target.value })}
             />
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Input
               label="Phone (optional)"
               placeholder="+251 9..."
@@ -942,7 +942,7 @@ export function StaffPage() {
               </option>
             ))}
           </Select>
-          <div className="grid grid-cols-2 gap-3 pt-1 border-t border-beige-100">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 border-t border-beige-100">
             <Input
               label="Work Start"
               type="time"

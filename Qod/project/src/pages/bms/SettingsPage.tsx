@@ -134,7 +134,7 @@ export function SettingsPage() {
 
       <Card className="p-5 space-y-4">
         <CardHeader title="Business settings" subtitle="Company-wide defaults. Branch-specific operational settings are managed on the Branches page." />
-        <div className="grid sm:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           <Input label="Business name" value={businessName} onChange={(event) => setBusinessName(event.target.value)} disabled={!isOwner || !settings} />
           <Input label="Tagline" value={tagline} onChange={(event) => setTagline(event.target.value)} disabled={!isOwner || !settings} />
           <Input label="Currency code" value={currency} onChange={(event) => setCurrency(event.target.value)} disabled={!isOwner || !settings} maxLength={8} />
