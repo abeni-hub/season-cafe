@@ -463,6 +463,12 @@ export function OrdersPage() {
   };
 
   const primaryActionFor = (order: (typeof branchFilteredOrders)[number]) => {
+    if ((order.status === 'inquiry' || order.status === 'quoted') && canManage) {
+      return {
+        label: t('orders.confirmOrder', 'Confirm'),
+        onClick: () => requestStatusChange(order.id, 'confirmed'),
+      };
+    }
     if (order.status === 'confirmed' && canManage) {
       return {
         label: t('orders.startProduction'),
