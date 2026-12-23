@@ -3,11 +3,11 @@ from django.db import models
 
 
 class UserRole(models.TextChoices):
-    OWNER = "owner", "Superadmin / Owner"
-    MANAGER = "manager", "Manager"
-    CASHIER = "cashier", "Cashier"
-    PRODUCTION_STAFF = "production_staff", "Production Staff"
-    INVENTORY_STAFF = "inventory_staff", "Inventory Staff"
+    OWNER = "owner", "Owner"
+    MANAGER = "manager", "Café Staff (Manager)"
+    CASHIER = "cashier", "Café Staff"
+    PRODUCTION_STAFF = "production_staff", "Kitchen Staff"
+    INVENTORY_STAFF = "inventory_staff", "Kitchen Staff (Inventory)"
 
 
 ALL_PERMISSIONS: tuple[str, ...] = (

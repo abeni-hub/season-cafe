@@ -48,10 +48,8 @@ const WEEKDAYS: WeekdayKey[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
 const jsDayToKey: WeekdayKey[] = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const BACKEND_ROLES: BackendRole[] = [
   'owner',
-  'manager',
   'cashier',
   'production_staff',
-  'inventory_staff',
 ];
 
 interface AccountDraft {
@@ -896,7 +894,10 @@ export function StaffPage() {
               value={memberDraft.role}
               onChange={(e) => setMemberDraft({ ...memberDraft, role: e.target.value as BackendRole })}
             >
-              {BACKEND_ROLES.map((r) => (
+              {(BACKEND_ROLES.includes(draft.backendRole)
+                ? BACKEND_ROLES
+                : [...BACKEND_ROLES, draft.backendRole]
+              ).map((r) => (
                 <option key={r} value={r}>
                   {t(`role.${r}`)}
                 </option>
@@ -904,7 +905,7 @@ export function StaffPage() {
             </Select>
             <Input
               label="Job Title"
-              placeholder="e.g. Head Baker / Cashier"
+              placeholder="e.g. Baker / Cashier / Branch Lead"
               value={memberDraft.roleTitle}
               onChange={(e) => setMemberDraft({ ...memberDraft, roleTitle: e.target.value })}
             />
