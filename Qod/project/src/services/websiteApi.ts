@@ -34,6 +34,7 @@ interface WebsiteInquiryDto {
   phone: string;
   type: WebsiteInquiry['type'];
   message: string;
+  order_reference?: string;
   handled: boolean;
   created_at: string;
 }
@@ -65,13 +66,14 @@ const websiteBranchFromDto = (dto: WebsiteBranchDto): WebsiteBranch => ({
   isActive: Boolean(dto.is_active),
 });
 
-const inquiryFromDto = (dto: WebsiteInquiryDto): WebsiteInquiry => ({
+const inquiryFromDto = (dto: WebsiteInquiryDto): WebsiteInquiry & { orderReference?: string } => ({
   id: dto.id,
   name: dto.name,
   email: dto.email,
   phone: dto.phone || undefined,
   type: dto.type,
   message: dto.message,
+  orderReference: dto.order_reference || undefined,
   handled: dto.handled,
   createdAt: dto.created_at,
 });
@@ -133,8 +135,18 @@ export const websiteApi = {
     );
     return { id: dto.id, description: dto.description, visibleOnWebsite: dto.visible_on_website };
   },
-  async submitInquiry(input: Pick<WebsiteInquiry, 'name' | 'email' | 'phone' | 'type' | 'message'>): Promise<WebsiteInquiry> {
-    const dto = await apiClient.post<WebsiteInquiryDto>('/website/inquiries/', input, { skipAuth: true });
+  async submitInquiry(
+    input: Pick<WebsiteInquiry, 'name' | 'email' | 'phone' | 'type' | 'message'> & { branchId?: string }
+  ): Promise<WebsiteInquiry & { orderReference?: string }> {
+    const payload = {
+      name: input.name,
+      email: input.email,
+      phone: input.phone,
+      type: input.type,
+      message: input.message,
+      ...(input.branchId ? { branch_id: input.branchId } : {}),
+    };
+    const dto = await apiClient.post<WebsiteInquiryDto>('/website/inquiries/', payload, { skipAuth: true });
     return inquiryFromDto(dto);
   },
   async listInquiries(): Promise<WebsiteInquiry[]> {

@@ -272,7 +272,8 @@ def test_public_custom_order_creates_customer_order_and_notification(website_set
     from apps.core.models import Notification
     from apps.orders.models import CustomerOrder, OrderChannel, OrderStatus
 
-    Branch.objects.create(code="BOLE", name="Bole Cafe", branch_type=BranchType.CAFE_BRANCH, is_active=True)
+    Branch.objects.create(code="BOL", name="Bole Cafe", branch_type=BranchType.CAFE_BRANCH, is_active=True)
+    gazebo = Branch.objects.create(code="GAZ", name="Gazebo Branch", branch_type=BranchType.CAFE_BRANCH, is_active=True)
 
     resp = APIClient().post(
         "/api/v1/website/inquiries/",
@@ -281,15 +282,18 @@ def test_public_custom_order_creates_customer_order_and_notification(website_set
             "email": "hanna@example.com",
             "phone": "+251911223344",
             "type": "custom_cake",
-            "message": "Delivery: 2027-01-15\nOrganization: —\n\nTwo-tier vanilla wedding cake.",
+            "branch_id": str(gazebo.id),
+            "message": "Delivery: 2027-01-15\nBranch: Gazebo Branch\nOrganization: —\n\nTwo-tier vanilla wedding cake.",
         },
         format="json",
     )
     assert resp.status_code == 201
 
     order = CustomerOrder.objects.get(customer_name="Hanna Tesfaye")
+    assert order.branch_id == gazebo.id
     assert order.source_channel == OrderChannel.WEBSITE
     assert order.status == OrderStatus.INQUIRY
     assert order.reference.startswith("WEB-")
+    assert resp.json()["order_reference"] == order.reference
     assert str(order.delivery_date) == "2027-01-15"
     assert Notification.objects.filter(target_id=str(order.id), target_route="/bms/orders").exists()

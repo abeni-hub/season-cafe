@@ -230,6 +230,7 @@ class WebsiteInquiryViewSet(viewsets.ModelViewSet):
             OrderStatusHistory,
         )
 
+        requested_branch_id = serializer.validated_data.pop("branch_id", None)
         inquiry: WebsiteInquiry = serializer.save()
         order_types = {
             WebsiteInquiry.InquiryType.CUSTOM_CAKE: (OrderKind.CUSTOM, CustomOrderType.CUSTOM_CAKE),
@@ -239,15 +240,19 @@ class WebsiteInquiryViewSet(viewsets.ModelViewSet):
         }
 
         if inquiry.type in order_types:
-            branch = (
-                Branch.objects.filter(
-                    is_active=True,
-                    branch_type__in=(BranchType.CAFE_BRANCH, BranchType.COMBINED),
+            branch = None
+            if requested_branch_id:
+                branch = Branch.objects.filter(pk=requested_branch_id, is_active=True).first()
+            if branch is None:
+                branch = (
+                    Branch.objects.filter(
+                        is_active=True,
+                        branch_type__in=(BranchType.CAFE_BRANCH, BranchType.COMBINED),
+                    )
+                    .order_by("code")
+                    .first()
+                    or Branch.objects.filter(is_active=True).order_by("code").first()
                 )
-                .order_by("code")
-                .first()
-                or Branch.objects.filter(is_active=True).order_by("code").first()
-            )
             created_order = None
             if branch is not None:
                 kind, custom_type = order_types[inquiry.type]
@@ -272,6 +277,7 @@ class WebsiteInquiryViewSet(viewsets.ModelViewSet):
                     delivery_date=delivery_date,
                     notes=f"Email: {inquiry.email}\n{inquiry.message}",
                 )
+                inquiry._order_reference = created_order.reference
                 OrderStatusHistory.objects.create(
                     order=created_order,
                     event_type="website_inquiry_received",

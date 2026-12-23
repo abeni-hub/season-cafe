@@ -129,11 +129,28 @@ class WebsiteInquirySerializer(serializers.ModelSerializer):
     email = serializers.EmailField(max_length=254, trim_whitespace=True)
     phone = serializers.CharField(max_length=40, required=False, allow_blank=True, trim_whitespace=True)
     message = serializers.CharField(min_length=10, trim_whitespace=True)
+    branch_id = serializers.UUIDField(required=False, allow_null=True, write_only=True)
+    order_reference = serializers.SerializerMethodField()
 
     class Meta:
         model = WebsiteInquiry
-        fields = ("id", "name", "email", "phone", "type", "message", "handled", "created_at", "updated_at")
-        read_only_fields = ("id", "handled", "created_at", "updated_at")
+        fields = (
+            "id",
+            "name",
+            "email",
+            "phone",
+            "type",
+            "message",
+            "branch_id",
+            "order_reference",
+            "handled",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = ("id", "order_reference", "handled", "created_at", "updated_at")
+
+    def get_order_reference(self, obj: WebsiteInquiry) -> str:
+        return getattr(obj, "_order_reference", "")
 
     def validate_name(self, value):
         if not value:

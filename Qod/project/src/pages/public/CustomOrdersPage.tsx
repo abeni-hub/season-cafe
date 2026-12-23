@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useForm, SubmitHandler } from 'react-hook-form';
 import { CalendarDays, ClipboardList, Building2, PackageCheck } from 'lucide-react';
 import { motion } from 'framer-motion';
@@ -6,6 +6,7 @@ import { Input, Textarea, Select, Button, Spinner } from '@/components/ui';
 import { Reveal } from '@/components/shared/Motion';
 import { websiteApi } from '@/services/websiteApi';
 import { useToast } from '@/components/ui';
+import type { PublicBranch } from '@/types';
 
 type InquiryType = 'custom_cake' | 'corporate' | 'government' | 'bulk';
 
@@ -37,8 +38,24 @@ function CakeIcon() {
 export function CustomOrdersPage() {
   const toast = useToast();
   const [type, setType] = useState<InquiryType>('custom_cake');
+  const [branches, setBranches] = useState<PublicBranch[]>([]);
+  const [selectedBranchId, setSelectedBranchId] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [reference, setReference] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void websiteApi.listPublicBranches()
+      .then((rows) => {
+        if (!active) return;
+        setBranches(rows);
+        if (rows.length > 0) setSelectedBranchId((prev) => prev || rows[0].id);
+      })
+      .catch(() => {
+        if (active) setBranches([]);
+      });
+    return () => { active = false; };
+  }, []);
 
   const {
     register, handleSubmit, reset, formState: { errors },
@@ -47,14 +64,16 @@ export function CustomOrdersPage() {
   const onSubmit: SubmitHandler<FormValues> = async (data) => {
     setSubmitting(true);
     try {
+      const selectedBranchName = branches.find((b) => b.id === selectedBranchId)?.name;
       const saved = await websiteApi.submitInquiry({
         name: data.name,
         email: data.email,
         phone: data.phone,
         type,
-        message: `Delivery: ${data.deliveryDate}\nOrganization: ${data.organization || '—'}\n\n${data.details}`,
+        branchId: selectedBranchId || undefined,
+        message: `Delivery: ${data.deliveryDate}\nBranch: ${selectedBranchName || '—'}\nOrganization: ${data.organization || '—'}\n\n${data.details}`,
       });
-      setReference(`SC-${new Date().getFullYear()}-${saved.id.slice(-4).toUpperCase()}`);
+      setReference(saved.orderReference || `SC-${new Date().getFullYear()}-${saved.id.slice(-4).toUpperCase()}`);
       reset();
       toast.push('Your request has been received. We will respond within one working day.', 'success');
     } catch {
@@ -135,11 +154,26 @@ export function CustomOrdersPage() {
             />
           </div>
           <div className="grid sm:grid-cols-2 gap-5">
-            <Input label="Phone *" error={errors.phone?.message} {...register('phone', { required: 'A phone number helps us confirm quickly' })} placeholder="+234 ..." />
-            {type !== 'custom_cake' && (
+            <Input label="Phone *" error={errors.phone?.message} {...register('phone', { required: 'A phone number helps us confirm quickly' })} placeholder="+251 9..." />
+            {branches.length > 0 ? (
+              <Select
+                label="Branch *"
+                value={selectedBranchId}
+                onChange={(e) => setSelectedBranchId(e.target.value)}
+              >
+                {branches.map((branch) => (
+                  <option key={branch.id} value={branch.id}>
+                    {branch.name}
+                  </option>
+                ))}
+              </Select>
+            ) : type !== 'custom_cake' ? (
               <Input label="Organization / Department" {...register('organization')} placeholder="Company, ministry or association" />
-            )}
+            ) : null}
           </div>
+          {branches.length > 0 && type !== 'custom_cake' && (
+            <Input label="Organization / Department" {...register('organization')} placeholder="Company, ministry or association" />
+          )}
           <div className="grid sm:grid-cols-2 gap-5">
             <Select label="Order type *" value={type} onChange={(e) => setType(e.target.value as InquiryType)}>
               {typeOptions.map((o) => (
@@ -163,7 +197,7 @@ export function CustomOrdersPage() {
             })}
             placeholder={
               type === 'custom_cake'
-                ? 'e.g. Two-tier cake for 40 guests, vanilla and strawberry, buttercream flowers, delivery to Ikeja…'
+                ? 'e.g. Two-tier cake for 40 guests, vanilla and strawberry, buttercream flowers, delivery to Bole…'
                 : 'e.g. 300 vanilla custard cakes and 150 mocha for a staff reception on the 12th, delivery to the Secretariat…'
             }
           />
