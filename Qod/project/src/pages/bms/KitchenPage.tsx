@@ -180,7 +180,7 @@ export function BmsKitchenPage() {
             description="Customer orders sent from Point of Sale appear here. To bake daily counter stock or fulfill Café refill requests, open Production."
           />
         ) : (
-          <div className="grid md:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
             {activeQueue.map((order) => (
               <Card key={order.id} className="p-5 flex flex-col justify-between gap-4">
                 <div>
@@ -234,11 +234,11 @@ export function BmsKitchenPage() {
                 </div>
 
                 {canManage && (
-                  <div className="flex items-center justify-between pt-2 border-t border-beige-100">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-beige-100">
                     <span className="text-xs text-charcoal-muted">
                       Target: {order.prepMinutes} {t('pos.prepTime')}
                     </span>
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2">
                       {order.kitchenStatus === 'queued' && (
                         <Button
                           size="sm"

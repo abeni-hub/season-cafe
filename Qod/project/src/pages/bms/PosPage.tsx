@@ -648,13 +648,46 @@ export function PosPage() {
         <Card className="p-4 space-y-4">
           <div className="flex items-center justify-between"><h2 className="font-semibold">Sales history</h2><Button variant="outline" onClick={() => void reloadSalesHistory()}>Refresh</Button></div>
           {historyError && <p role="alert" className="text-sm text-red-700">{historyError}</p>}
-          {historyLoading ? <p className="text-sm text-charcoal-muted">Loading sales…</p> : salesHistory.length === 0 ? <p className="text-sm text-charcoal-muted">No sales found.</p> :
-            <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="text-left border-b"><th className="p-2">Receipt</th><th className="p-2">Customer</th><th className="p-2">Date</th><th className="p-2">Total</th><th className="p-2">Status</th><th className="p-2">Actions</th></tr></thead><tbody>
-              {salesHistory.map((sale) => <tr key={sale.id} className="border-b border-beige-100"><td className="p-2 font-medium">{sale.receiptNumber}</td><td className="p-2">{sale.customerName}</td><td className="p-2">{dateTimeLabel(sale.createdAt)}</td><td className="p-2">{formatEtb(sale.totalEtb)}</td><td className="p-2">{sale.status}</td><td className="p-2"><div className="flex gap-2"><Button size="sm" variant="outline" onClick={() => void viewSaleReceipt(sale)}>Receipt</Button>{hasPermission('orders.manage') && sale.status !== 'cancelled' && <><Button size="sm" variant="outline" onClick={() => { setCancelTarget(sale); setCancelReason(''); }}>Cancel</Button>{sale.refundableEtb > 0 && <Button size="sm" variant="outline" onClick={() => { setRefundTarget(sale); setRefundAmountEtb(sale.refundableEtb.toFixed(2)); setRefundReason(''); }}>Refund</Button>}</>}</div></td></tr>)}
-            </tbody></table></div>}
+          {historyLoading ? <p className="text-sm text-charcoal-muted">Loading sales…</p> : salesHistory.length === 0 ? <p className="text-sm text-charcoal-muted">No sales found.</p> : (
+            <>
+              <div className="space-y-3 md:hidden">
+                {salesHistory.map((sale) => (
+                  <div key={sale.id} className="rounded-xl border border-beige-200 bg-cream-50/40 p-3.5 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-mono text-xs font-semibold text-green-800">{sale.receiptNumber}</p>
+                        <p className="text-sm font-medium text-charcoal truncate">{sale.customerName}</p>
+                      </div>
+                      <Badge tone={sale.status === 'cancelled' ? 'neutral' : 'success'}>{sale.status}</Badge>
+                    </div>
+                    <div className="flex items-center justify-between text-xs text-charcoal-muted">
+                      <span>{dateTimeLabel(sale.createdAt)}</span>
+                      <span className="font-semibold text-charcoal tabular-nums">{formatEtb(sale.totalEtb)}</span>
+                    </div>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <Button size="sm" variant="outline" onClick={() => void viewSaleReceipt(sale)}>Receipt</Button>
+                      {hasPermission('orders.manage') && sale.status !== 'cancelled' && (
+                        <>
+                          <Button size="sm" variant="outline" onClick={() => { setCancelTarget(sale); setCancelReason(''); }}>Cancel</Button>
+                          {sale.refundableEtb > 0 && (
+                            <Button size="sm" variant="outline" onClick={() => { setRefundTarget(sale); setRefundAmountEtb(sale.refundableEtb.toFixed(2)); setRefundReason(''); }}>Refund</Button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-sm"><thead><tr className="text-left border-b"><th className="p-2">Receipt</th><th className="p-2">Customer</th><th className="p-2">Date</th><th className="p-2">Total</th><th className="p-2">Status</th><th className="p-2">Actions</th></tr></thead><tbody>
+                  {salesHistory.map((sale) => <tr key={sale.id} className="border-b border-beige-100"><td className="p-2 font-medium">{sale.receiptNumber}</td><td className="p-2">{sale.customerName}</td><td className="p-2">{dateTimeLabel(sale.createdAt)}</td><td className="p-2">{formatEtb(sale.totalEtb)}</td><td className="p-2">{sale.status}</td><td className="p-2"><div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" onClick={() => void viewSaleReceipt(sale)}>Receipt</Button>{hasPermission('orders.manage') && sale.status !== 'cancelled' && <><Button size="sm" variant="outline" onClick={() => { setCancelTarget(sale); setCancelReason(''); }}>Cancel</Button>{sale.refundableEtb > 0 && <Button size="sm" variant="outline" onClick={() => { setRefundTarget(sale); setRefundAmountEtb(sale.refundableEtb.toFixed(2)); setRefundReason(''); }}>Refund</Button>}</>}</div></td></tr>)}
+                </tbody></table>
+              </div>
+            </>
+          )}
         </Card>
       ) : activeTab === 'sale' ? (
-        <div className="grid lg:grid-cols-[1fr_380px] gap-5 xl:gap-6 items-start pb-20 lg:pb-0">
+        <div className="grid lg:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_380px] gap-5 xl:gap-6 items-start pb-24 lg:pb-0">
           <div>
             {/* Search + Branch toolbar */}
             <div className="flex flex-col sm:flex-row sm:items-center gap-3 mb-3">
@@ -733,7 +766,7 @@ export function PosPage() {
                   <strong>Dispatches</strong>.
                 </div>
               )}
-            <div className="grid sm:grid-cols-2 md:grid-cols-3 gap-4">
+            <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3 gap-3 sm:gap-4">
               {filteredProducts.map((p) => {
                 const shelfStock = stockAtSelected(p.id);
                 const otherStock = stockAtOther(p.id);
@@ -849,7 +882,7 @@ export function PosPage() {
                 : 'hidden lg:sticky lg:top-16 lg:block'
             }
           >
-          <Card className={`flex max-h-[calc(100vh-6rem)] flex-col overflow-hidden p-4 sm:p-5 border-beige-200 shadow-card ${mobileCartOpen ? 'max-h-[90dvh] rounded-b-none' : ''}`}>
+          <Card className={`flex flex-col overflow-hidden p-4 sm:p-5 border-beige-200 shadow-card ${mobileCartOpen ? 'max-h-[90dvh] rounded-b-none' : 'max-h-[calc(100dvh-6rem)]'}`}>
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto thin-scroll pr-0.5">
             <div className="flex items-start justify-between border-b border-beige-200 pb-3">
               <div className="min-w-0">
@@ -870,7 +903,7 @@ export function PosPage() {
                   type="button"
                   disabled={cartBusy}
                   onClick={clearCurrentCart}
-                  className="text-xs text-charcoal-muted hover:text-terra-600 inline-flex items-center gap-1 disabled:opacity-40"
+                  className="min-h-[44px] px-2 -mr-2 text-xs text-charcoal-muted hover:text-terra-600 inline-flex items-center gap-1 disabled:opacity-40"
                 >
                   <Trash2 className="w-3.5 h-3.5" /> Clear
                 </button>
@@ -991,13 +1024,13 @@ export function PosPage() {
               <p className="text-xs font-semibold uppercase tracking-wider text-charcoal-muted mb-2">
                 {t('pos.discount')}
               </p>
-              <div className="grid grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {[0, 5, 10].map((pct) => (
                   <button
                     key={pct}
                     type="button"
                     onClick={() => setDiscountPercent(pct)}
-                    className={`h-9 rounded-lg border text-xs font-semibold transition-colors ${
+                    className={`h-11 min-h-[44px] rounded-lg border text-xs font-semibold transition-colors ${
                       discountPercent === pct
                         ? 'bg-green-900 text-cream-100 border-green-900'
                         : 'bg-white text-charcoal-soft border-beige-300 hover:bg-beige-100'
@@ -1018,7 +1051,7 @@ export function PosPage() {
                   }
                   disabled={!isOwner && discountPercent > 10}
                   aria-label={t('pos.customDiscount')}
-                  className="h-9 rounded-lg border border-beige-300 px-2 text-xs text-center bg-white"
+                  className="h-11 min-h-[44px] rounded-lg border border-beige-300 px-2 text-xs text-center bg-white"
                 />
               </div>
               <p className="mt-1.5 text-[11px] text-charcoal-muted leading-snug">

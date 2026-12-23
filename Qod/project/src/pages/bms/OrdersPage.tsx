@@ -860,7 +860,7 @@ export function OrdersPage() {
                                 event.stopPropagation();
                                 toggleOrderMenu(order.id, event.currentTarget);
                               }}
-                              className="flex h-8 w-8 items-center justify-center rounded-lg text-charcoal-muted hover:bg-beige-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700"
+                              className="flex h-11 w-11 items-center justify-center rounded-lg text-charcoal-muted hover:bg-beige-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700"
                             >
                               <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
                             </button>
@@ -1009,7 +1009,7 @@ export function OrdersPage() {
                                 event.stopPropagation();
                                 toggleOrderMenu(order.id, event.currentTarget);
                               }}
-                              className="mx-auto flex h-8 w-8 items-center justify-center rounded-lg text-charcoal-muted hover:bg-beige-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700"
+                              className="mx-auto flex h-11 w-11 items-center justify-center rounded-lg text-charcoal-muted hover:bg-beige-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700"
                             >
                               <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
                             </button>
@@ -1108,8 +1108,58 @@ export function OrdersPage() {
               description={t('orders.noSalesDesc')}
             />
           ) : (
-            <Card className="overflow-hidden border-beige-200">
-              <DataTable label={t('orders.tabSales')} minWidth={1010}>
+            <>
+              <div className="space-y-3 md:hidden">
+                {pagedSales.map((sale) => {
+                  const balanceCents = Math.max(0, sale.totalCents - sale.paidCents);
+                  const ethiopianDate = toEthiopianDate(sale.createdAt);
+                  const methodLabel = t(`payment.${sale.paymentMethod ?? 'cash'}`);
+                  return (
+                    <Card
+                      key={sale.id}
+                      className="p-4 border-beige-200 cursor-pointer hover:border-green-300"
+                    >
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setSelectedOrderId(sale.id)}
+                        onKeyDown={(event) => {
+                          if (event.target instanceof HTMLElement && event.target.closest('button, a')) return;
+                          if (event.key === 'Enter' || event.key === ' ') {
+                            event.preventDefault();
+                            setSelectedOrderId(sale.id);
+                          }
+                        }}
+                        className="space-y-2 focus:outline-none"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="font-mono text-xs font-semibold text-green-800">{sale.reference}</p>
+                            <p className="text-sm font-semibold text-charcoal truncate">{sale.customerName}</p>
+                          </div>
+                          <span className="font-semibold text-sm text-green-800 tabular-nums shrink-0">
+                            {formatMoney(sale.totalCents)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-beige-100 text-xs text-charcoal-muted">
+                          <span>{methodLabel}</span>
+                          <span>
+                            {ethiopianDate.day} {language === 'am' ? ethiopianDate.monthNameAm : ethiopianDate.monthNameEn}
+                          </span>
+                        </div>
+                        {balanceCents > 0 && (
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-red-700 font-semibold tabular-nums">Due: {formatMoney(balanceCents)}</span>
+                          </div>
+                        )}
+                      </div>
+                    </Card>
+                  );
+                })}
+              </div>
+
+              <Card className="hidden md:block overflow-hidden border-beige-200">
+                <DataTable label={t('orders.tabSales')} minWidth={1010} allowPageScroll>
                 <colgroup>
                   <col style={{ width: 110 }} />
                   <col style={{ width: 180 }} />
@@ -1190,12 +1240,12 @@ export function OrdersPage() {
                         <td className="whitespace-nowrap px-4 py-0 text-right text-xs font-semibold tabular-nums text-green-800">
                           {formatMoney(sale.totalCents)}
                         </td>
-                        <td className="sticky right-0 z-10 bg-white px-4 py-0 text-center shadow-[-8px_0_10px_-10px_rgba(55,43,31,0.45)] group-hover:bg-cream-50">
-                          <details className="group relative" onClick={(event) => event.stopPropagation()}>
+                        <td className="sticky right-0 z-10 bg-white px-4 py-0 text-center shadow-[-8px_0_10px_-10px_rgba(55,43,31,0.45)]">
+                          <details className="relative" onClick={(event) => event.stopPropagation()}>
                             <summary
                               aria-label={t('orders.rowActions')}
                               title={t('orders.rowActions')}
-                              className="mx-auto flex h-7 w-7 cursor-pointer list-none items-center justify-center rounded text-charcoal-muted hover:bg-beige-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700 [&::-webkit-details-marker]:hidden"
+                              className="mx-auto flex h-11 w-11 cursor-pointer list-none items-center justify-center rounded-lg text-charcoal-muted hover:bg-beige-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700 [&::-webkit-details-marker]:hidden"
                             >
                               <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
                             </summary>
@@ -1246,6 +1296,7 @@ export function OrdersPage() {
                 </tbody>
               </DataTable>
             </Card>
+            </>
           )}
           {filteredSales.length > 0 && (
             <div className="flex items-center justify-between gap-3 text-sm">
@@ -1279,9 +1330,9 @@ export function OrdersPage() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="order-drawer-title"
-            className="relative flex h-full w-full max-w-xl flex-col overflow-y-auto bg-white shadow-lift"
+            className="relative flex h-dvh w-full max-w-xl flex-col overflow-y-auto bg-white shadow-lift"
           >
-            <header className="flex items-start justify-between border-b border-beige-200 px-6 py-5">
+            <header className="flex items-start justify-between gap-3 border-b border-beige-200 px-4 sm:px-6 py-4 sm:py-5">
               <div>
                 <h2 id="order-drawer-title" className="font-display text-xl font-semibold text-charcoal">{selectedOrder.reference}</h2>
                 <p className="mt-1 text-sm text-charcoal-muted">{selectedOrder.customerName}</p>
