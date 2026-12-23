@@ -8,12 +8,12 @@ interface Props {
 
 export function PageHeader({ title, subtitle, actions }: Props) {
   return (
-    <div className="flex flex-wrap items-end justify-between gap-4 mb-6">
-      <div>
+    <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-end sm:justify-between gap-3 mb-6">
+      <div className="min-w-0">
         <h1 className="font-display text-2xl sm:text-display-md font-semibold text-charcoal">{title}</h1>
         {subtitle && <p className="mt-1 text-sm text-charcoal-muted max-w-2xl">{subtitle}</p>}
       </div>
-      {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
   );
 }

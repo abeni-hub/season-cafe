@@ -13,7 +13,7 @@ export function DataTable({ children, label, minWidth, allowPageScroll = false }
       role="region"
       aria-label={label}
       tabIndex={0}
-      className={`${allowPageScroll ? 'overflow-x-auto' : 'max-h-[70vh] overflow-x-auto overflow-y-auto'} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700`}
+      className={`w-full max-w-full ${allowPageScroll ? 'overflow-x-auto' : 'max-h-[70vh] overflow-x-auto overflow-y-auto'} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700`}
     >
       <table className="w-full table-fixed text-sm" style={{ minWidth }}>
         {children}

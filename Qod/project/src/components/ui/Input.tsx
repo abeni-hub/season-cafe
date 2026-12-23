@@ -20,7 +20,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
         <input
           ref={ref}
           id={inputId}
-          className={`w-full h-10 px-3.5 rounded-lg border bg-white text-sm text-charcoal placeholder:text-charcoal-muted/60 transition-colors focus:outline-none focus:ring-2 focus:ring-green-500/40 focus:border-green-500 ${
+          className={`w-full h-11 min-h-[44px] px-3.5 rounded-lg border bg-white text-sm text-charcoal placeholder:text-charcoal-muted/60 transition-colors focus:outline-none focus:ring-2 focus:ring-green-500/40 focus:border-green-500 ${
             error ? 'border-red-500' : 'border-beige-300'
           }`}
           {...props}
@@ -52,7 +52,7 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
         <textarea
           ref={ref}
           id={inputId}
-          className={`w-full px-3.5 py-2.5 rounded-lg border bg-white text-sm text-charcoal placeholder:text-charcoal-muted/60 transition-colors focus:outline-none focus:ring-2 focus:ring-green-500/40 focus:border-green-500 ${
+          className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-lg border bg-white text-sm text-charcoal placeholder:text-charcoal-muted/60 transition-colors focus:outline-none focus:ring-2 focus:ring-green-500/40 focus:border-green-500 ${
             error ? 'border-red-500' : 'border-beige-300'
           }`}
           {...props}
@@ -83,7 +83,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
         <select
           ref={ref}
           id={inputId}
-          className={`w-full h-10 px-3 rounded-lg border bg-white text-sm text-charcoal transition-colors focus:outline-none focus:ring-2 focus:ring-green-500/40 focus:border-green-500 ${
+          className={`w-full h-11 min-h-[44px] px-3 rounded-lg border bg-white text-sm text-charcoal transition-colors focus:outline-none focus:ring-2 focus:ring-green-500/40 focus:border-green-500 ${
             error ? 'border-red-500' : 'border-beige-300'
           }`}
           {...props}

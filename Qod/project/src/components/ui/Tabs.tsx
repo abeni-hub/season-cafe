@@ -8,22 +8,25 @@ export function Tabs({
   onChange: (id: string) => void;
 }) {
   return (
-    <div className="flex gap-1 border-b border-beige-200" role="tablist">
-      {tabs.map((t) => (
-        <button
-          key={t.id}
-          role="tab"
-          aria-selected={active === t.id}
-          onClick={() => onChange(t.id)}
-          className={`px-4 py-2.5 text-sm font-medium border-b-2 -mb-px transition-colors ${
-            active === t.id
-              ? 'border-green-600 text-green-700'
-              : 'border-transparent text-charcoal-muted hover:text-charcoal'
-          }`}
-        >
-          {t.label}
-        </button>
-      ))}
+    <div className="w-full max-w-full overflow-x-auto thin-scroll border-b border-beige-200" role="tablist">
+      <div className="inline-flex min-w-full gap-1">
+        {tabs.map((t) => (
+          <button
+            type="button"
+            key={t.id}
+            role="tab"
+            aria-selected={active === t.id}
+            onClick={() => onChange(t.id)}
+            className={`min-h-[44px] px-4 py-2.5 text-sm font-medium whitespace-nowrap shrink-0 border-b-2 -mb-px transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-green-700 ${
+              active === t.id
+                ? 'border-green-600 text-green-700'
+                : 'border-transparent text-charcoal-muted hover:text-charcoal'
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }

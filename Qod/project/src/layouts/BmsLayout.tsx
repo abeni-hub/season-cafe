@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { NavLink, Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   Activity,
@@ -51,6 +52,12 @@ export function BmsLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [bellOpen, setBellOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [railTooltip, setRailTooltip] = useState<{ label: string; top: number; left: number } | null>(null);
+  const [popoverPos, setPopoverPos] = useState<{ top: number; right: number } | null>(null);
+  const bellButtonRef = useRef<HTMLButtonElement>(null);
+  const profileButtonRef = useRef<HTMLButtonElement>(null);
+  const bellPopoverRef = useRef<HTMLDivElement>(null);
+  const profilePopoverRef = useRef<HTMLDivElement>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() => {
     if (typeof window === 'undefined') return {};
     try {
@@ -73,12 +80,24 @@ export function BmsLayout() {
   const lastNotifScope = useRef<string | undefined>(undefined);
   const headerControlsRef = useRef<HTMLDivElement>(null);
 
+  const openAnchoredPopover = (el: HTMLElement | null) => {
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    setPopoverPos({
+      top: Math.min(rect.bottom + 8, window.innerHeight - 120),
+      right: Math.max(8, window.innerWidth - rect.right),
+    });
+  };
+
   useEffect(() => {
+    if (!bellOpen && !profileOpen) return;
     const handleOutside = (e: MouseEvent) => {
-      if (headerControlsRef.current && !headerControlsRef.current.contains(e.target as Node)) {
-        setBellOpen(false);
-        setProfileOpen(false);
-      }
+      const target = e.target as Node;
+      if (headerControlsRef.current?.contains(target)) return;
+      if (bellPopoverRef.current?.contains(target)) return;
+      if (profilePopoverRef.current?.contains(target)) return;
+      setBellOpen(false);
+      setProfileOpen(false);
     };
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -86,13 +105,19 @@ export function BmsLayout() {
         setProfileOpen(false);
       }
     };
+    const handleScrollOrResize = () => {
+      setBellOpen(false);
+      setProfileOpen(false);
+    };
     document.addEventListener('mousedown', handleOutside);
     document.addEventListener('keydown', handleKey);
+    window.addEventListener('resize', handleScrollOrResize);
     return () => {
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('keydown', handleKey);
+      window.removeEventListener('resize', handleScrollOrResize);
     };
-  }, []);
+  }, [bellOpen, profileOpen]);
 
   const location = useLocation();
   const navigate = useNavigate();
@@ -358,158 +383,262 @@ export function BmsLayout() {
       return next;
     });
 
-  const sidebar = (
-    <div className="h-full flex flex-col bg-green-900 text-cream-100">
-      <div className="h-12 flex items-center gap-2.5 px-3.5 border-b border-green-800 shrink-0">
-        <span className="w-7 h-7 rounded-full bg-cream-100 overflow-hidden flex items-center justify-center shrink-0">
-          <BrandLogo className="w-full h-full" />
-        </span>
-        <div className="min-w-0">
-          <p className="font-display text-sm font-semibold text-cream-100 leading-tight truncate">
-            {t('brand.name').toUpperCase()}
-          </p>
-          <p className="text-[9.5px] uppercase tracking-[0.16em] text-cream-200/60 truncate">
-            {t('brand.portal')}
-          </p>
+  const renderSidebar = (mode: 'full' | 'rail') => {
+    const isRail = mode === 'rail';
+    return (
+      <div className="h-full flex flex-col bg-green-900 text-cream-100">
+        <div
+          className={`h-12 flex items-center border-b border-green-800 shrink-0 ${
+            isRail ? 'justify-center px-2' : 'gap-2.5 px-3.5'
+          }`}
+        >
+          <span className="w-7 h-7 rounded-full bg-cream-100 overflow-hidden flex items-center justify-center shrink-0">
+            <BrandLogo className="w-full h-full" />
+          </span>
+          {!isRail && (
+            <div className="min-w-0">
+              <p className="font-display text-sm font-semibold text-cream-100 leading-tight truncate">
+                {t('brand.name').toUpperCase()}
+              </p>
+              <p className="text-[9.5px] uppercase tracking-[0.16em] text-cream-200/60 truncate">
+                {t('brand.portal')}
+              </p>
+            </div>
+          )}
         </div>
-      </div>
 
-      <nav className="sidebar-scroll flex-1 min-h-0 overflow-y-auto px-2.5 py-2.5" aria-label="BMS navigation">
-        {visibleGroups.map((group) => {
-          const isCollapsed = Boolean(collapsedGroups[group.titleKey]);
-          return (
-            <div key={group.titleKey} className="mt-5 first:mt-0">
-              <button
-                type="button"
-                onClick={() => toggleGroup(group.titleKey)}
-                aria-expanded={!isCollapsed}
-                className="w-full flex items-center justify-between px-2.5 py-1 mb-2 rounded-md text-[10px] font-semibold uppercase tracking-[0.14em] text-cream-200/55 hover:text-cream-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-cream-100/80 transition-colors"
-              >
-                <span>{t(group.titleKey)}</span>
-                {isCollapsed ? (
-                  <ChevronRight className="w-3.5 h-3.5 opacity-70" />
+        <nav className={`sidebar-scroll flex-1 min-h-0 overflow-y-auto py-2.5 ${isRail ? 'px-1.5' : 'px-2.5'}`} aria-label="BMS navigation">
+          {visibleGroups.map((group) => {
+            const isCollapsed = !isRail && Boolean(collapsedGroups[group.titleKey]);
+            return (
+              <div key={group.titleKey} className={isRail ? 'mt-3 first:mt-0' : 'mt-5 first:mt-0'}>
+                {isRail ? (
+                  <div className="mx-2 mb-2 border-t border-green-800 first:hidden" aria-hidden="true" />
                 ) : (
-                  <ChevronDown className="w-3.5 h-3.5 opacity-70" />
+                  <button
+                    type="button"
+                    onClick={() => toggleGroup(group.titleKey)}
+                    aria-expanded={!isCollapsed}
+                    className="w-full flex items-center justify-between px-2.5 py-1.5 mb-1.5 rounded-md text-[10px] font-semibold uppercase tracking-[0.14em] text-cream-200/55 hover:text-cream-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-cream-100/80 transition-colors"
+                  >
+                    <span>{t(group.titleKey)}</span>
+                    {isCollapsed ? (
+                      <ChevronRight className="w-3.5 h-3.5 opacity-70" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 opacity-70" />
+                    )}
+                  </button>
                 )}
-              </button>
-              {!isCollapsed && (
-                <ul className="space-y-1">
-                  {group.items.map((item) => (
-                    <li key={item.to}>
-                      <NavLink
-                        to={item.to}
-                        end={item.end}
-                        onClick={() => setMobileOpen(false)}
-                        className={({ isActive }) =>
-                          `min-h-[40px] flex items-center gap-2.5 px-3 py-2 rounded-lg text-[13.5px] leading-5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cream-100/80 ${
-                            isActive
-                              ? 'bg-cream-100 text-green-800 font-semibold'
-                              : 'text-cream-200/85 hover:bg-green-800 hover:text-cream-100'
-                          }`
-                        }
-                      >
-                        {item.icon}
-                        <span className="flex-1 truncate">{t(item.labelKey)}</span>
-                        {typeof item.badge === 'number' && item.badge > 0 && (
-                          <span
-                            title={item.badgeTooltip}
-                            aria-label={item.badgeTooltip ? `${item.badge} — ${item.badgeTooltip}` : String(item.badge)}
-                            className="relative group/badge ml-auto inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-amber-500 text-white text-[11px] font-semibold cursor-help shrink-0"
+                {!isCollapsed && (
+                  <ul className="space-y-1">
+                    {group.items.map((item) => {
+                      const label = t(item.labelKey);
+                      const tooltipText =
+                        typeof item.badge === 'number' && item.badge > 0
+                          ? item.badgeTooltip
+                            ? `${label} (${item.badge} — ${item.badgeTooltip})`
+                            : `${label} (${item.badge})`
+                          : label;
+                      return (
+                        <li key={item.to}>
+                          <NavLink
+                            to={item.to}
+                            end={item.end}
+                            title={isRail ? tooltipText : undefined}
+                            aria-label={isRail ? tooltipText : undefined}
+                            onClick={() => {
+                              setMobileOpen(false);
+                              setRailTooltip(null);
+                            }}
+                            onMouseEnter={
+                              isRail
+                                ? (e) => {
+                                    const rect = e.currentTarget.getBoundingClientRect();
+                                    setRailTooltip({ label: tooltipText, top: rect.top + rect.height / 2, left: rect.right + 10 });
+                                  }
+                                : undefined
+                            }
+                            onMouseLeave={isRail ? () => setRailTooltip(null) : undefined}
+                            onFocus={
+                              isRail
+                                ? (e) => {
+                                    const rect = e.currentTarget.getBoundingClientRect();
+                                    setRailTooltip({ label: tooltipText, top: rect.top + rect.height / 2, left: rect.right + 10 });
+                                  }
+                                : undefined
+                            }
+                            onBlur={isRail ? () => setRailTooltip(null) : undefined}
+                            className={({ isActive }) =>
+                              `relative min-h-[44px] flex items-center rounded-lg text-[13.5px] leading-5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cream-100/80 ${
+                                isRail ? 'justify-center px-0' : 'gap-2.5 px-3 py-2'
+                              } ${
+                                isActive
+                                  ? 'bg-cream-100 text-green-800 font-semibold'
+                                  : 'text-cream-200/85 hover:bg-green-800 hover:text-cream-100'
+                              }`
+                            }
                           >
-                            {item.badge}
-                            {item.badgeTooltip && (
+                            {item.icon}
+                            {!isRail && <span className="flex-1 truncate">{label}</span>}
+                            {typeof item.badge === 'number' && item.badge > 0 && (
                               <span
-                                role="tooltip"
-                                className="pointer-events-none opacity-0 group-hover/badge:opacity-100 transition-opacity fixed lg:absolute lg:left-full lg:top-1/2 lg:-translate-y-1/2 lg:ml-2 z-50 w-48 rounded-lg bg-charcoal text-cream-100 px-2.5 py-1.5 text-[11px] font-normal leading-snug shadow-lift"
+                                title={item.badgeTooltip}
+                                aria-label={item.badgeTooltip ? `${item.badge} — ${item.badgeTooltip}` : String(item.badge)}
+                                className={
+                                  isRail
+                                    ? 'absolute top-1 right-1 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-white text-[10px] font-semibold leading-none'
+                                    : 'ml-auto inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-amber-500 text-white text-[11px] font-semibold shrink-0'
+                                }
                               >
-                                {item.badgeTooltip}
+                                {item.badge}
                               </span>
                             )}
-                          </span>
-                        )}
-                      </NavLink>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          );
-        })}
-      </nav>
+                          </NavLink>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            );
+          })}
+        </nav>
 
-      <div className="px-2.5 py-2 border-t border-green-800 space-y-1.5 shrink-0">
-        <div className="flex items-center gap-2 px-1">
-          <span className="w-6 h-6 rounded-full bg-green-800 text-cream-100 flex items-center justify-center shrink-0">
-            <User className="w-3.5 h-3.5" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <p className="text-[11px] font-semibold text-cream-100 leading-tight truncate">
-              {currentUser?.fullName || roleLabel}
-            </p>
-            <p className="text-[10px] text-cream-200/65 leading-tight truncate">{roleLabel}</p>
-          </div>
-        </div>
-        <div className="grid grid-cols-2 gap-1">
-          <Link
-            to="/"
-            title={t('brand.viewWebsite')}
-            className="flex items-center justify-center gap-1.5 px-2 py-1 rounded-lg bg-green-800/50 text-[11px] font-medium text-cream-200/90 hover:bg-green-800 hover:text-cream-100 transition-colors truncate"
-          >
-            <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">Website</span>
-          </Link>
-          <button
-            type="button"
-            onClick={handleSignOut}
-            className="flex items-center justify-center gap-1.5 px-2 py-1 rounded-lg bg-green-800/50 text-[11px] font-medium text-cream-200/90 hover:bg-green-800 hover:text-cream-100 transition-colors truncate"
-          >
-            <LogOut className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">{t('action.signOut')}</span>
-          </button>
+        <div className={`py-2 border-t border-green-800 space-y-1.5 shrink-0 ${isRail ? 'px-1.5' : 'px-2.5'}`}>
+          {isRail ? (
+            <div className="flex flex-col items-center gap-1">
+              <span
+                title={`${currentUser?.fullName || roleLabel} (${roleLabel})`}
+                className="w-10 h-10 rounded-full bg-green-800 text-cream-100 flex items-center justify-center shrink-0"
+              >
+                <User className="w-4 h-4" />
+              </span>
+              <Link
+                to="/"
+                title={t('brand.viewWebsite')}
+                aria-label={t('brand.viewWebsite')}
+                onMouseEnter={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  setRailTooltip({ label: t('brand.viewWebsite'), top: rect.top + rect.height / 2, left: rect.right + 10 });
+                }}
+                onMouseLeave={() => setRailTooltip(null)}
+                className="w-11 h-11 flex items-center justify-center rounded-lg bg-green-800/50 text-cream-200/90 hover:bg-green-800 hover:text-cream-100 transition-colors"
+              >
+                <ExternalLink className="w-4 h-4 shrink-0" />
+              </Link>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                title={t('action.signOut')}
+                aria-label={t('action.signOut')}
+                onMouseEnter={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  setRailTooltip({ label: t('action.signOut'), top: rect.top + rect.height / 2, left: rect.right + 10 });
+                }}
+                onMouseLeave={() => setRailTooltip(null)}
+                className="w-11 h-11 flex items-center justify-center rounded-lg bg-green-800/50 text-cream-200/90 hover:bg-green-800 hover:text-cream-100 transition-colors"
+              >
+                <LogOut className="w-4 h-4 shrink-0" />
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="flex items-center gap-2 px-1">
+                <span className="w-6 h-6 rounded-full bg-green-800 text-cream-100 flex items-center justify-center shrink-0">
+                  <User className="w-3.5 h-3.5" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="text-[11px] font-semibold text-cream-100 leading-tight truncate">
+                    {currentUser?.fullName || roleLabel}
+                  </p>
+                  <p className="text-[10px] text-cream-200/65 leading-tight truncate">{roleLabel}</p>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <Link
+                  to="/"
+                  title={t('brand.viewWebsite')}
+                  className="min-h-[40px] flex items-center justify-center gap-1.5 px-2 py-1 rounded-lg bg-green-800/50 text-[11px] font-medium text-cream-200/90 hover:bg-green-800 hover:text-cream-100 transition-colors truncate"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Website</span>
+                </Link>
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  className="min-h-[40px] flex items-center justify-center gap-1.5 px-2 py-1 rounded-lg bg-green-800/50 text-[11px] font-medium text-cream-200/90 hover:bg-green-800 hover:text-cream-100 transition-colors truncate"
+                >
+                  <LogOut className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{t('action.signOut')}</span>
+                </button>
+              </div>
+            </>
+          )}
         </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <div className="h-dvh w-full bg-cream-50 flex overflow-hidden">
-      {/* Desktop sidebar */}
-      <aside className="hidden lg:block w-64 shrink-0 h-full overflow-hidden">{sidebar}</aside>
+      {/* Tablet landscape icon rail (1024px - 1279px) */}
+      <aside className="hidden lg:block xl:hidden w-16 shrink-0 h-full overflow-hidden">
+        {renderSidebar('rail')}
+      </aside>
 
-      {/* Mobile sidebar */}
+      {/* Desktop sidebar (>= 1280px) */}
+      <aside className="hidden xl:block w-64 shrink-0 h-full overflow-hidden">
+        {renderSidebar('full')}
+      </aside>
+
+      {/* Mobile & tablet portrait drawer (< 1024px) */}
       {mobileOpen && (
         <div className="lg:hidden fixed inset-0 z-50">
           <div className="absolute inset-0 bg-charcoal/50" onClick={() => setMobileOpen(false)} />
-          <aside className="relative z-10 h-full w-72 animate-fade-up">{sidebar}</aside>
+          <aside className="relative z-10 h-full w-72 max-w-[85vw] animate-fade-up">
+            {renderSidebar('full')}
+          </aside>
         </div>
+      )}
+
+      {/* Portaled tooltip for tablet landscape icon rail */}
+      {railTooltip && typeof document !== 'undefined' && createPortal(
+        <div
+          role="tooltip"
+          style={{ top: railTooltip.top, left: railTooltip.left, transform: 'translateY(-50%)' }}
+          className="fixed z-[80] pointer-events-none whitespace-nowrap rounded-lg bg-charcoal text-cream-100 px-2.5 py-1.5 text-xs font-medium shadow-lift"
+        >
+          {railTooltip.label}
+        </div>,
+        document.body
       )}
 
       <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
         {/* Mobile header bar */}
-        <header className="lg:hidden shrink-0 z-40 h-14 bg-green-900 text-cream-100 flex items-center justify-between px-4">
+        <header className="lg:hidden shrink-0 z-40 h-14 bg-green-900 text-cream-100 flex items-center justify-between px-3">
           <button
             type="button"
             onClick={() => setMobileOpen(true)}
             aria-label="Open menu"
-            className="p-2 -ml-2 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-cream-100"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-cream-100"
           >
             {mobileOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
           </button>
-          <span className="font-display text-base font-semibold">{t('brand.name')}</span>
+          <span className="font-display text-base font-semibold truncate">{t('brand.name')}</span>
           <Link
             to="/"
             aria-label={t('brand.viewWebsite')}
-            className="p-2 -mr-2 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-cream-100"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-cream-100"
           >
             <ExternalLink className="w-5 h-5" />
           </Link>
         </header>
 
         {/* Top utility bar: keep Branch selector, Ethiopian date, and Notifications visible; preferences tucked into Profile/Settings menu */}
-        <div className="shrink-0 z-30 bg-cream-50/95 backdrop-blur border-b border-beige-200 px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <div className="inline-flex items-center gap-1.5 rounded-full border border-beige-300 bg-white px-2.5 py-1 font-medium text-charcoal-soft">
-              <span className="w-1.5 h-1.5 rounded-full bg-green-600" />
+        <div className="shrink-0 z-30 bg-cream-50/95 backdrop-blur border-b border-beige-200 px-3 sm:px-6 lg:px-8 py-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 text-xs min-w-0">
+            <div className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-beige-300 bg-white px-3 font-medium text-charcoal-soft max-w-full">
+              <span className="w-1.5 h-1.5 rounded-full bg-green-600 shrink-0" />
               <select
                 id="active-branch"
                 name="activeBranch"
@@ -519,7 +648,7 @@ export function BmsLayout() {
                   if (canSwitchBranch) setActiveBranch(e.target.value);
                 }}
                 disabled={!canSwitchBranch}
-                className="bg-transparent text-xs font-medium text-charcoal focus:outline-none cursor-pointer disabled:cursor-not-allowed"
+                className="bg-transparent text-xs font-medium text-charcoal focus:outline-none cursor-pointer disabled:cursor-not-allowed min-h-[40px] max-w-[180px] sm:max-w-none truncate"
               >
                 {canSwitchBranch && (
                   <option value="all">
@@ -533,13 +662,13 @@ export function BmsLayout() {
                 ))}
               </select>
             </div>
-            <span className="inline-flex items-center rounded-full border border-beige-300 bg-white px-2.5 py-1 font-medium text-charcoal-soft tabular-nums">
+            <span className="hidden sm:inline-flex min-h-[44px] items-center rounded-full border border-beige-300 bg-white px-3 font-medium text-charcoal-soft tabular-nums">
               {formatDate(new Date())}
             </span>
             {urgentKitchenCount > 0 && hasPermission('kitchen.view') && (
               <Link
                 to="/bms/kitchen"
-                className="inline-flex items-center gap-1 rounded-full bg-red-50 border border-red-200 px-2.5 py-1 font-semibold text-red-700 hover:bg-red-100 transition-colors"
+                className="inline-flex min-h-[44px] items-center gap-1 rounded-full bg-red-50 border border-red-200 px-3 font-semibold text-red-700 hover:bg-red-100 transition-colors"
               >
                 <AlertTriangle className="w-3.5 h-3.5" />
                 {t('urgency.urgent')}: {urgentKitchenCount}
@@ -547,20 +676,26 @@ export function BmsLayout() {
             )}
           </div>
 
-          <div ref={headerControlsRef} className="flex items-center gap-2 relative">
+          <div ref={headerControlsRef} className="flex items-center gap-2 relative shrink-0">
             {/* Notifications popover */}
             <div className="relative">
               <button
+                ref={bellButtonRef}
                 type="button"
                 onClick={() => {
-                  setBellOpen((o) => !o);
-                  setProfileOpen(false);
+                  if (bellOpen) {
+                    setBellOpen(false);
+                  } else {
+                    openAnchoredPopover(bellButtonRef.current);
+                    setBellOpen(true);
+                    setProfileOpen(false);
+                  }
                 }}
                 aria-expanded={bellOpen}
                 aria-label={t('notification.title')}
-                className="inline-flex items-center gap-1.5 rounded-full border border-beige-300 bg-white px-2.5 py-1 text-xs font-medium text-charcoal hover:bg-beige-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-700 transition-colors"
+                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-full border border-beige-300 bg-white px-3 text-xs font-medium text-charcoal hover:bg-beige-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-700 transition-colors"
               >
-                <Bell className="w-3.5 h-3.5 text-green-800" />
+                <Bell className="w-4 h-4 text-green-800" />
                 {unreadNotifications.length > 0 && (
                   <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-amber-600 text-white text-[10px] font-semibold">
                     {unreadNotifications.length}
@@ -568,7 +703,7 @@ export function BmsLayout() {
                 )}
               </button>
 
-              {bellOpen && (() => {
+              {bellOpen && popoverPos && typeof document !== 'undefined' && (() => {
                 const classifyNotif = (n: BmsNotification): 'critical' | 'orders' | 'stock' | 'production' | 'system' => {
                   if (n.urgency === 'urgent') return 'critical';
                   if (n.category === 'order') return 'orders';
@@ -599,8 +734,12 @@ export function BmsLayout() {
                   { key: 'system' as const, label: 'System', toneClass: 'text-charcoal bg-beige-100 border-beige-200', items: roleNotifications.filter((n) => classifyNotif(n) === 'system') },
                 ].filter((g) => g.items.length > 0);
 
-                return (
-                  <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-card bg-white border border-beige-200 shadow-lift z-50 overflow-hidden">
+                return createPortal(
+                  <div
+                    ref={bellPopoverRef}
+                    style={{ top: popoverPos.top, right: popoverPos.right }}
+                    className="fixed w-[calc(100vw-16px)] max-w-sm rounded-card bg-white border border-beige-200 shadow-lift z-[80] overflow-hidden"
+                  >
                     <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-beige-200 bg-cream-50">
                       <p className="font-display text-sm font-semibold text-charcoal truncate">
                         {t('notification.title')} ({unreadNotifications.length})
@@ -695,7 +834,8 @@ export function BmsLayout() {
                         </p>
                       )}
                     </div>
-                  </div>
+                  </div>,
+                  document.body
                 );
               })()}
             </div>
@@ -703,22 +843,32 @@ export function BmsLayout() {
             {/* Profile & Settings dropdown (hosts Alert chime, EN/አማርኛ toggle, ETB currency, Settings link, and Sign out) */}
             <div className="relative">
               <button
+                ref={profileButtonRef}
                 type="button"
                 onClick={() => {
-                  setProfileOpen((o) => !o);
-                  setBellOpen(false);
+                  if (profileOpen) {
+                    setProfileOpen(false);
+                  } else {
+                    openAnchoredPopover(profileButtonRef.current);
+                    setProfileOpen(true);
+                    setBellOpen(false);
+                  }
                 }}
                 aria-expanded={profileOpen}
                 aria-label={t('profile.menuLabel')}
-                className="inline-flex items-center gap-1.5 rounded-full border border-green-200 bg-green-50 px-2.5 py-1 text-xs font-semibold text-green-900 hover:bg-green-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-700 transition-colors"
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-green-200 bg-green-50 px-3 text-xs font-semibold text-green-900 hover:bg-green-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-700 transition-colors"
               >
-                <User className="w-3.5 h-3.5 text-green-800 shrink-0" />
-                <span className="max-w-[140px] truncate">{roleLabel}</span>
+                <User className="w-4 h-4 text-green-800 shrink-0" />
+                <span className="max-w-[110px] sm:max-w-[140px] truncate">{roleLabel}</span>
                 <ChevronDown className="w-3.5 h-3.5 text-green-800 shrink-0" />
               </button>
 
-              {profileOpen && (
-                <div className="absolute right-0 mt-2 w-72 rounded-card bg-white border border-beige-200 shadow-lift z-50 overflow-hidden">
+              {profileOpen && popoverPos && typeof document !== 'undefined' && createPortal(
+                <div
+                  ref={profilePopoverRef}
+                  style={{ top: popoverPos.top, right: popoverPos.right }}
+                  className="fixed w-[calc(100vw-16px)] max-w-[18rem] max-h-[calc(100dvh-76px)] overflow-y-auto rounded-card bg-white border border-beige-200 shadow-lift z-[80]"
+                >
                   <div className="px-4 py-3 border-b border-beige-200 bg-cream-50">
                     <p className="text-xs font-semibold text-charcoal truncate">
                       {currentUser?.fullName || roleLabel}
@@ -818,13 +968,14 @@ export function BmsLayout() {
                         setProfileOpen(false);
                         handleSignOut();
                       }}
-                      className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium text-terra-600 hover:bg-red-50 transition-colors text-left"
+                      className="w-full min-h-[44px] flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium text-terra-600 hover:bg-red-50 transition-colors text-left"
                     >
                       <LogOut className="w-3.5 h-3.5" />
                       {t('action.signOut')}
                     </button>
                   </div>
-                </div>
+                </div>,
+                document.body
               )}
             </div>
           </div>
@@ -832,7 +983,7 @@ export function BmsLayout() {
 
         {/* Floating live alert card for new cross-department notifications */}
         {popupNotif && (
-          <div className="fixed bottom-4 left-4 lg:left-72 z-50 max-w-sm rounded-xl border border-amber-300 bg-white shadow-lift px-4 py-3 animate-fade-up">
+          <div className="fixed bottom-4 left-4 right-4 sm:right-auto lg:left-20 xl:left-72 z-50 max-w-sm rounded-xl border border-amber-300 bg-white shadow-lift px-4 py-3 animate-fade-up">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <p className="text-xs font-semibold text-charcoal flex items-center gap-1.5">
