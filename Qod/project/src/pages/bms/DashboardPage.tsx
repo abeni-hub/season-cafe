@@ -267,7 +267,7 @@ export function DashboardPage() {
       )}
 
       {/* Compact, Single-Metric KPI Cards with Distinct Visual Tones */}
-      <div className="grid grid-cols-1 min-[420px]:grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         {canViewFinancials ? (
           <Card className="p-3.5 border-l-4 border-l-green-800">
             <div className="flex items-center justify-between gap-2">
@@ -378,9 +378,9 @@ export function DashboardPage() {
       </div>
 
       {/* Analytics Visuals: Revenue Trend + Top Products by Revenue */}
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4 items-stretch">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
         {canViewFinancials ? (
-          <Card className="xl:col-span-2 p-3.5 sm:p-4 min-w-0 flex flex-col">
+          <Card className="lg:col-span-2 p-3.5 sm:p-4 min-w-0 flex flex-col">
             <div className="flex flex-wrap items-baseline justify-between gap-2 pb-2.5">
               <div className="min-w-0">
                 <h3 className="font-display text-base sm:text-lg font-semibold text-charcoal">
@@ -449,7 +449,7 @@ export function DashboardPage() {
             </div>
           </Card>
         ) : (
-          <Card className="xl:col-span-2 p-3.5 sm:p-4 min-w-0">
+          <Card className="lg:col-span-2 p-3.5 sm:p-4 min-w-0">
             <div className="pb-2.5">
               <h3 className="font-display text-base sm:text-lg font-semibold text-charcoal">
                 Operations Snapshot

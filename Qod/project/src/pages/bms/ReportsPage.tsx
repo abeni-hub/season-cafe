@@ -420,7 +420,7 @@ export function ReportsPage() {
         <Card className="p-6 text-sm text-charcoal-muted">You do not have permission to view reporting data.</Card>
       ) : (
         <>
-          <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-4 mb-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4 mb-6">
             <Card className="p-4">
               <p className="text-xs uppercase tracking-wider text-charcoal-muted">Revenue (excluding tax)</p>
               <p className="font-display text-2xl font-semibold text-charcoal mt-1">

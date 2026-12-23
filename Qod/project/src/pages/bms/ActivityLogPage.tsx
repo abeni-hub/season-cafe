@@ -125,8 +125,8 @@ export function ActivityLogPage() {
       />
 
       <Card className="p-4">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
-          <div className="lg:col-span-2 relative">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-3 items-end">
+          <div className="sm:col-span-2 xl:col-span-2 relative">
             <Search className="w-4 h-4 text-charcoal-muted absolute left-3.5 top-1/2 -translate-y-1/2" />
             <Input
               id="activity-search"
@@ -200,7 +200,29 @@ export function ActivityLogPage() {
           </p>
         )}
 
-        <div className="overflow-x-auto">
+        <div className="divide-y divide-beige-200 md:hidden">
+          {loading && entries.length === 0 && (
+            <p className="px-4 py-8 text-center text-sm text-charcoal-muted">{t('common.loading')}</p>
+          )}
+          {filteredEntries.map((entry) => (
+            <div key={entry.id} className="p-4 space-y-1.5">
+              <div className="flex items-start justify-between gap-2">
+                <span className="font-semibold text-sm text-charcoal">{entry.actor}</span>
+                <span className="text-[11px] text-charcoal-muted tabular-nums shrink-0">{dateTimeLabel(entry.createdAt)}</span>
+              </div>
+              <p className="text-sm text-charcoal">{formatActionLabel(entry.action)}</p>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-charcoal-muted">
+                <span>{entry.target}</span>
+                {entry.branchCode && <span className="font-mono">{entry.branchCode}</span>}
+              </div>
+            </div>
+          ))}
+          {!loading && filteredEntries.length === 0 && (
+            <p className="px-4 py-10 text-center text-sm text-charcoal-muted">{t('dashboard.audit.empty')}</p>
+          )}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-sm min-w-[680px]">
             <thead>
               <tr className="border-y border-beige-200 bg-beige-100/70 text-left">
