@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowDown, ArrowUp, ClipboardList, Layers, MoreHorizontal, Plus, Printer, Receipt, Search, Trash2, X } from 'lucide-react';
 import { PageHeader, dateLabel, dateTimeLabel } from '@/components/bms/shared';
@@ -158,7 +159,75 @@ export function OrdersPage() {
   const [page, setPage] = useState(0);
   const pageSize = 10;
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [openMenu, setOpenMenu] = useState<{
+    orderId: string;
+    top?: number;
+    bottom?: number;
+    right: number;
+  } | null>(null);
+  const actionMenuRef = useRef<HTMLDivElement>(null);
   const [paymentOrderId, setPaymentOrderId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!openMenu) return;
+    const closeMenu = () => setOpenMenu(null);
+    const onPointerDown = (event: MouseEvent) => {
+      if (actionMenuRef.current && actionMenuRef.current.contains(event.target as Node)) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('[data-order-menu-trigger="true"]')) return;
+      closeMenu();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') closeMenu();
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    window.addEventListener('scroll', closeMenu, true);
+    window.addEventListener('resize', closeMenu);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('scroll', closeMenu, true);
+      window.removeEventListener('resize', closeMenu);
+    };
+  }, [openMenu]);
+
+  useEffect(() => {
+    if (!selectedOrderId) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSelectedOrderId(null);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [selectedOrderId]);
+
+  const toggleOrderMenu = (orderId: string, triggerEl: HTMLElement) => {
+    if (openMenu?.orderId === orderId) {
+      setOpenMenu(null);
+      return;
+    }
+    const rect = triggerEl.getBoundingClientRect();
+    const estimatedMenuHeight = 220;
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const shouldFlipUp = spaceBelow < estimatedMenuHeight && rect.top > estimatedMenuHeight;
+    const right = Math.max(8, window.innerWidth - rect.right);
+    if (shouldFlipUp) {
+      setOpenMenu({ orderId, bottom: window.innerHeight - rect.top + 4, right });
+    } else {
+      setOpenMenu({ orderId, top: rect.bottom + 4, right });
+    }
+  };
+
+  const formatItemsPreview = (lines: { quantity: number; productName: string }[]) => {
+    if (lines.length === 0) return { preview: '—', full: '' };
+    const formatted = lines.map((line) => `${line.quantity}× ${line.productName}`);
+    const full = formatted.join(', ');
+    if (formatted.length <= 2) return { preview: full, full };
+    return {
+      preview: `${formatted.slice(0, 2).join(', ')} +${formatted.length - 2} more`,
+      full,
+    };
+  };
   const [paymentAmount, setPaymentAmount] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<AdminPaymentMethod>('cash');
   const [paymentBank, setPaymentBank] = useState<string>(ETHIOPIAN_BANKS[0]);
@@ -723,193 +792,221 @@ export function OrdersPage() {
               description={t('orders.noResultsDesc')}
             />
           ) : (
-            <Card className="overflow-hidden border-beige-200">
-              <DataTable label={t('orders.tabOrders')} minWidth={isKitchen ? 910 : 1030}>
-                <colgroup>
-                  <col style={{ width: 110 }} />
-                  <col style={{ width: 200 }} />
-                  <col />
-                  <col style={{ width: 140 }} />
-                  {!isKitchen && <col style={{ width: 120 }} />}
-                  <col style={{ width: 120 }} />
-                  <col style={{ width: 60 }} />
-                </colgroup>
-                <thead>
-                  <tr className="text-left">
-                    {[
-                      [t('col.orderRef'), 'reference'],
-                      [t('orders.customer'), 'customer'],
-                      [t('orders.items'), 'items'],
-                      [t('col.due'), 'deliveryDate'],
-                      ...(!isKitchen ? [[t('orders.balance'), 'totalCents']] : []),
-                      [t('col.status'), 'status'],
-                    ].map(([heading, key]) => (
-                      <th
-                        key={heading}
-                        scope="col"
-                        className="sticky top-0 z-20 border-b border-beige-200 bg-beige-100 px-4 py-3 text-xs font-semibold text-charcoal-muted"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => toggleSort(key as typeof sortKey)}
-                          className={`inline-flex items-center gap-1 whitespace-nowrap ${key === 'totalCents' ? 'justify-end' : ''}`}
-                        >
-                          {heading}
-                          {sortKey === key && (sortDirection === 'asc' ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />)}
-                        </button>
-                      </th>
-                    ))}
-                    <th scope="col" aria-label={t('orders.actions')} className="sticky right-0 top-0 z-30 border-b border-beige-200 bg-beige-100 px-4 py-3">
-                      <span className="sr-only">{t('orders.actions')}</span>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-beige-200">
-                  {pagedOrders.map((order, rowIndex) => {
-                    const balanceCents = Math.max(0, order.totalCents - order.paidCents);
-                    const itemSummary = order.lines.map((line) => `${line.quantity}× ${line.productName}`).join(', ');
-                    const deliveryMs = order.deliveryDate ? new Date(`${order.deliveryDate}T00:00:00`).getTime() : null;
-                    const todayMs = new Date(`${todayStr}T00:00:00`).getTime();
-                    const daysUntilDelivery = deliveryMs === null ? null : Math.ceil((deliveryMs - todayMs) / 86_400_000);
-                    const isOverdue = daysUntilDelivery !== null && daysUntilDelivery < 0 && order.status !== 'fulfilled' && order.status !== 'cancelled';
-                    const isDueSoon = daysUntilDelivery !== null && daysUntilDelivery >= 0 && daysUntilDelivery <= 3 && order.status !== 'fulfilled' && order.status !== 'cancelled';
-                    const ethiopianDate = order.deliveryDate ? toEthiopianDate(order.deliveryDate) : null;
-                    const rowAction = primaryActionFor(order);
-                    const canRecordPayment = !isKitchen && canPay && order.status !== 'cancelled' && balanceCents > 0;
-                    const deliveryColor = isOverdue ? 'text-red-700' : isDueSoon ? 'text-amber-700' : 'text-charcoal';
-                    return (
-                      <tr
-                        key={order.id}
+            <>
+              {/* Mobile cards under 768px */}
+              <div className="space-y-3 md:hidden">
+                {pagedOrders.map((order) => {
+                  const balanceCents = Math.max(0, order.totalCents - order.paidCents);
+                  const { preview: itemsPreview } = formatItemsPreview(order.lines);
+                  const deliveryMs = order.deliveryDate ? new Date(`${order.deliveryDate}T00:00:00`).getTime() : null;
+                  const todayMs = new Date(`${todayStr}T00:00:00`).getTime();
+                  const daysUntilDelivery = deliveryMs === null ? null : Math.ceil((deliveryMs - todayMs) / 86_400_000);
+                  const isOverdue = daysUntilDelivery !== null && daysUntilDelivery < 0 && order.status !== 'fulfilled' && order.status !== 'cancelled';
+                  const isDueSoon = daysUntilDelivery !== null && daysUntilDelivery >= 0 && daysUntilDelivery <= 3 && order.status !== 'fulfilled' && order.status !== 'cancelled';
+                  const ethiopianDate = order.deliveryDate ? toEthiopianDate(order.deliveryDate) : null;
+                  const deliveryColor = isOverdue ? 'text-red-700' : isDueSoon ? 'text-amber-700' : 'text-charcoal-muted';
+                  return (
+                    <Card
+                      key={order.id}
+                      className="p-4 border-beige-200 cursor-pointer transition-colors hover:border-green-300"
+                    >
+                      <div
+                        role="button"
                         tabIndex={0}
                         onClick={() => setSelectedOrderId(order.id)}
                         onKeyDown={(event) => {
-                          if (event.target instanceof HTMLElement && event.target.closest('a, button, summary, input, select')) return;
+                          if (event.target instanceof HTMLElement && event.target.closest('button, a')) return;
                           if (event.key === 'Enter' || event.key === ' ') {
                             event.preventDefault();
                             setSelectedOrderId(order.id);
                           }
                         }}
-                        className="group h-14 cursor-pointer transition-colors hover:bg-cream-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-green-700"
+                        className="space-y-2.5 focus:outline-none"
                       >
-                        <td className="whitespace-nowrap px-4 py-0 font-mono text-[13px] font-semibold tabular-nums text-green-800">
-                          <span title={order.reference}>{order.reference}</span>
-                        </td>
-                        <td title={order.customerName} className="truncate whitespace-nowrap px-4 py-0 text-sm font-semibold text-charcoal">
-                          {order.customerName}
-                        </td>
-                        <td title={itemSummary} className="truncate whitespace-nowrap px-4 py-0 text-[13px] text-charcoal-muted">
-                          {itemSummary}
-                        </td>
-                        <td
-                          title={order.deliveryDate ? dateLabel(order.deliveryDate) : undefined}
-                          className={`whitespace-nowrap px-4 py-0 text-[13px] ${deliveryColor}`}
-                        >
-                          {ethiopianDate
-                            ? `${ethiopianDate.day} ${language === 'am' ? ethiopianDate.monthNameAm : ethiopianDate.monthNameEn}`
-                            : '—'}
-                        </td>
-                        {!isKitchen && (
-                          <td className="whitespace-nowrap px-4 py-0 text-right text-sm font-semibold tabular-nums">
-                            {balanceCents > 0 ? (
-                              <span className="text-red-700" title={formatMoney(balanceCents)} aria-label={formatMoney(balanceCents)}>
-                                {Math.round(balanceCents / 100).toLocaleString()}
-                              </span>
-                            ) : (
-                              <span className="text-green-700" title={t('orders.paid')} aria-label={t('orders.paid')}>✓</span>
-                            )}
-                          </td>
-                        )}
-                        <td className="whitespace-nowrap px-4 py-0">
-                          <Badge
-                            tone={statusTone(order.status)}
-                            className="min-w-0 !gap-1 !px-2 !py-0.5 !text-xs"
-                            title={t(`status.${displayStatus(order.status)}`)}
-                          >
-                            <span className="max-w-[88px] truncate">{t(`status.${displayStatus(order.status)}`)}</span>
-                          </Badge>
-                        </td>
-                        <td className="sticky right-0 z-10 bg-white px-4 py-0 shadow-[-8px_0_10px_-10px_rgba(55,43,31,0.45)] group-hover:bg-cream-50">
-                          <details className="group relative" onClick={(event) => event.stopPropagation()}>
-                            <summary
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="font-mono text-xs font-semibold tabular-nums text-green-800">
+                              {order.reference}
+                            </p>
+                            <p className="font-semibold text-sm text-charcoal truncate mt-0.5">
+                              {order.customerName}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <Badge tone={statusTone(order.status)} className="min-w-0 !px-2 !py-0.5 !text-xs">
+                              {t(`status.${displayStatus(order.status)}`)}
+                            </Badge>
+                            <button
+                              type="button"
+                              data-order-menu-trigger="true"
                               aria-label={t('orders.rowActions')}
-                              title={t('orders.rowActions')}
-                              className="mx-auto flex h-7 w-7 cursor-pointer list-none items-center justify-center rounded text-charcoal-muted hover:bg-beige-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700 [&::-webkit-details-marker]:hidden"
+                              aria-haspopup="menu"
+                              aria-expanded={openMenu?.orderId === order.id}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                toggleOrderMenu(order.id, event.currentTarget);
+                              }}
+                              className="flex h-8 w-8 items-center justify-center rounded-lg text-charcoal-muted hover:bg-beige-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700"
                             >
                               <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
-                            </summary>
-                            <div className={`absolute right-0 z-50 min-w-44 rounded-lg border border-beige-200 bg-white p-1 shadow-lift ${rowIndex === 0 ? 'top-full' : 'bottom-full'}`}>
-                              <Link
-                                to={`/bms/orders/${order.id}`}
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  event.currentTarget.closest('details')?.removeAttribute('open');
-                                }}
-                                className="block whitespace-nowrap rounded px-3 py-2 text-sm text-charcoal hover:bg-beige-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700"
-                              >
-                                {t('action.view')}
-                              </Link>
-                              {rowAction && rowAction.label !== t('orders.recordPaymentAction') && (
-                                <button
-                                  type="button"
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    rowAction.onClick();
-                                    event.currentTarget.closest('details')?.removeAttribute('open');
-                                  }}
-                                  className="block w-full whitespace-nowrap rounded px-3 py-2 text-left text-sm text-charcoal hover:bg-beige-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700"
-                                >
-                                  {rowAction.label}
-                                </button>
+                            </button>
+                          </div>
+                        </div>
+
+                        <p className="text-xs text-charcoal-muted line-clamp-2">{itemsPreview}</p>
+
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-beige-100 text-xs">
+                          <span className={deliveryColor}>
+                            {t('col.due')}:{' '}
+                            {ethiopianDate
+                              ? `${ethiopianDate.day} ${language === 'am' ? ethiopianDate.monthNameAm : ethiopianDate.monthNameEn}`
+                              : '—'}
+                          </span>
+                          {!isKitchen && (
+                            balanceCents > 0 ? (
+                              <span className="font-semibold text-red-700 tabular-nums">
+                                {formatMoney(balanceCents)}
+                              </span>
+                            ) : (
+                              <Badge tone="success">{t('orders.paid')}</Badge>
+                            )
+                          )}
+                        </div>
+                      </div>
+                    </Card>
+                  );
+                })}
+              </div>
+
+              {/* Desktop / Tablet table >= 768px */}
+              <Card className="hidden md:block overflow-hidden border-beige-200">
+                <DataTable label={t('orders.tabOrders')} minWidth={isKitchen ? 860 : 980} allowPageScroll>
+                  <colgroup>
+                    <col style={{ width: 112 }} />
+                    <col style={{ width: 190 }} />
+                    <col />
+                    <col style={{ width: 132 }} />
+                    {!isKitchen && <col style={{ width: 140 }} />}
+                    <col style={{ width: 118 }} />
+                    <col style={{ width: 56 }} />
+                  </colgroup>
+                  <thead>
+                    <tr className="text-left">
+                      {[
+                        [t('col.orderRef'), 'reference'],
+                        [t('orders.customer'), 'customer'],
+                        [t('orders.items'), 'items'],
+                        [t('col.due'), 'deliveryDate'],
+                        ...(!isKitchen ? [[t('orders.balance'), 'totalCents']] : []),
+                        [t('col.status'), 'status'],
+                      ].map(([heading, key]) => (
+                        <th
+                          key={heading}
+                          scope="col"
+                          className={`border-b border-beige-200 bg-beige-100 px-4 py-3 text-xs font-semibold text-charcoal-muted ${key === 'totalCents' ? 'text-right' : ''}`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => toggleSort(key as typeof sortKey)}
+                            className={`inline-flex items-center gap-1 whitespace-nowrap ${key === 'totalCents' ? 'justify-end' : ''}`}
+                          >
+                            {heading}
+                            {sortKey === key && (sortDirection === 'asc' ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />)}
+                          </button>
+                        </th>
+                      ))}
+                      <th scope="col" aria-label={t('orders.actions')} className="border-b border-beige-200 bg-beige-100 px-4 py-3">
+                        <span className="sr-only">{t('orders.actions')}</span>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-beige-200">
+                    {pagedOrders.map((order) => {
+                      const balanceCents = Math.max(0, order.totalCents - order.paidCents);
+                      const { preview: itemsPreview, full: itemSummary } = formatItemsPreview(order.lines);
+                      const deliveryMs = order.deliveryDate ? new Date(`${order.deliveryDate}T00:00:00`).getTime() : null;
+                      const todayMs = new Date(`${todayStr}T00:00:00`).getTime();
+                      const daysUntilDelivery = deliveryMs === null ? null : Math.ceil((deliveryMs - todayMs) / 86_400_000);
+                      const isOverdue = daysUntilDelivery !== null && daysUntilDelivery < 0 && order.status !== 'fulfilled' && order.status !== 'cancelled';
+                      const isDueSoon = daysUntilDelivery !== null && daysUntilDelivery >= 0 && daysUntilDelivery <= 3 && order.status !== 'fulfilled' && order.status !== 'cancelled';
+                      const ethiopianDate = order.deliveryDate ? toEthiopianDate(order.deliveryDate) : null;
+                      const deliveryColor = isOverdue ? 'text-red-700' : isDueSoon ? 'text-amber-700' : 'text-charcoal';
+                      return (
+                        <tr
+                          key={order.id}
+                          tabIndex={0}
+                          onClick={() => setSelectedOrderId(order.id)}
+                          onKeyDown={(event) => {
+                            if (event.target instanceof HTMLElement && event.target.closest('a, button, summary, input, select')) return;
+                            if (event.key === 'Enter' || event.key === ' ') {
+                              event.preventDefault();
+                              setSelectedOrderId(order.id);
+                            }
+                          }}
+                          className="group h-14 cursor-pointer transition-colors hover:bg-cream-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-green-700"
+                        >
+                          <td className="whitespace-nowrap px-4 py-0 font-mono text-[13px] font-semibold tabular-nums text-green-800">
+                            <span title={order.reference}>{order.reference}</span>
+                          </td>
+                          <td title={order.customerName} className="truncate whitespace-nowrap px-4 py-0 text-sm font-semibold text-charcoal">
+                            {order.customerName}
+                          </td>
+                          <td title={itemSummary} className="truncate whitespace-nowrap px-4 py-0 text-[13px] text-charcoal-muted">
+                            {itemsPreview}
+                          </td>
+                          <td
+                            title={order.deliveryDate ? dateLabel(order.deliveryDate) : undefined}
+                            className={`whitespace-nowrap px-4 py-0 text-[13px] ${deliveryColor}`}
+                          >
+                            {ethiopianDate
+                              ? `${ethiopianDate.day} ${language === 'am' ? ethiopianDate.monthNameAm : ethiopianDate.monthNameEn}`
+                              : '—'}
+                          </td>
+                          {!isKitchen && (
+                            <td className="whitespace-nowrap px-4 py-0 text-right text-sm font-semibold tabular-nums">
+                              {balanceCents > 0 ? (
+                                <span className="text-red-700">{formatMoney(balanceCents)}</span>
+                              ) : (
+                                <Badge tone="success">{t('orders.paid')}</Badge>
                               )}
-                              {canRecordPayment && (
-                                <button
-                                  type="button"
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    openPayment(order);
-                                    event.currentTarget.closest('details')?.removeAttribute('open');
-                                  }}
-                                  className="block w-full whitespace-nowrap rounded px-3 py-2 text-left text-sm text-charcoal hover:bg-beige-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700"
-                                >
-                                  {t('orders.recordPaymentAction')}
-                                </button>
-                              )}
-                              {!isKitchen && (
-                                <button
-                                  type="button"
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    setSelectedOrderId(order.id);
-                                    event.currentTarget.closest('details')?.removeAttribute('open');
-                                    window.setTimeout(() => window.print(), 0);
-                                  }}
-                                  className="block w-full whitespace-nowrap rounded px-3 py-2 text-left text-sm text-charcoal hover:bg-beige-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700"
-                                >
-                                  {t('orders.printInvoice')}
-                                </button>
-                              )}
-                              {canManage && order.status !== 'fulfilled' && order.status !== 'cancelled' && (
-                                <button
-                                  type="button"
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    handleCancelOrder(order);
-                                    event.currentTarget.closest('details')?.removeAttribute('open');
-                                  }}
-                                  className="block w-full whitespace-nowrap rounded px-3 py-2 text-left text-sm text-red-700 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-700"
-                                >
-                                  {t('orders.cancelAction')}
-                                </button>
-                              )}
-                            </div>
-                          </details>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </DataTable>
-            </Card>
+                            </td>
+                          )}
+                          <td className="whitespace-nowrap px-4 py-0">
+                            <Badge
+                              tone={statusTone(order.status)}
+                              className="min-w-0 !gap-1 !px-2 !py-0.5 !text-xs"
+                              title={t(`status.${displayStatus(order.status)}`)}
+                            >
+                              <span className="max-w-[88px] truncate">{t(`status.${displayStatus(order.status)}`)}</span>
+                            </Badge>
+                          </td>
+                          <td
+                            className="px-4 py-0 text-right"
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              data-order-menu-trigger="true"
+                              aria-label={t('orders.rowActions')}
+                              title={t('orders.rowActions')}
+                              aria-haspopup="menu"
+                              aria-expanded={openMenu?.orderId === order.id}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                toggleOrderMenu(order.id, event.currentTarget);
+                              }}
+                              className="mx-auto flex h-8 w-8 items-center justify-center rounded-lg text-charcoal-muted hover:bg-beige-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700"
+                            >
+                              <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </DataTable>
+              </Card>
+            </>
           )}
           {filteredOrders.length > 0 && (
             <div className="mt-6 flex items-center justify-between gap-3 text-sm">
@@ -1217,22 +1314,49 @@ export function OrdersPage() {
                 </ul>
               </section>
               {!isKitchen && (
-                <section className="rounded-xl bg-cream-50 p-4 text-sm">
-                  <div className="flex justify-between"><span>{t('pos.total')}</span><strong>{formatMoney(selectedOrder.totalCents)}</strong></div>
-                  <div className="mt-2 flex justify-between text-charcoal-muted"><span>{t('orders.paid')}</span><span>{formatMoney(selectedOrder.paidCents)}</span></div>
-                  <div className="mt-2 flex justify-between text-charcoal-muted"><span>{t('orders.balance')}</span><span>{formatMoney(Math.max(0, selectedOrder.totalCents - selectedOrder.paidCents))}</span></div>
+                <section className="rounded-xl bg-cream-50 border border-beige-200 p-4 text-sm space-y-2">
+                  <div className="flex justify-between">
+                    <span className="text-charcoal-muted">{t('pos.total')}</span>
+                    <strong className="tabular-nums text-charcoal">{formatMoney(selectedOrder.totalCents)}</strong>
+                  </div>
+                  <div className="flex justify-between text-charcoal-muted">
+                    <span>{t('orders.paid')}</span>
+                    <span className="tabular-nums text-green-700 font-medium">{formatMoney(selectedOrder.paidCents)}</span>
+                  </div>
+                  <div className="flex justify-between pt-2 border-t border-beige-200">
+                    <span className="font-medium text-charcoal">{t('orders.balance')}</span>
+                    {Math.max(0, selectedOrder.totalCents - selectedOrder.paidCents) > 0 ? (
+                      <span className="tabular-nums font-semibold text-red-700">
+                        {formatMoney(Math.max(0, selectedOrder.totalCents - selectedOrder.paidCents))}
+                      </span>
+                    ) : (
+                      <Badge tone="success">{t('orders.paid')}</Badge>
+                    )}
+                  </div>
                 </section>
               )}
-              {!isKitchen && (selectedOrder.soldBy || selectedOrder.paymentMethod || selectedOrder.bankName) && (
-                <section className="rounded-xl border border-beige-200 p-4 text-sm">
-                  {selectedOrder.soldBy && (
-                    <p><span className="text-charcoal-muted">{t('pos.soldBy')}: </span><span className="font-medium text-charcoal">{selectedOrder.soldBy}</span></p>
-                  )}
-                  {selectedOrder.paymentMethod && (
-                    <p className="mt-1"><span className="text-charcoal-muted">{t('col.paymentMethod')}: </span><span className="font-medium text-charcoal">{t(`payment.${selectedOrder.paymentMethod}`)}</span></p>
-                  )}
-                  {selectedOrder.bankName && (
-                    <p className="mt-1"><span className="text-charcoal-muted">{t('pos.bankName')}: </span><span className="font-medium text-charcoal">{selectedOrder.bankName}</span></p>
+              {!isKitchen && (
+                <section className="rounded-xl border border-beige-200 p-4 text-sm space-y-1.5">
+                  <h3 className="font-semibold text-charcoal mb-2">Payment History</h3>
+                  {selectedOrder.paidCents > 0 ? (
+                    <>
+                      <div className="flex items-center justify-between">
+                        <span className="text-charcoal-muted">
+                          {selectedOrder.paymentMethod ? t(`payment.${selectedOrder.paymentMethod}`) : 'Payment recorded'}
+                          {selectedOrder.bankName ? ` · ${selectedOrder.bankName}` : ''}
+                        </span>
+                        <span className="font-semibold text-green-700 tabular-nums">
+                          {formatMoney(selectedOrder.paidCents)}
+                        </span>
+                      </div>
+                      {selectedOrder.soldBy && (
+                        <p className="text-xs text-charcoal-muted">
+                          {t('pos.soldBy')}: {selectedOrder.soldBy}
+                        </p>
+                      )}
+                    </>
+                  ) : (
+                    <p className="text-xs text-charcoal-muted">No payments recorded yet.</p>
                   )}
                 </section>
               )}
@@ -1246,9 +1370,116 @@ export function OrdersPage() {
                 <p className="text-xs text-charcoal-muted">{t('orders.lastStatusOverride')}: {selectedOrder.statusOverrideReason}</p>
               )}
             </div>
+            {!isKitchen && (
+              <footer className="sticky bottom-0 flex flex-wrap gap-2 border-t border-beige-200 bg-white px-6 py-4">
+                {canPay &&
+                  selectedOrder.status !== 'cancelled' &&
+                  Math.max(0, selectedOrder.totalCents - selectedOrder.paidCents) > 0 && (
+                    <Button
+                      onClick={() => openPayment(selectedOrder)}
+                      className="flex-1 sm:flex-none"
+                    >
+                      {t('orders.recordPaymentAction')}
+                    </Button>
+                  )}
+                <Button
+                  variant="outline"
+                  icon={<Printer className="h-4 w-4" />}
+                  onClick={() => window.print()}
+                  className="flex-1 sm:flex-none"
+                >
+                  {t('orders.printInvoice')}
+                </Button>
+              </footer>
+            )}
           </aside>
         </div>
       )}
+
+      {openMenu && (() => {
+        const menuOrder = branchFilteredOrders.find((o) => o.id === openMenu.orderId);
+        if (!menuOrder) return null;
+        const menuBalanceCents = Math.max(0, menuOrder.totalCents - menuOrder.paidCents);
+        const menuAction = primaryActionFor(menuOrder);
+        const canRecordMenuPayment = !isKitchen && canPay && menuOrder.status !== 'cancelled' && menuBalanceCents > 0;
+        return createPortal(
+          <div
+            ref={actionMenuRef}
+            role="menu"
+            style={{
+              position: 'fixed',
+              top: openMenu.top,
+              bottom: openMenu.bottom,
+              right: openMenu.right,
+            }}
+            onClick={(event) => event.stopPropagation()}
+            className="z-[90] min-w-44 rounded-xl border border-beige-200 bg-white p-1.5 shadow-lift"
+          >
+            <Link
+              to={`/bms/orders/${menuOrder.id}`}
+              role="menuitem"
+              onClick={() => setOpenMenu(null)}
+              className="block whitespace-nowrap rounded-lg px-3 py-2 text-sm text-charcoal hover:bg-beige-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700"
+            >
+              {t('action.view')}
+            </Link>
+            {menuAction && menuAction.label !== t('orders.recordPaymentAction') && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  menuAction.onClick();
+                  setOpenMenu(null);
+                }}
+                className="block w-full whitespace-nowrap rounded-lg px-3 py-2 text-left text-sm text-charcoal hover:bg-beige-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700"
+              >
+                {menuAction.label}
+              </button>
+            )}
+            {canRecordMenuPayment && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  openPayment(menuOrder);
+                  setOpenMenu(null);
+                }}
+                className="block w-full whitespace-nowrap rounded-lg px-3 py-2 text-left text-sm text-charcoal hover:bg-beige-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700"
+              >
+                {t('orders.recordPaymentAction')}
+              </button>
+            )}
+            {!isKitchen && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setSelectedOrderId(menuOrder.id);
+                  setOpenMenu(null);
+                  window.setTimeout(() => window.print(), 0);
+                }}
+                className="block w-full whitespace-nowrap rounded-lg px-3 py-2 text-left text-sm text-charcoal hover:bg-beige-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-700"
+              >
+                {t('orders.printInvoice')}
+              </button>
+            )}
+            {canManage && menuOrder.status !== 'fulfilled' && menuOrder.status !== 'cancelled' && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  handleCancelOrder(menuOrder);
+                  setOpenMenu(null);
+                }}
+                className="block w-full whitespace-nowrap rounded-lg px-3 py-2 text-left text-sm text-red-700 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-700"
+              >
+                {t('orders.cancelAction')}
+              </button>
+            )}
+          </div>,
+          document.body
+        );
+      })()}
 
       <Modal
         open={paymentOrder !== null}
