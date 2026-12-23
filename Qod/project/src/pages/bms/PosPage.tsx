@@ -654,7 +654,7 @@ export function PosPage() {
             </tbody></table></div>}
         </Card>
       ) : activeTab === 'sale' ? (
-        <div className="grid lg:grid-cols-[1fr_360px] gap-6 items-start pb-20 lg:pb-0">
+        <div className="grid lg:grid-cols-[1fr_380px] gap-5 xl:gap-6 items-start pb-20 lg:pb-0">
           <div>
             {/* Search + Branch toolbar */}
             <div className="flex flex-col sm:flex-row sm:items-center gap-3 mb-3">
@@ -744,13 +744,13 @@ export function PosPage() {
                 return (
                   <article
                     key={p.id}
-                    className={`rounded-card bg-white border border-beige-200 overflow-hidden shadow-soft transition-colors ${
-                      cardDisabled ? 'opacity-75' : 'hover:border-green-600'
+                    className={`rounded-2xl bg-white border border-beige-200/90 overflow-hidden shadow-soft flex flex-col transition-all duration-150 ${
+                      cardDisabled ? 'opacity-75' : 'hover:border-green-600 hover:shadow-card'
                     }`}
                   >
-                    <div className="relative h-36 w-full shrink-0 overflow-hidden bg-beige-100">
+                    <div className="relative aspect-[4/3] w-full shrink-0 overflow-hidden bg-beige-100">
                       <ProductArt product={p} className="h-full w-full" />
-                      <div className="absolute top-2 right-2">
+                      <div className="absolute top-2.5 right-2.5">
                         {isShelfOut ? (
                           <Badge tone="danger">{t('pos.outOfStock')}</Badge>
                         ) : (
@@ -760,17 +760,19 @@ export function PosPage() {
                         )}
                       </div>
                     </div>
-                    <div className="p-3.5">
-                      <p className="font-display text-base font-semibold text-charcoal truncate">
-                        {productName(p)}
-                      </p>
-                      {otherStock > 0 && isShelfOut && (
-                        <p className="mt-1 text-[11px] text-amber-700 font-medium">
-                          {location === 'cafe' ? t('location.home_bakery') : t('location.cafe')}: {otherStock}
+                    <div className="p-3.5 flex flex-col flex-1 justify-between gap-2">
+                      <div>
+                        <p className="font-display text-base font-semibold text-charcoal truncate leading-snug">
+                          {productName(p)}
                         </p>
-                      )}
-                      <div className="mt-2.5 flex items-center justify-between gap-2">
-                        <span className="text-sm font-semibold text-charcoal">
+                        {otherStock > 0 && isShelfOut && (
+                          <p className="mt-1 text-[11px] text-amber-700 font-medium">
+                            {location === 'cafe' ? t('location.home_bakery') : t('location.cafe')}: {otherStock}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <span className="text-sm font-semibold text-green-900 tabular-nums">
                           {formatEtb(p.price)}
                         </span>
                         {isShelfOut && location === 'cafe' ? (
@@ -847,14 +849,19 @@ export function PosPage() {
                 : 'hidden lg:sticky lg:top-16 lg:block'
             }
           >
-          <Card className={`flex max-h-[calc(100vh-7rem)] flex-col overflow-hidden p-5 ${mobileCartOpen ? 'max-h-[90dvh] rounded-b-none' : ''}`}>
-            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto thin-scroll">
+          <Card className={`flex max-h-[calc(100vh-6rem)] flex-col overflow-hidden p-4 sm:p-5 border-beige-200 shadow-card ${mobileCartOpen ? 'max-h-[90dvh] rounded-b-none' : ''}`}>
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto thin-scroll pr-0.5">
             <div className="flex items-start justify-between border-b border-beige-200 pb-3">
-              <div>
-                <h2 className="font-display text-lg font-semibold text-charcoal">
-                  {t('pos.cart')}
-                </h2>
-                <p className="text-[11px] text-charcoal-muted mt-0.5">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <h2 className="font-display text-lg font-semibold text-charcoal tracking-tight">
+                    {t('pos.cart')}
+                  </h2>
+                  {cartItemCount > 0 && (
+                    <Badge tone="success">{cartItemCount}</Badge>
+                  )}
+                </div>
+                <p className="text-[11px] text-charcoal-muted mt-0.5 truncate">
                   {currentUser?.fullName ?? 'Staff'} · {dateTimeLabel(new Date().toISOString())}
                 </p>
               </div>
@@ -1070,19 +1077,19 @@ export function PosPage() {
             )}
             </div>
 
-            <div className="shrink-0 bg-white pt-3">
-              <div className="border-t border-beige-200 pt-3 space-y-1.5 text-sm">
+            <div className="shrink-0 bg-white pt-3 mt-1">
+              <div className="rounded-xl bg-cream-50 border border-beige-200 p-3.5 space-y-1.5 text-sm">
                 <div className="flex justify-between text-charcoal-muted">
                   <span>{t('pos.subtotal')}</span>
-                  <span>{formatMoney(subtotalCents)}</span>
+                  <span className="tabular-nums font-medium">{formatMoney(subtotalCents)}</span>
                 </div>
                 <div className="flex justify-between text-charcoal-muted">
                   <span>Discount ({effectiveDiscount}%)</span>
-                  <span>−{formatMoney(discountCents)}</span>
+                  <span className="tabular-nums font-medium">−{formatMoney(discountCents)}</span>
                 </div>
-                <div className="flex justify-between font-display text-lg font-semibold text-charcoal pt-1 border-t border-beige-100">
+                <div className="flex justify-between items-baseline font-display text-lg font-semibold text-green-900 pt-2 border-t border-beige-200/80">
                   <span>{t('pos.total')}</span>
-                  <span>{formatMoney(totalCents)}</span>
+                  <span className="tabular-nums text-xl">{formatMoney(totalCents)}</span>
                 </div>
               </div>
 

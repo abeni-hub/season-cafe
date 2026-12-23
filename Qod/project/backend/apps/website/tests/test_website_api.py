@@ -264,3 +264,32 @@ def test_website_cms_branches_logo_and_product_uploads_enforce_rbac_and_validati
     rm_img = owner.delete(f"/api/v1/catalog/products/{product.id}/image/")
     assert rm_img.status_code == 200
     assert rm_img.json()["image_url"] == ""
+
+
+@pytest.mark.django_db
+def test_public_custom_order_creates_customer_order_and_notification(website_setup):
+    from apps.branches.models import Branch, BranchType
+    from apps.core.models import Notification
+    from apps.orders.models import CustomerOrder, OrderChannel, OrderStatus
+
+    Branch.objects.create(code="BOLE", name="Bole Cafe", branch_type=BranchType.CAFE_BRANCH, is_active=True)
+
+    resp = APIClient().post(
+        "/api/v1/website/inquiries/",
+        {
+            "name": "Hanna Tesfaye",
+            "email": "hanna@example.com",
+            "phone": "+251911223344",
+            "type": "custom_cake",
+            "message": "Delivery: 2027-01-15\nOrganization: —\n\nTwo-tier vanilla wedding cake.",
+        },
+        format="json",
+    )
+    assert resp.status_code == 201
+
+    order = CustomerOrder.objects.get(customer_name="Hanna Tesfaye")
+    assert order.source_channel == OrderChannel.WEBSITE
+    assert order.status == OrderStatus.INQUIRY
+    assert order.reference.startswith("WEB-")
+    assert str(order.delivery_date) == "2027-01-15"
+    assert Notification.objects.filter(target_id=str(order.id), target_route="/bms/orders").exists()

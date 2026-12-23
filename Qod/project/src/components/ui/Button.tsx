@@ -11,25 +11,25 @@ interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
 }
 
 const variants: Record<Variant, string> = {
-  primary: 'bg-green-600 text-white hover:bg-green-700 active:bg-green-800 shadow-soft',
-  secondary: 'bg-beige-200 text-charcoal hover:bg-beige-300 active:bg-beige-400',
-  accent: 'bg-terra-500 text-white hover:bg-terra-600 active:bg-terra-700 shadow-soft',
-  outline: 'border border-green-600 text-green-700 hover:bg-green-50 active:bg-green-100',
-  ghost: 'text-charcoal-soft hover:bg-beige-100 active:bg-beige-200',
-  danger: 'bg-red-700 text-white hover:bg-red-800 active:bg-red-900',
+  primary: 'bg-green-700 text-white hover:bg-green-800 active:bg-green-900 shadow-soft hover:shadow-card',
+  secondary: 'bg-beige-200/90 text-charcoal hover:bg-beige-300 active:bg-beige-400',
+  accent: 'bg-terra-500 text-white hover:bg-terra-600 active:bg-terra-700 shadow-soft hover:shadow-card',
+  outline: 'border border-beige-300 bg-white text-green-800 hover:border-green-600 hover:bg-green-50/70 active:bg-green-100',
+  ghost: 'text-charcoal-soft hover:bg-beige-100/90 active:bg-beige-200',
+  danger: 'bg-red-700 text-white hover:bg-red-800 active:bg-red-900 shadow-soft',
 };
 
 const sizes: Record<Size, string> = {
   sm: 'h-8 px-3 text-xs gap-1.5',
-  md: 'h-10 px-4 text-sm gap-2',
-  lg: 'h-12 px-6 text-base gap-2.5',
+  md: 'h-9.5 px-4 py-2 text-sm gap-2',
+  lg: 'h-11 px-5 text-sm font-semibold gap-2',
 };
 
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
   ({ variant = 'primary', size = 'md', icon, iconRight, className = '', children, ...props }, ref) => (
     <button
       ref={ref}
-      className={`inline-flex items-center justify-center rounded-full font-medium transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-500 focus-visible:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed ${variants[variant]} ${sizes[size]} ${className}`}
+      className={`inline-flex items-center justify-center rounded-xl font-medium transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-600 focus-visible:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed ${variants[variant]} ${sizes[size]} ${className}`}
       {...props}
     >
       {icon}

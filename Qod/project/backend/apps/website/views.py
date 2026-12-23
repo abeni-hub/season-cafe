@@ -214,3 +214,91 @@ class WebsiteInquiryViewSet(viewsets.ModelViewSet):
     def get_serializer_class(self):
         return WebsiteInquirySerializer if self.action == "create" else WebsiteInquiryStaffSerializer
 
+    def perform_create(self, serializer) -> None:
+        from datetime import date
+
+        from apps.branches.models import BranchType
+        from apps.core.models import NotificationCategory, NotificationUrgency
+        from apps.core.sequences import next_reference
+        from apps.core.services import create_notification
+        from apps.orders.models import (
+            CustomerOrder,
+            CustomOrderType,
+            OrderChannel,
+            OrderKind,
+            OrderStatus,
+            OrderStatusHistory,
+        )
+
+        inquiry: WebsiteInquiry = serializer.save()
+        order_types = {
+            WebsiteInquiry.InquiryType.CUSTOM_CAKE: (OrderKind.CUSTOM, CustomOrderType.CUSTOM_CAKE),
+            WebsiteInquiry.InquiryType.CORPORATE: (OrderKind.ORGANIZATIONAL, CustomOrderType.CORPORATE),
+            WebsiteInquiry.InquiryType.GOVERNMENT: (OrderKind.ORGANIZATIONAL, CustomOrderType.GOVERNMENT),
+            WebsiteInquiry.InquiryType.BULK: (OrderKind.BULK, CustomOrderType.BULK),
+        }
+
+        if inquiry.type in order_types:
+            branch = (
+                Branch.objects.filter(
+                    is_active=True,
+                    branch_type__in=(BranchType.CAFE_BRANCH, BranchType.COMBINED),
+                )
+                .order_by("code")
+                .first()
+                or Branch.objects.filter(is_active=True).order_by("code").first()
+            )
+            created_order = None
+            if branch is not None:
+                kind, custom_type = order_types[inquiry.type]
+                delivery_date = None
+                for line in inquiry.message.splitlines():
+                    if line.startswith("Delivery:"):
+                        raw_date = line.split(":", 1)[1].strip()
+                        try:
+                            delivery_date = date.fromisoformat(raw_date)
+                        except ValueError:
+                            delivery_date = None
+                        break
+                created_order = CustomerOrder.objects.create(
+                    reference=next_reference("WEB"),
+                    branch=branch,
+                    customer_name=inquiry.name,
+                    customer_phone=inquiry.phone,
+                    kind=kind,
+                    custom_type=custom_type,
+                    source_channel=OrderChannel.WEBSITE,
+                    status=OrderStatus.INQUIRY,
+                    delivery_date=delivery_date,
+                    notes=f"Email: {inquiry.email}\n{inquiry.message}",
+                )
+                OrderStatusHistory.objects.create(
+                    order=created_order,
+                    event_type="website_inquiry_received",
+                    to_status=OrderStatus.INQUIRY,
+                    note=f"Submitted from public website ({inquiry.get_type_display()}).",
+                )
+            ref_label = f" ({created_order.reference})" if created_order else ""
+            create_notification(
+                category=NotificationCategory.ORDER,
+                title=f"New website order{ref_label}",
+                message=f"{inquiry.name} submitted a {inquiry.get_type_display()} request.",
+                urgency=NotificationUrgency.URGENT,
+                branch=branch,
+                target_route="/bms/orders" if created_order else "/bms/content",
+                target_roles=("owner", "manager"),
+                target_type="customer_order" if created_order else "website_inquiry",
+                target_id=str(created_order.id if created_order else inquiry.id),
+            )
+        else:
+            create_notification(
+                category=NotificationCategory.SYSTEM,
+                title="New website message",
+                message=f"{inquiry.name} sent a general inquiry from the website.",
+                urgency=NotificationUrgency.NORMAL,
+                target_route="/bms/content",
+                target_roles=("owner",),
+                target_type="website_inquiry",
+                target_id=str(inquiry.id),
+            )
+

@@ -711,16 +711,16 @@ export function ProductsManagePage() {
             .join(' · ');
 
           return (
-            <Card key={p.id} className="overflow-hidden flex flex-col">
+            <Card key={p.id} className="overflow-hidden flex flex-col hover:border-green-300 hover:shadow-card transition-all duration-150">
               <button
                 type="button"
                 onClick={() => openDetails(p)}
-                className="h-44 w-full shrink-0 overflow-hidden bg-beige-100 block text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-green-700 cursor-pointer"
+                className="aspect-[4/3] w-full shrink-0 overflow-hidden bg-beige-100 block text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-green-700 cursor-pointer"
                 aria-label={`View ${productName(p)} details`}
               >
                 <ProductArt product={p} className="h-full w-full" />
               </button>
-              <div className="p-5 flex-1 flex flex-col justify-between">
+              <div className="p-4 sm:p-5 flex-1 flex flex-col justify-between">
                 <div>
                   <div className="flex items-start justify-between gap-2">
                     <button
