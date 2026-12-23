@@ -45,7 +45,7 @@ export function ReportsPage() {
     activeBranchId,
   } = useAdminStore();
   const { hasPermission, currentUser } = useAdminAuth();
-  const { t, formatEtb, formatMoney, language } = useI18n();
+  const { t, formatEtb, language } = useI18n();
   const toast = useToast();
   const [searchParams] = useSearchParams();
 
@@ -189,28 +189,110 @@ export function ReportsPage() {
 
   const ethTodayLabel = formatEthiopianDate(new Date(), language);
 
+  const formatUnits = (raw: string | number | undefined | null) => {
+    if (raw === undefined || raw === null || raw === '') return '—';
+    const num = Number(raw);
+    if (!Number.isFinite(num)) return String(raw);
+    return num.toLocaleString(undefined, { maximumFractionDigits: 3 });
+  };
+
+  const cogsMissing = Boolean(
+    financial &&
+      Number(financial.summary.total_revenue_etb) > 0 &&
+      Number(financial.summary.total_cogs_etb) === 0
+  );
+  const valuationMissing = Boolean(
+    inventoryReport &&
+      Number(inventoryReport.total_inventory_cost_valuation_etb) === 0
+  );
+
   return (
     <div>
       <PageHeader
         title={t('reports.title')}
         subtitle={`${t('reports.ethToday')}: ${ethTodayLabel}`}
         actions={
-          <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="outline" icon={<Plus className="w-4 h-4" />} onClick={() => setRemModalOpen(true)}>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              icon={<Plus className="w-4 h-4 shrink-0" />}
+              onClick={() => setRemModalOpen(true)}
+              className="h-10 w-full sm:w-[200px] whitespace-nowrap"
+            >
               {t('reports.addReminder')}
             </Button>
-            {canViewReports && <><Select aria-label="Export report type" value={exportType} onChange={(event) => setExportType(event.target.value as typeof exportType)}><option value="financial_summary">Financial summary</option><option value="sales_summary">Sales summary</option><option value="inventory_summary">Inventory summary</option><option value="production_summary">Production summary</option><option value="branch_comparison">Branch comparison</option></Select><Button disabled={exporting} variant="outline" size="sm" icon={<Download className="w-4 h-4" />} onClick={() => void downloadReport('xlsx')}>Excel</Button><Button disabled={exporting} variant="outline" size="sm" onClick={() => void downloadReport('pdf')}>PDF</Button></>}
-            <Button size="sm" icon={<Printer className="w-4 h-4" />} onClick={() => window.print()}>
+            {canViewReports && (
+              <>
+                <div className="w-full sm:w-[200px]">
+                  <Select
+                    aria-label="Export report type"
+                    value={exportType}
+                    onChange={(event) => setExportType(event.target.value as typeof exportType)}
+                    className="!h-10 !py-0"
+                  >
+                    <option value="financial_summary">Financial summary</option>
+                    <option value="sales_summary">Sales summary</option>
+                    <option value="inventory_summary">Inventory summary</option>
+                    <option value="production_summary">Production summary</option>
+                    <option value="branch_comparison">Branch comparison</option>
+                  </Select>
+                </div>
+                <Button
+                  disabled={exporting}
+                  variant="outline"
+                  icon={<Download className="w-4 h-4 shrink-0" />}
+                  onClick={() => void downloadReport('xlsx')}
+                  className="h-10 whitespace-nowrap"
+                >
+                  Excel
+                </Button>
+                <Button
+                  disabled={exporting}
+                  variant="outline"
+                  onClick={() => void downloadReport('pdf')}
+                  className="h-10 whitespace-nowrap"
+                >
+                  PDF
+                </Button>
+              </>
+            )}
+            <Button
+              icon={<Printer className="w-4 h-4 shrink-0" />}
+              onClick={() => window.print()}
+              className="h-10 whitespace-nowrap"
+            >
               {t('reports.print')}
             </Button>
           </div>
         }
       />
-      {tab === 'overview' && canViewReports && <div className="mb-5 space-y-3">
-        <Card className="p-4 flex flex-wrap items-end gap-3"><div><Input label="From" type="date" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} /></div><div><Input label="To" type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} /></div><Button onClick={applyDateFilters}>Apply dates</Button><span className="text-xs text-charcoal-muted">Branch scope: {activeBranchId === 'all' ? 'all branches you can access' : 'selected branch'}</span></Card>
-        {reportError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{reportError}<Button size="sm" variant="outline" className="ml-3" onClick={() => setAppliedFilters({ ...appliedFilters })}>Retry</Button></div>}
-        {reportLoading && <p className="text-sm text-charcoal-muted">Loading verified reports…</p>}
-      </div>}
+      {tab === 'overview' && canViewReports && (
+        <div className="mb-5 space-y-3">
+          <Card className="p-4 flex flex-wrap items-end gap-3">
+            <div>
+              <Input label="From" type="date" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} />
+            </div>
+            <div>
+              <Input label="To" type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} />
+            </div>
+            <Button onClick={applyDateFilters} className="h-10">
+              Apply dates
+            </Button>
+            <span className="inline-flex h-10 items-center text-xs text-charcoal-muted">
+              Branch scope: {activeBranchId === 'all' ? 'all branches you can access' : 'selected branch'}
+            </span>
+          </Card>
+          {reportError && (
+            <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+              {reportError}
+              <Button size="sm" variant="outline" className="ml-3" onClick={() => setAppliedFilters({ ...appliedFilters })}>
+                Retry
+              </Button>
+            </div>
+          )}
+          {reportLoading && <p className="text-sm text-charcoal-muted">Loading verified reports…</p>}
+        </div>
+      )}
 
       <div className="mb-6">
         <Tabs
@@ -349,17 +431,33 @@ export function ReportsPage() {
               </p>
             </Card>
             <Card className="p-4">
-              <p className="text-xs uppercase tracking-wider text-charcoal-muted">Gross profit</p>
-              <p className="font-display text-2xl font-semibold text-green-800 mt-1">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs uppercase tracking-wider text-charcoal-muted">Gross profit</p>
+                {cogsMissing && (
+                  <Badge tone="warning">Cost not set</Badge>
+                )}
+              </div>
+              <p className="font-display text-2xl font-semibold text-green-800 mt-1 tabular-nums">
                 {financial ? formatEtb(Number(financial.summary.gross_profit_etb)) : '—'}
               </p>
               <p className="text-xs text-charcoal-muted mt-1">
-                COGS: {financial ? formatEtb(Number(financial.summary.total_cogs_etb)) : '—'} · Net profit: {financial ? formatEtb(Number(financial.summary.net_profit_etb)) : '—'}
+                COGS: {cogsMissing ? <span className="font-medium text-amber-700">Cost not set</span> : financial ? formatEtb(Number(financial.summary.total_cogs_etb)) : '—'} · Net profit: {financial ? formatEtb(Number(financial.summary.net_profit_etb)) : '—'}
               </p>
+              {cogsMissing && (
+                <p className="mt-1.5 flex items-start gap-1 text-[11px] font-medium text-amber-800">
+                  <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                  <span>Profit is provisional until product costs or recipes are set.</span>
+                </p>
+              )}
             </Card>
             <Card className="p-4">
-              <p className="text-xs uppercase tracking-wider text-charcoal-muted">Stock Valuation</p>
-              <p className="font-display text-2xl font-semibold text-charcoal mt-1">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs uppercase tracking-wider text-charcoal-muted">Stock Valuation</p>
+                {valuationMissing && (
+                  <Badge tone="warning">Cost not set</Badge>
+                )}
+              </div>
+              <p className="font-display text-2xl font-semibold text-charcoal mt-1 tabular-nums">
                 {inventoryReport ? formatEtb(Number(inventoryReport.total_inventory_cost_valuation_etb)) : '—'}
               </p>
               <p className="text-xs text-charcoal-muted mt-1">
@@ -368,23 +466,68 @@ export function ReportsPage() {
             </Card>
             <Card className="p-4">
               <p className="text-xs uppercase tracking-wider text-charcoal-muted">Sales volume</p>
-              <p className="font-display text-2xl font-semibold text-charcoal mt-1">{salesReport ? salesReport.pos_sales_count + salesReport.customer_orders_count : '—'}</p>
+              <p className="font-display text-2xl font-semibold text-charcoal mt-1 tabular-nums">{salesReport ? salesReport.pos_sales_count + salesReport.customer_orders_count : '—'}</p>
               <p className="text-xs text-charcoal-muted mt-1">POS sales: {salesReport?.pos_sales_count ?? '—'} · Customer orders: {salesReport?.customer_orders_count ?? '—'}</p>
             </Card>
             <Card className="p-4">
               <p className="text-xs uppercase tracking-wider text-charcoal-muted">Production Yield</p>
-              <p className="font-display text-2xl font-semibold text-charcoal mt-1">
-                {productionReport ? `${productionReport.total_good_quantity} units` : '—'}
+              <p className="font-display text-2xl font-semibold text-charcoal mt-1 tabular-nums">
+                {productionReport ? `${formatUnits(productionReport.total_good_quantity)} units` : '—'}
               </p>
               <p className="text-xs text-charcoal-muted mt-1">
-                Wastage: {productionReport?.total_wastage_quantity ?? '—'} · Yield: {productionReport?.yield_rate_percent ?? '—'}%
+                Wastage: {productionReport ? formatUnits(productionReport.total_wastage_quantity) : '—'} · Yield: {productionReport ? formatUnits(productionReport.yield_rate_percent) : '—'}%
               </p>
             </Card>
           </div>
 
           <Card className="mb-6 overflow-hidden">
             <CardHeader title="Branch comparison" subtitle="Backend financial, inventory, and production totals for branches in your authorized scope." />
-            <div className="overflow-x-auto"><table className="w-full text-sm min-w-[900px]"><thead><tr className="border-b bg-beige-100/60 text-left">{['BRANCH', 'REVENUE', 'COGS', 'GROSS PROFIT', 'EXPENSES', 'NET PROFIT', 'RECEIVABLES', 'PAYABLES'].map((heading) => <th className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-charcoal-muted" key={heading}>{heading}</th>)}</tr></thead><tbody className="divide-y divide-beige-100">{(branchReport?.branches ?? []).map((branch) => <tr key={branch.branch_id}><td className="px-4 py-2.5 font-medium">{branch.branch_name} <span className="text-xs text-charcoal-muted">{branch.branch_code}</span></td><td className="px-4 py-2.5">{formatEtb(Number(branch.total_revenue_etb))}</td><td className="px-4 py-2.5">{formatEtb(Number(branch.total_cogs_etb))}</td><td className="px-4 py-2.5">{formatEtb(Number(branch.gross_profit_etb))}</td><td className="px-4 py-2.5">{formatEtb(Number(branch.total_expenses_etb))}</td><td className="px-4 py-2.5 font-semibold">{formatEtb(Number(branch.net_profit_etb))}</td><td className="px-4 py-2.5">{formatEtb(Number(branch.receivables_etb))}</td><td className="px-4 py-2.5">{formatEtb(Number(branch.payables_etb))}</td></tr>)}{!branchReport?.branches.length && <tr><td colSpan={8} className="px-4 py-6 text-center text-sm text-charcoal-muted">No branch data for this scope and period.</td></tr>}</tbody></table></div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm min-w-[900px]">
+                <thead>
+                  <tr className="border-b bg-beige-100/60">
+                    <th className="px-4 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wider text-charcoal-muted">BRANCH</th>
+                    {['REVENUE', 'COGS', 'GROSS PROFIT', 'EXPENSES', 'NET PROFIT', 'RECEIVABLES', 'PAYABLES'].map((heading) => (
+                      <th className="px-4 py-2.5 text-right text-[11px] font-semibold uppercase tracking-wider text-charcoal-muted whitespace-nowrap" key={heading}>
+                        {heading}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-beige-100">
+                  {(branchReport?.branches ?? []).map((branch) => {
+                    const branchCogsMissing = Number(branch.total_revenue_etb) > 0 && Number(branch.total_cogs_etb) === 0;
+                    return (
+                      <tr key={branch.branch_id}>
+                        <td className="px-4 py-2.5 font-medium whitespace-nowrap">
+                          {branch.branch_name} <span className="text-xs text-charcoal-muted">{branch.branch_code}</span>
+                        </td>
+                        <td className="px-4 py-2.5 text-right tabular-nums whitespace-nowrap">{formatEtb(Number(branch.total_revenue_etb))}</td>
+                        <td className="px-4 py-2.5 text-right tabular-nums whitespace-nowrap">
+                          {branchCogsMissing ? (
+                            <span className="text-xs font-medium text-amber-700">Cost not set</span>
+                          ) : (
+                            formatEtb(Number(branch.total_cogs_etb))
+                          )}
+                        </td>
+                        <td className="px-4 py-2.5 text-right tabular-nums whitespace-nowrap">{formatEtb(Number(branch.gross_profit_etb))}</td>
+                        <td className="px-4 py-2.5 text-right tabular-nums whitespace-nowrap">{formatEtb(Number(branch.total_expenses_etb))}</td>
+                        <td className="px-4 py-2.5 text-right font-semibold tabular-nums whitespace-nowrap">{formatEtb(Number(branch.net_profit_etb))}</td>
+                        <td className="px-4 py-2.5 text-right tabular-nums whitespace-nowrap">{formatEtb(Number(branch.receivables_etb))}</td>
+                        <td className="px-4 py-2.5 text-right tabular-nums whitespace-nowrap">{formatEtb(Number(branch.payables_etb))}</td>
+                      </tr>
+                    );
+                  })}
+                  {!branchReport?.branches.length && (
+                    <tr>
+                      <td colSpan={8} className="px-4 py-6 text-center text-sm text-charcoal-muted">
+                        No branch data for this scope and period.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </Card>
 
           <div className="grid lg:grid-cols-2 gap-6 mb-6">
@@ -432,24 +575,34 @@ export function ReportsPage() {
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead>
-                    <tr className="border-b border-beige-200 bg-beige-100/60 text-left">
-                      {['PRODUCT', 'UNITS SOLD', 'REVENUE', 'COGS', 'GROSS PROFIT'].map((h) => (
-                        <th key={h} className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-charcoal-muted">
+                    <tr className="border-b border-beige-200 bg-beige-100/60">
+                      <th className="px-4 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wider text-charcoal-muted">PRODUCT</th>
+                      {['UNITS SOLD', 'REVENUE', 'COGS', 'GROSS PROFIT'].map((h) => (
+                        <th key={h} className="px-4 py-2.5 text-right text-[11px] font-semibold uppercase tracking-wider text-charcoal-muted whitespace-nowrap">
                           {h}
                         </th>
                       ))}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-beige-100">
-                    {(revenueCogs?.product_profitability ?? []).map((product) => (
-                      <tr key={product.sku}>
-                        <td className="px-4 py-2.5 font-medium">{product.name} <span className="text-xs text-charcoal-muted">{product.sku}</span></td>
-                        <td className="px-4 py-2.5">{product.units_sold}</td>
-                        <td className="px-4 py-2.5 font-semibold">{formatEtb(Number(product.revenue_etb))}</td>
-                        <td className="px-4 py-2.5 text-charcoal-muted">{formatEtb(Number(product.cogs_etb))}</td>
-                        <td className="px-4 py-2.5">{formatEtb(Number(product.gross_profit_etb))}</td>
-                      </tr>
-                    ))}
+                    {(revenueCogs?.product_profitability ?? []).map((product) => {
+                      const rowCogsMissing = Number(product.revenue_etb) > 0 && Number(product.cogs_etb) === 0;
+                      return (
+                        <tr key={product.sku}>
+                          <td className="px-4 py-2.5 font-medium">{product.name} <span className="text-xs text-charcoal-muted">{product.sku}</span></td>
+                          <td className="px-4 py-2.5 text-right tabular-nums">{formatUnits(product.units_sold)}</td>
+                          <td className="px-4 py-2.5 text-right font-semibold tabular-nums whitespace-nowrap">{formatEtb(Number(product.revenue_etb))}</td>
+                          <td className="px-4 py-2.5 text-right tabular-nums whitespace-nowrap">
+                            {rowCogsMissing ? (
+                              <span className="text-xs font-medium text-amber-700">Cost not set</span>
+                            ) : (
+                              <span className="text-charcoal-muted">{formatEtb(Number(product.cogs_etb))}</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 text-right tabular-nums whitespace-nowrap">{formatEtb(Number(product.gross_profit_etb))}</td>
+                        </tr>
+                      );
+                    })}
                     {(!revenueCogs?.product_profitability.length) && <tr><td colSpan={5} className="px-4 py-6 text-center text-sm text-charcoal-muted">No product sales for the selected dates.</td></tr>}
                   </tbody>
                 </table>
