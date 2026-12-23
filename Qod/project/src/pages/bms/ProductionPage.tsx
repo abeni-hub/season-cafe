@@ -348,7 +348,38 @@ export function ProductionPage() {
           <CardHeader title="Production Batch History" subtitle="Server recorded batches, ingredient consumption, completion, and finished output." />
           {batchError && <div className="px-5 py-3 text-sm text-red-800">{batchError} <Button size="sm" variant="outline" onClick={() => void reloadBatches()}>Retry</Button></div>}
           {batchLoading && <div className="px-5 py-3 text-sm text-charcoal-muted">Loading production history…</div>}
-          <div className="overflow-x-auto">
+          <div className="divide-y divide-beige-200 md:hidden">
+            {productionBatches.map((batch) => (
+              <div key={batch.id} className="p-4 space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="font-mono text-xs font-semibold text-green-800">{batch.reference}</p>
+                    <p className="text-sm font-medium text-charcoal truncate">{batch.productName} · {batch.variantName}</p>
+                    <p className="text-xs text-charcoal-muted">{batch.branchCode} · {dateTimeLabel(batch.createdAt)}</p>
+                  </div>
+                  <Badge tone={batch.status === 'completed' ? 'success' : batch.status === 'cancelled' ? 'danger' : 'warning'} dot>
+                    {batch.status.replace('_', ' ')}
+                  </Badge>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <span className="text-xs text-charcoal-muted">Qty: <strong className="text-charcoal">{batch.plannedQuantity}</strong></span>
+                  {canManageProduction && ['planned', 'in_production', 'quality_check'].includes(batch.status) ? (
+                    <Button size="sm" variant="outline" disabled={batchBusyId === batch.id} onClick={() => void advanceServerBatch(batch)}>
+                      {batchBusyId === batch.id ? 'Saving…' : batch.status === 'planned' ? 'Start' : batch.status === 'in_production' ? 'Quality check' : 'Complete'}
+                    </Button>
+                  ) : batch.status === 'completed' ? (
+                    <span className="text-xs text-green-700">Recorded: {batch.goodQuantity}</span>
+                  ) : (
+                    <span className="text-xs text-charcoal-muted">{batch.ingredientsConsumed ? 'Ingredients consumed' : 'No stock change'}</span>
+                  )}
+                </div>
+              </div>
+            ))}
+            {!batchLoading && productionBatches.length === 0 && (
+              <p className="px-4 py-8 text-center text-sm text-charcoal-muted">No production batches for this branch.</p>
+            )}
+          </div>
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-sm min-w-[640px]">
               <thead>
                 <tr className="border-b border-beige-200 bg-beige-100/60 text-left">

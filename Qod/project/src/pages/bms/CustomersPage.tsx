@@ -288,105 +288,180 @@ export function CustomersPage() {
             </p>
           </div>
         ) : (
-          <div className="overflow-x-auto thin-scroll">
-            <table className="w-full text-sm min-w-[760px]">
-              <thead>
-                <tr className="border-b border-beige-200 bg-beige-100/60 text-left text-xs uppercase tracking-wider text-charcoal-muted">
-                  <th className="px-4 py-3">Customer</th>
-                  <th className="px-4 py-3">Branch</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3">Visits</th>
-                  <th className="px-4 py-3">Giveaways</th>
-                  <th className="px-4 py-3 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-beige-100">
-                {filtered.map((customer) => {
-                  const eligible = customer.totalVisits >= threshold;
-                  const pct = Math.min(100, Math.round((customer.totalVisits / threshold) * 100));
-                  const rowBusy = busyId === customer.id;
-                  return (
-                    <tr key={customer.id} className="hover:bg-cream-100/50">
-                      <td className="px-4 py-3">
-                        <p className="font-semibold text-charcoal">{customer.name}</p>
-                        <p className="text-xs text-charcoal-muted">
+          <>
+            <div className="divide-y divide-beige-100 md:hidden">
+              {filtered.map((customer) => {
+                const eligible = customer.totalVisits >= threshold;
+                const pct = Math.min(100, Math.round((customer.totalVisits / threshold) * 100));
+                const rowBusy = busyId === customer.id;
+                return (
+                  <div key={customer.id} className="p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-semibold text-charcoal truncate">{customer.name}</p>
+                        <p className="text-xs text-charcoal-muted truncate">
                           {customer.phone || customer.email || 'No contact info'}
                         </p>
-                      </td>
-                      <td className="px-4 py-3 text-charcoal-soft">
-                        {customer.branchName ?? 'All branches'}
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="flex flex-wrap gap-1.5">
-                          {customer.isLoyal && <Badge tone="brand">Loyal</Badge>}
-                          {eligible && <Badge tone="success">Eligible</Badge>}
-                          {!customer.isLoyal && !eligible && <Badge tone="neutral">Regular</Badge>}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 min-w-[140px]">
-                        <div className="flex items-center justify-between text-xs font-semibold tabular-nums">
-                          <span className="text-charcoal">{customer.totalVisits} visits</span>
-                          <span className="text-charcoal-muted">
-                            {customer.totalOrders} orders · {customer.loyaltyVisits} logged
-                          </span>
-                        </div>
-                        <div className="mt-1 h-1.5 rounded-full bg-beige-100 overflow-hidden">
-                          <div
-                            className={`h-full rounded-full ${eligible ? 'bg-green-700' : 'bg-gold-500'}`}
-                            style={{ width: `${Math.max(customer.totalVisits > 0 ? 6 : 0, pct)}%` }}
-                          />
-                        </div>
-                      </td>
-                      <td className="px-4 py-3">
-                        <p className="font-semibold text-charcoal tabular-nums">
-                          {customer.loyaltyRewardsGiven} given
+                        <p className="text-xs text-charcoal-soft mt-0.5">
+                          {customer.branchName ?? 'All branches'}
                         </p>
-                        {customer.lastRewardedAt && (
-                          <p className="text-xs text-charcoal-muted">
-                            Last: {formatDate(customer.lastRewardedAt)}
-                          </p>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <div className="flex justify-end gap-1.5">
+                      </div>
+                      <div className="flex flex-wrap justify-end gap-1 shrink-0">
+                        {customer.isLoyal && <Badge tone="brand">Loyal</Badge>}
+                        {eligible && <Badge tone="success">Eligible</Badge>}
+                        {!customer.isLoyal && !eligible && <Badge tone="neutral">Regular</Badge>}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between text-xs font-semibold tabular-nums">
+                        <span className="text-charcoal">{customer.totalVisits} visits</span>
+                        <span className="text-charcoal-muted">
+                          {customer.loyaltyRewardsGiven} giveaways
+                        </span>
+                      </div>
+                      <div className="mt-1 h-1.5 rounded-full bg-beige-100 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${eligible ? 'bg-green-700' : 'bg-gold-500'}`}
+                          style={{ width: `${Math.max(customer.totalVisits > 0 ? 6 : 0, pct)}%` }}
+                        />
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        icon={<Plus className="w-3.5 h-3.5" />}
+                        disabled={rowBusy}
+                        onClick={() => void handleRecordVisit(customer)}
+                      >
+                        +1 Visit
+                      </Button>
+                      {canManage && (
+                        <>
                           <Button
                             size="sm"
-                            variant="outline"
-                            icon={<Plus className="w-3.5 h-3.5" />}
+                            variant={eligible ? 'secondary' : 'ghost'}
+                            icon={<Gift className="w-3.5 h-3.5" />}
                             disabled={rowBusy}
-                            onClick={() => void handleRecordVisit(customer)}
+                            onClick={() => void handleGrantReward(customer)}
                           >
-                            +1 Visit
+                            Reward
                           </Button>
-                          {canManage && (
-                            <>
-                              <Button
-                                size="sm"
-                                variant={eligible ? 'secondary' : 'ghost'}
-                                icon={<Gift className="w-3.5 h-3.5" />}
-                                disabled={rowBusy}
-                                onClick={() => void handleGrantReward(customer)}
-                              >
-                                Reward
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                icon={<Edit3 className="w-3.5 h-3.5" />}
-                                onClick={() => openEdit(customer)}
-                              >
-                                Edit
-                              </Button>
-                            </>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            icon={<Edit3 className="w-3.5 h-3.5" />}
+                            onClick={() => openEdit(customer)}
+                          >
+                            Edit
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="hidden md:block overflow-x-auto thin-scroll">
+              <table className="w-full text-sm min-w-[760px]">
+                <thead>
+                  <tr className="border-b border-beige-200 bg-beige-100/60 text-left text-xs uppercase tracking-wider text-charcoal-muted">
+                    <th className="px-4 py-3">Customer</th>
+                    <th className="px-4 py-3">Branch</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3">Visits</th>
+                    <th className="px-4 py-3">Giveaways</th>
+                    <th className="px-4 py-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-beige-100">
+                  {filtered.map((customer) => {
+                    const eligible = customer.totalVisits >= threshold;
+                    const pct = Math.min(100, Math.round((customer.totalVisits / threshold) * 100));
+                    const rowBusy = busyId === customer.id;
+                    return (
+                      <tr key={customer.id} className="hover:bg-cream-100/50">
+                        <td className="px-4 py-3">
+                          <p className="font-semibold text-charcoal">{customer.name}</p>
+                          <p className="text-xs text-charcoal-muted">
+                            {customer.phone || customer.email || 'No contact info'}
+                          </p>
+                        </td>
+                        <td className="px-4 py-3 text-charcoal-soft">
+                          {customer.branchName ?? 'All branches'}
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="flex flex-wrap gap-1.5">
+                            {customer.isLoyal && <Badge tone="brand">Loyal</Badge>}
+                            {eligible && <Badge tone="success">Eligible</Badge>}
+                            {!customer.isLoyal && !eligible && <Badge tone="neutral">Regular</Badge>}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 min-w-[140px]">
+                          <div className="flex items-center justify-between text-xs font-semibold tabular-nums">
+                            <span className="text-charcoal">{customer.totalVisits} visits</span>
+                            <span className="text-charcoal-muted">
+                              {customer.totalOrders} orders · {customer.loyaltyVisits} logged
+                            </span>
+                          </div>
+                          <div className="mt-1 h-1.5 rounded-full bg-beige-100 overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${eligible ? 'bg-green-700' : 'bg-gold-500'}`}
+                              style={{ width: `${Math.max(customer.totalVisits > 0 ? 6 : 0, pct)}%` }}
+                            />
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <p className="font-semibold text-charcoal tabular-nums">
+                            {customer.loyaltyRewardsGiven} given
+                          </p>
+                          {customer.lastRewardedAt && (
+                            <p className="text-xs text-charcoal-muted">
+                              Last: {formatDate(customer.lastRewardedAt)}
+                            </p>
                           )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <div className="flex justify-end gap-1.5">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              icon={<Plus className="w-3.5 h-3.5" />}
+                              disabled={rowBusy}
+                              onClick={() => void handleRecordVisit(customer)}
+                            >
+                              +1 Visit
+                            </Button>
+                            {canManage && (
+                              <>
+                                <Button
+                                  size="sm"
+                                  variant={eligible ? 'secondary' : 'ghost'}
+                                  icon={<Gift className="w-3.5 h-3.5" />}
+                                  disabled={rowBusy}
+                                  onClick={() => void handleGrantReward(customer)}
+                                >
+                                  Reward
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  icon={<Edit3 className="w-3.5 h-3.5" />}
+                                  onClick={() => openEdit(customer)}
+                                >
+                                  Edit
+                                </Button>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </Card>
 

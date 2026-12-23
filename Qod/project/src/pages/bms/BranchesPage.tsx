@@ -487,7 +487,22 @@ export function BranchesPage() {
             title="Branch Cake Stock Comparison"
             subtitle="Live shelf quantities at Home Bakery hub and every Café / retail branch."
           />
-          <div className="overflow-x-auto">
+          <div className="divide-y divide-beige-200 md:hidden">
+            {products.map((p) => (
+              <div key={p.id} className="p-4 space-y-2">
+                <p className="font-semibold text-sm text-charcoal">{productName(p)}</p>
+                <div className="grid grid-cols-2 gap-2">
+                  {branches.map((b) => (
+                    <div key={b.id} className="flex items-center justify-between rounded-lg bg-cream-50 border border-beige-200 px-3 py-2 text-xs">
+                      <span className="text-charcoal-muted font-medium truncate">{b.code}</span>
+                      <span className="font-semibold text-charcoal tabular-nums">{getBranchProductQty(b, p.id)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-sm min-w-[640px]">
               <thead>
                 <tr className="border-b border-beige-200 bg-beige-100/60 text-left">

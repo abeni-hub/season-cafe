@@ -405,7 +405,89 @@ export function InventoryPage() {
 
   const renderAccordionTable = (items: GroupedItem[]) => (
     <Card className="overflow-hidden">
-      <div className="overflow-x-auto">
+      <div className="divide-y divide-beige-200 md:hidden">
+        {items.map((item) => {
+          const expanded = Boolean(expandedKeys[item.key]);
+          return (
+            <div key={item.key} className="p-4 space-y-2.5">
+              <button
+                type="button"
+                aria-expanded={expanded}
+                onClick={() => toggleExpanded(item.key)}
+                className="w-full min-h-[44px] flex items-center justify-between gap-2 text-left"
+              >
+                <div className="min-w-0">
+                  <p className="font-semibold text-sm text-charcoal truncate">{item.itemName}</p>
+                  {item.variantName && <p className="text-xs text-charcoal-muted truncate">{item.variantName}</p>}
+                  <p className="text-xs text-charcoal-soft tabular-nums mt-0.5">
+                    {item.totalQty.toLocaleString()} {item.unit} · {item.warehouses.length}{' '}
+                    {item.warehouses.length === 1 ? 'warehouse' : 'warehouses'}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {item.isAllOut ? (
+                    <Badge tone="danger" dot>Out</Badge>
+                  ) : item.hasLowStock ? (
+                    <Badge tone="warning" dot>Low</Badge>
+                  ) : (
+                    <Badge tone="success" dot>OK</Badge>
+                  )}
+                  {expanded ? <ChevronDown className="w-4 h-4 text-green-900" /> : <ChevronRight className="w-4 h-4 text-charcoal-muted" />}
+                </div>
+              </button>
+              {expanded && (
+                <div className="space-y-2 pt-1">
+                  {item.warehouses.map(({ branchId, branchCode, branchName, row }) => {
+                    const isOut = row.quantity <= 0;
+                    return (
+                      <div key={`${item.key}-${branchId}`} className="rounded-xl border border-beige-200 bg-cream-50/70 p-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-charcoal">{branchName} ({branchCode})</span>
+                          <span className={`text-xs font-semibold tabular-nums ${isOut ? 'text-red-700' : 'text-charcoal'}`}>
+                            {row.quantity.toLocaleString()} {row.unit}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {canManage && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              icon={<Boxes className="w-3.5 h-3.5" />}
+                              onClick={() => {
+                                setAdjustRow(row);
+                                setDelta('');
+                                setNote('');
+                              }}
+                            >
+                              Adjust
+                            </Button>
+                          )}
+                          {canTransfer && !isOut && activeBranches.some((b) => b.id !== row.branchId) && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              icon={<ArrowRightLeft className="w-3.5 h-3.5" />}
+                              onClick={() => {
+                                setTransferRow(row);
+                                setToBranchId(activeBranches.find((b) => b.id !== row.branchId)?.id ?? '');
+                                setTransferQty('');
+                                setTransferNote('');
+                              }}
+                            >
+                              Transfer
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      <div className="hidden md:block overflow-x-auto">
         <table className="w-full text-sm min-w-[680px]">
           <thead>
             <tr className="border-b border-beige-200 bg-beige-100/70 text-left">
