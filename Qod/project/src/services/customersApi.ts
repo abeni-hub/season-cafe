@@ -14,6 +14,10 @@ export interface LoyaltyCustomer {
   outstandingBalanceEtb: number;
   totalOrders: number;
   isLoyal: boolean;
+  birthday?: string;
+  birthdayReminderDays: number;
+  daysUntilBirthday?: number;
+  isBirthdayReminderDue: boolean;
   loyaltyVisits: number;
   totalVisits: number;
   loyaltyRewardsGiven: number;
@@ -36,6 +40,10 @@ interface CustomerDto {
   outstanding_balance_etb: string;
   total_orders: number;
   is_loyal?: boolean;
+  birthday?: string | null;
+  birthday_reminder_days?: number;
+  days_until_birthday?: number | null;
+  is_birthday_reminder_due?: boolean;
   loyalty_visits?: number;
   total_visits?: number;
   loyalty_rewards_given?: number;
@@ -61,6 +69,13 @@ function mapCustomer(dto: CustomerDto): LoyaltyCustomer {
     outstandingBalanceEtb: Number(dto.outstanding_balance_etb ?? 0),
     totalOrders,
     isLoyal: Boolean(dto.is_loyal),
+    birthday: dto.birthday ?? undefined,
+    birthdayReminderDays: dto.birthday_reminder_days !== undefined ? Number(dto.birthday_reminder_days) : 5,
+    daysUntilBirthday:
+      dto.days_until_birthday !== undefined && dto.days_until_birthday !== null
+        ? Number(dto.days_until_birthday)
+        : undefined,
+    isBirthdayReminderDue: Boolean(dto.is_birthday_reminder_due),
     loyaltyVisits,
     totalVisits: dto.total_visits !== undefined ? Number(dto.total_visits) : totalOrders + loyaltyVisits,
     loyaltyRewardsGiven: Number(dto.loyalty_rewards_given ?? 0),
@@ -89,6 +104,8 @@ export const customersApi = {
     notes?: string;
     customerType?: LoyaltyCustomer['customerType'];
     isLoyal?: boolean;
+    birthday?: string | null;
+    birthdayReminderDays?: number;
     loyaltyVisits?: number;
   }): Promise<LoyaltyCustomer> {
     const dto = await apiClient.post<CustomerDto>('/orders/customers/', {
@@ -100,6 +117,8 @@ export const customersApi = {
       address: input.address?.trim() ?? '',
       notes: input.notes?.trim() ?? '',
       is_loyal: input.isLoyal ?? true,
+      birthday: input.birthday ? input.birthday : null,
+      birthday_reminder_days: input.birthdayReminderDays ?? 5,
       loyalty_visits: input.loyaltyVisits ?? 0,
       is_active: true,
     });
@@ -117,6 +136,8 @@ export const customersApi = {
       notes: string;
       customerType: LoyaltyCustomer['customerType'];
       isLoyal: boolean;
+      birthday: string | null;
+      birthdayReminderDays: number;
       loyaltyVisits: number;
       isActive: boolean;
     }>
@@ -130,6 +151,8 @@ export const customersApi = {
     if (patch.notes !== undefined) body.notes = patch.notes.trim();
     if (patch.customerType !== undefined) body.customer_type = patch.customerType;
     if (patch.isLoyal !== undefined) body.is_loyal = patch.isLoyal;
+    if (patch.birthday !== undefined) body.birthday = patch.birthday || null;
+    if (patch.birthdayReminderDays !== undefined) body.birthday_reminder_days = patch.birthdayReminderDays;
     if (patch.loyaltyVisits !== undefined) body.loyalty_visits = Math.max(0, Math.round(patch.loyaltyVisits));
     if (patch.isActive !== undefined) body.is_active = patch.isActive;
     return mapCustomer(await apiClient.patch<CustomerDto>(`/orders/customers/${id}/`, body));

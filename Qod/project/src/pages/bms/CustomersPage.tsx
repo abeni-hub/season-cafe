@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Award, Edit3, Gift, Heart, Plus, Search, UserPlus } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
+import { Award, Cake, Edit3, Gift, Heart, Plus, Search, UserPlus } from 'lucide-react';
 import { PageHeader } from '@/components/bms/shared';
 import { Badge, Button, Card, Input, Modal, Select, Switch, Tabs, Textarea, useToast } from '@/components/ui';
 import { useAdminAuth } from '@/admin/auth';
@@ -9,21 +10,59 @@ import { customersApi, type LoyaltyCustomer } from '@/services/customersApi';
 import { extractErrorMessage } from '@/services/http';
 
 const THRESHOLD_STORAGE_KEY = 'seasons-cake-loyalty-threshold';
+const BIRTHDAY_WINDOW_KEY = 'seasons-cake-birthday-window';
+
+function formatBirthdayShort(isoDate: string): string {
+  const parts = isoDate.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return isoDate;
+  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2], 12, 0, 0));
+  return dt.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+}
+
+function birthdayCountdownLabel(days: number): string {
+  if (days === 0) return 'Today!';
+  if (days === 1) return 'Tomorrow';
+  return `In ${days} days`;
+}
 
 export function CustomersPage() {
   const { currentUser, hasPermission } = useAdminAuth();
   const { branches, activeBranchId } = useAdminStore();
   const { formatDate } = useI18n();
   const toast = useToast();
+  const [searchParams] = useSearchParams();
 
   const canManage = hasPermission('customers.manage');
 
   const [customers, setCustomers] = useState<LoyaltyCustomer[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<'all' | 'loyal' | 'eligible'>('loyal');
+  const initialTab = searchParams.get('tab');
+  const [tab, setTab] = useState<'all' | 'loyal' | 'eligible' | 'birthdays'>(
+    initialTab === 'birthdays' || initialTab === 'eligible' || initialTab === 'all' ? initialTab : 'loyal'
+  );
   const [search, setSearch] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  const [birthdayWindow, setBirthdayWindow] = useState<'customer' | '5' | '10'>(() => {
+    if (typeof window === 'undefined') return 'customer';
+    const saved = window.localStorage.getItem(BIRTHDAY_WINDOW_KEY);
+    return saved === '5' || saved === '10' || saved === 'customer' ? saved : 'customer';
+  });
+
+  const updateBirthdayWindow = (next: 'customer' | '5' | '10') => {
+    setBirthdayWindow(next);
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(BIRTHDAY_WINDOW_KEY, next);
+    }
+  };
+
+  useEffect(() => {
+    const paramTab = searchParams.get('tab');
+    if (paramTab === 'birthdays' || paramTab === 'eligible' || paramTab === 'all' || paramTab === 'loyal') {
+      setTab(paramTab);
+    }
+  }, [searchParams]);
 
   const [threshold, setThreshold] = useState<number>(() => {
     if (typeof window === 'undefined') return 5;
@@ -49,6 +88,8 @@ export function CustomersPage() {
   const [branchId, setBranchId] = useState('');
   const [notes, setNotes] = useState('');
   const [isLoyal, setIsLoyal] = useState(true);
+  const [birthday, setBirthday] = useState('');
+  const [birthdayReminderDays, setBirthdayReminderDays] = useState<'5' | '10'>('5');
   const [loyaltyVisits, setLoyaltyVisits] = useState('0');
 
   const reload = useCallback(async () => {
@@ -81,6 +122,8 @@ export function CustomersPage() {
     setBranchId(defaultBranchId);
     setNotes('');
     setIsLoyal(true);
+    setBirthday('');
+    setBirthdayReminderDays('5');
     setLoyaltyVisits('1');
     setModalOpen(true);
   };
@@ -93,6 +136,8 @@ export function CustomersPage() {
     setBranchId(customer.branchId ?? '');
     setNotes(customer.notes);
     setIsLoyal(customer.isLoyal);
+    setBirthday(customer.birthday ?? '');
+    setBirthdayReminderDays(customer.birthdayReminderDays >= 10 ? '10' : '5');
     setLoyaltyVisits(String(customer.loyaltyVisits));
     setModalOpen(true);
   };
@@ -105,6 +150,7 @@ export function CustomersPage() {
     setSaving(true);
     try {
       const parsedVisits = Math.max(0, Math.round(Number(loyaltyVisits) || 0));
+      const parsedReminderDays = Number(birthdayReminderDays) === 10 ? 10 : 5;
       if (editing) {
         await customersApi.update(editing.id, {
           name,
@@ -113,6 +159,8 @@ export function CustomersPage() {
           branchId: branchId || null,
           notes,
           isLoyal,
+          birthday: birthday || null,
+          birthdayReminderDays: parsedReminderDays,
           loyaltyVisits: parsedVisits,
         });
         toast.push(`${name.trim()} updated.`, 'success');
@@ -124,6 +172,8 @@ export function CustomersPage() {
           branchId: branchId || undefined,
           notes,
           isLoyal,
+          birthday: birthday || null,
+          birthdayReminderDays: parsedReminderDays,
           loyaltyVisits: parsedVisits,
         });
         toast.push(`${name.trim()} registered as a customer.`, 'success');
@@ -173,12 +223,30 @@ export function CustomersPage() {
     [customers]
   );
 
+  const isBirthdayDue = useCallback(
+    (c: LoyaltyCustomer) => {
+      if (!c.isLoyal || !c.isActive || c.daysUntilBirthday === undefined) return false;
+      const limit = birthdayWindow === 'customer' ? c.birthdayReminderDays : Number(birthdayWindow);
+      return c.daysUntilBirthday >= 0 && c.daysUntilBirthday <= limit;
+    },
+    [birthdayWindow]
+  );
+
+  const upcomingBirthdays = useMemo(
+    () =>
+      customers
+        .filter(isBirthdayDue)
+        .sort((a, b) => (a.daysUntilBirthday ?? 999) - (b.daysUntilBirthday ?? 999) || a.name.localeCompare(b.name)),
+    [customers, isBirthdayDue]
+  );
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return customers
       .filter((c) => {
         if (tab === 'loyal' && !c.isLoyal) return false;
         if (tab === 'eligible' && c.totalVisits < threshold) return false;
+        if (tab === 'birthdays' && !isBirthdayDue(c)) return false;
         if (!q) return true;
         return (
           c.name.toLowerCase().includes(q) ||
@@ -186,8 +254,12 @@ export function CustomersPage() {
           c.email.toLowerCase().includes(q)
         );
       })
-      .sort((a, b) => b.totalVisits - a.totalVisits || a.name.localeCompare(b.name));
-  }, [customers, tab, search, threshold]);
+      .sort((a, b) =>
+        tab === 'birthdays'
+          ? (a.daysUntilBirthday ?? 999) - (b.daysUntilBirthday ?? 999) || a.name.localeCompare(b.name)
+          : b.totalVisits - a.totalVisits || a.name.localeCompare(b.name)
+      );
+  }, [customers, tab, search, threshold, isBirthdayDue]);
 
   return (
     <div className="space-y-5">
@@ -210,7 +282,7 @@ export function CustomersPage() {
       )}
 
       {/* Compact KPI summary */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <Card className="p-4 border-l-4 border-l-green-800">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-charcoal-muted">Registered Loyal Members</span>
@@ -231,6 +303,21 @@ export function CustomersPage() {
             {eligibleCount}
           </p>
         </Card>
+        <button
+          type="button"
+          onClick={() => setTab('birthdays')}
+          className="text-left rounded-card focus:outline-none focus-visible:ring-2 focus-visible:ring-green-700"
+        >
+          <Card className="p-4 border-l-4 border-l-gold-500 hover:border-gold-500 transition-colors h-full">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-charcoal-muted">Upcoming Birthdays</span>
+              <Cake className="w-4 h-4 text-gold-500" />
+            </div>
+            <p className="mt-1.5 font-display text-2xl font-semibold text-charcoal tabular-nums">
+              {upcomingBirthdays.length}
+            </p>
+          </Card>
+        </button>
         <Card className="p-4 border-l-4 border-l-terra-500">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-charcoal-muted">Giveaways Given</span>
@@ -242,19 +329,62 @@ export function CustomersPage() {
         </Card>
       </div>
 
+      {/* Upcoming Birthday Reminder Banner */}
+      {upcomingBirthdays.length > 0 && (
+        <Card className="p-4 border-gold-500/50 bg-gold-50/70">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <Cake className="w-5 h-5 text-terra-600 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-charcoal">
+                  {upcomingBirthdays.length === 1
+                    ? '1 loyal customer birthday coming up'
+                    : `${upcomingBirthdays.length} loyal customer birthdays coming up`}
+                </p>
+                <div className="mt-1 flex flex-wrap gap-2">
+                  {upcomingBirthdays.slice(0, 5).map((c) => (
+                    <span
+                      key={c.id}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-beige-300 bg-white px-2.5 py-1 text-xs font-medium text-charcoal"
+                    >
+                      <span className="font-semibold">{c.name}</span>
+                      {c.daysUntilBirthday !== undefined && (
+                        <span className={c.daysUntilBirthday <= 1 ? 'text-red-700 font-semibold' : 'text-amber-700'}>
+                          {birthdayCountdownLabel(c.daysUntilBirthday)}
+                        </span>
+                      )}
+                      {c.phone && <span className="text-charcoal-muted">· {c.phone}</span>}
+                    </span>
+                  ))}
+                  {upcomingBirthdays.length > 5 && (
+                    <span className="self-center text-xs text-charcoal-muted">
+                      +{upcomingBirthdays.length - 5} more
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+            <Button size="sm" variant="outline" onClick={() => setTab('birthdays')} className="shrink-0">
+              View birthdays
+            </Button>
+          </div>
+        </Card>
+      )}
+
       {/* Filters & Threshold */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-3">
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3">
         <Tabs
           tabs={[
             { id: 'loyal', label: `Loyal Members (${loyalCount})` },
+            { id: 'birthdays', label: `Birthdays (${upcomingBirthdays.length})` },
             { id: 'eligible', label: `Eligible ≥ ${threshold} (${eligibleCount})` },
             { id: 'all', label: `All Customers (${customers.length})` },
           ]}
           active={tab}
-          onChange={(id) => setTab(id as 'all' | 'loyal' | 'eligible')}
+          onChange={(id) => setTab(id as 'all' | 'loyal' | 'eligible' | 'birthdays')}
         />
         <div className="flex flex-wrap items-end gap-2">
-          <div className="relative w-full sm:w-60">
+          <div className="relative w-full sm:w-56">
             <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-charcoal-muted pointer-events-none" />
             <Input
               aria-label="Search customers"
@@ -263,6 +393,17 @@ export function CustomersPage() {
               onChange={(e) => setSearch(e.target.value)}
               className="pl-9"
             />
+          </div>
+          <div className="w-44">
+            <Select
+              label="Birthday alert"
+              value={birthdayWindow}
+              onChange={(e) => updateBirthdayWindow(e.target.value as 'customer' | '5' | '10')}
+            >
+              <option value="customer">Customer setting</option>
+              <option value="5">Next 5 days</option>
+              <option value="10">Next 10 days</option>
+            </Select>
           </div>
           <div className="w-32">
             <Input
@@ -305,6 +446,17 @@ export function CustomersPage() {
                         <p className="text-xs text-charcoal-soft mt-0.5">
                           {customer.branchName ?? 'All branches'}
                         </p>
+                        {customer.birthday && (
+                          <p className="text-xs text-charcoal-muted mt-0.5 flex flex-wrap items-center gap-1.5">
+                            <Cake className="w-3.5 h-3.5 text-terra-500" />
+                            <span>{formatBirthdayShort(customer.birthday)}</span>
+                            {isBirthdayDue(customer) && customer.daysUntilBirthday !== undefined && (
+                              <Badge tone={customer.daysUntilBirthday <= 1 ? 'danger' : 'warning'}>
+                                {birthdayCountdownLabel(customer.daysUntilBirthday)}
+                              </Badge>
+                            )}
+                          </p>
+                        )}
                       </div>
                       <div className="flex flex-wrap justify-end gap-1 shrink-0">
                         {customer.isLoyal && <Badge tone="brand">Loyal</Badge>}
@@ -386,6 +538,19 @@ export function CustomersPage() {
                           <p className="text-xs text-charcoal-muted">
                             {customer.phone || customer.email || 'No contact info'}
                           </p>
+                          {customer.birthday && (
+                            <p className="text-xs text-charcoal-soft mt-0.5 flex flex-wrap items-center gap-1.5">
+                              <Cake className="w-3.5 h-3.5 text-terra-500" />
+                              <span>
+                                {formatBirthdayShort(customer.birthday)} · {customer.birthdayReminderDays}d reminder
+                              </span>
+                              {isBirthdayDue(customer) && customer.daysUntilBirthday !== undefined && (
+                                <Badge tone={customer.daysUntilBirthday <= 1 ? 'danger' : 'warning'}>
+                                  {birthdayCountdownLabel(customer.daysUntilBirthday)}
+                                </Badge>
+                              )}
+                            </p>
+                          )}
                         </td>
                         <td className="px-4 py-3 text-charcoal-soft">
                           {customer.branchName ?? 'All branches'}
@@ -512,7 +677,23 @@ export function CustomersPage() {
               ))}
             </Select>
           </div>
-          <div className="grid sm:grid-cols-2 gap-3 items-center">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+            <Input
+              label="Birthday (optional)"
+              type="date"
+              value={birthday}
+              onChange={(e) => setBirthday(e.target.value)}
+            />
+            <Select
+              label="Birthday Reminder"
+              value={birthdayReminderDays}
+              onChange={(e) => setBirthdayReminderDays(e.target.value === '10' ? '10' : '5')}
+            >
+              <option value="5">5 days before</option>
+              <option value="10">10 days before</option>
+            </Select>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
             <Input
               label="Logged Visits"
               type="number"
@@ -520,7 +701,7 @@ export function CustomersPage() {
               value={loyaltyVisits}
               onChange={(e) => setLoyaltyVisits(e.target.value)}
             />
-            <div className="pt-4">
+            <div className="pt-2 sm:pt-4">
               <Switch
                 checked={isLoyal}
                 onChange={setIsLoyal}
@@ -531,7 +712,7 @@ export function CustomersPage() {
           <Textarea
             label="Notes (optional)"
             rows={2}
-            placeholder="Favorite cake, birthday month, giveaway note…"
+            placeholder="Favorite cake, giveaway note…"
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
           />

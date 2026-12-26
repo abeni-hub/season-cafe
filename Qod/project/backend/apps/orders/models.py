@@ -1,3 +1,4 @@
+from datetime import date
 from decimal import Decimal
 from typing import ClassVar
 
@@ -48,6 +49,11 @@ class Customer(UUIDModel, TimestampedModel):
     )
     total_orders = models.PositiveIntegerField(default=0)
     is_loyal = models.BooleanField(default=False, db_index=True)
+    birthday = models.DateField(null=True, blank=True, db_index=True)
+    birthday_reminder_days = models.PositiveSmallIntegerField(
+        default=5,
+        validators=[MinValueValidator(1), MaxValueValidator(30)],
+    )
     loyalty_visits = models.PositiveIntegerField(default=0)
     loyalty_rewards_given = models.PositiveIntegerField(default=0)
     last_rewarded_at = models.DateTimeField(null=True, blank=True)
@@ -55,6 +61,30 @@ class Customer(UUIDModel, TimestampedModel):
 
     class Meta:
         ordering = ("name",)
+
+    def days_until_birthday(self, today: date | None = None) -> int | None:
+        if self.birthday is None:
+            return None
+        ref = today or timezone.localdate()
+
+        def _birthday_in_year(year: int) -> date:
+            try:
+                return date(year, self.birthday.month, self.birthday.day)
+            except ValueError:
+                # Map Feb 29 to Feb 28 in non-leap years.
+                return date(year, 2, 28)
+
+        candidate = _birthday_in_year(ref.year)
+        if candidate < ref:
+            candidate = _birthday_in_year(ref.year + 1)
+        return (candidate - ref).days
+
+    @property
+    def is_birthday_reminder_due(self) -> bool:
+        if not self.is_loyal or not self.is_active or self.birthday is None:
+            return False
+        days = self.days_until_birthday()
+        return days is not None and 0 <= days <= self.birthday_reminder_days
 
     def __str__(self) -> str:
         return f"{self.name} ({self.organization_name})" if self.organization_name else self.name

@@ -343,15 +343,74 @@ def mark_all_notifications_read(
     return len(unread_list)
 
 
+def notify_upcoming_birthday_if_needed(
+    *,
+    customer: Any,
+    actor: User | None = None,
+) -> Notification | None:
+    """Emit a daily reminder notification when a loyal customer's birthday is within their reminder window."""
+    if not customer.is_loyal or not customer.is_active or customer.birthday is None:
+        return None
+    today = timezone.localdate()
+    days = customer.days_until_birthday(today)
+    if days is None or days > customer.birthday_reminder_days:
+        return None
+
+    already_sent_today = Notification.objects.filter(
+        category=NotificationCategory.SYSTEM,
+        target_type="customer_birthday",
+        target_id=str(customer.id),
+        created_at__date=today,
+    ).exists()
+    if already_sent_today:
+        return None
+
+    if days == 0:
+        title = f"Birthday today: {customer.name}"
+        when_text = "is today"
+        urgency = NotificationUrgency.URGENT
+    elif days == 1:
+        title = f"Birthday tomorrow: {customer.name}"
+        when_text = "is tomorrow"
+        urgency = NotificationUrgency.URGENT
+    else:
+        title = f"Upcoming birthday ({days}d): {customer.name}"
+        when_text = f"is in {days} days"
+        urgency = NotificationUrgency.NORMAL
+
+    phone_text = f" · {customer.phone}" if customer.phone else ""
+    message = (
+        f"Loyal customer {customer.name}'s birthday ({customer.birthday.strftime('%b %d')}) "
+        f"{when_text}{phone_text}. Prepare a birthday greeting or giveaway."
+    )
+    return create_notification(
+        category=NotificationCategory.SYSTEM,
+        urgency=urgency,
+        title=title,
+        message=message,
+        branch=customer.branch,
+        target_route="/bms/customers?tab=birthdays",
+        target_roles=[UserRole.OWNER, UserRole.MANAGER, UserRole.CASHIER],
+        target_type="customer_birthday",
+        target_id=str(customer.id),
+        actor=actor,
+        metadata={
+            "birthday": customer.birthday.isoformat(),
+            "days_until_birthday": days,
+            "reminder_days": customer.birthday_reminder_days,
+        },
+    )
+
+
 def scan_operational_alerts(
     *,
     actor: User,
     scoped_branch_ids: set | None,
     request: HttpRequest | None = None,
 ) -> dict[str, int]:
-    """Scan current low-stock balances and overdue active orders, emitting missing alerts."""
+    """Scan current low-stock balances, overdue active orders, and loyal customer birthdays."""
     from apps.inventory.models import FinishedProductStock, RawMaterialStock
-    from apps.orders.models import CustomerOrder, OrderStatus
+    from apps.orders.models import Customer, CustomerOrder, OrderStatus
 
     raw_qs = RawMaterialStock.objects.select_related("branch", "material", "material__unit").filter(
         branch__is_active=True, material__is_active=True
@@ -362,6 +421,11 @@ def scan_operational_alerts(
     order_qs = CustomerOrder.objects.select_related("branch", "production_branch").exclude(
         status__in=(OrderStatus.FULFILLED, OrderStatus.CANCELLED)
     )
+    customer_qs = Customer.objects.select_related("branch").filter(
+        is_active=True,
+        is_loyal=True,
+        birthday__isnull=False,
+    )
 
     if scoped_branch_ids is not None:
         raw_qs = raw_qs.filter(branch_id__in=scoped_branch_ids)
@@ -369,9 +433,13 @@ def scan_operational_alerts(
         order_qs = order_qs.filter(
             Q(branch_id__in=scoped_branch_ids) | Q(production_branch_id__in=scoped_branch_ids)
         )
+        customer_qs = customer_qs.filter(
+            Q(branch_id__in=scoped_branch_ids) | Q(branch__isnull=True)
+        )
 
     created_low_stock = 0
     created_overdue = 0
+    created_birthdays = 0
 
     for st in raw_qs:
         if st.is_low_stock and notify_low_stock_if_needed(
@@ -410,6 +478,10 @@ def scan_operational_alerts(
             ):
                 created_overdue += 1
 
+    for customer in customer_qs:
+        if notify_upcoming_birthday_if_needed(customer=customer, actor=actor):
+            created_birthdays += 1
+
     record_audit_log(
         action="core.operational_alerts_scanned",
         actor=actor,
@@ -418,9 +490,11 @@ def scan_operational_alerts(
         metadata={
             "low_stock_alerts_created": created_low_stock,
             "overdue_order_alerts_created": created_overdue,
+            "birthday_alerts_created": created_birthdays,
         },
     )
     return {
         "low_stock_alerts_created": created_low_stock,
         "overdue_order_alerts_created": created_overdue,
+        "birthday_alerts_created": created_birthdays,
     }

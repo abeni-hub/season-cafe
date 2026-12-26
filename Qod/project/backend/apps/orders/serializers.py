@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+from django.utils import timezone
 from rest_framework import serializers
 
 from apps.accounts.models import StaffProfile
@@ -34,6 +35,8 @@ class CustomerSerializer(serializers.ModelSerializer):
         source="get_customer_type_display", read_only=True
     )
     total_visits = serializers.SerializerMethodField()
+    days_until_birthday = serializers.SerializerMethodField()
+    is_birthday_reminder_due = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = Customer
@@ -52,6 +55,10 @@ class CustomerSerializer(serializers.ModelSerializer):
             "outstanding_balance_etb",
             "total_orders",
             "is_loyal",
+            "birthday",
+            "birthday_reminder_days",
+            "days_until_birthday",
+            "is_birthday_reminder_due",
             "loyalty_visits",
             "total_visits",
             "loyalty_rewards_given",
@@ -64,6 +71,9 @@ class CustomerSerializer(serializers.ModelSerializer):
 
     def get_total_visits(self, obj: Customer) -> int:
         return obj.total_orders + obj.loyalty_visits
+
+    def get_days_until_birthday(self, obj: Customer) -> int | None:
+        return obj.days_until_birthday()
 
 
 class CustomerWriteSerializer(serializers.ModelSerializer):
@@ -86,9 +96,16 @@ class CustomerWriteSerializer(serializers.ModelSerializer):
             "address",
             "notes",
             "is_loyal",
+            "birthday",
+            "birthday_reminder_days",
             "loyalty_visits",
             "is_active",
         )
+
+    def validate_birthday(self, value):
+        if value is not None and value > timezone.localdate():
+            raise serializers.ValidationError("Birthday cannot be in the future.")
+        return value
 
 
 class PosProductVariantSerializer(serializers.Serializer):

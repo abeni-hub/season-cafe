@@ -73,6 +73,7 @@ class NotificationMarkAllReadSerializer(serializers.Serializer):
 class NotificationScanResultSerializer(serializers.Serializer):
     low_stock_alerts_created = serializers.IntegerField()
     overdue_order_alerts_created = serializers.IntegerField()
+    birthday_alerts_created = serializers.IntegerField()
 
 
 class NotificationPreferenceSerializer(serializers.ModelSerializer):

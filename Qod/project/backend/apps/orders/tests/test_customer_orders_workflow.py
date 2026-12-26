@@ -813,3 +813,114 @@ def test_direct_kitchen_delivery_and_order_cancellation_restock_refund(order_env
         ).status_code
         == 409
     )
+
+
+@pytest.mark.django_db
+def test_loyal_customer_birthday_reminders(order_env):
+    from datetime import date, timedelta
+
+    from apps.core.models import Notification
+    from apps.orders.models import Customer
+
+    owner_client = _auth_client(order_env["owner"])
+    today = timezone.localdate()
+
+    def _past_birth_date(days_ahead: int) -> str:
+        target = today + timedelta(days=days_ahead)
+        # Put birth year 30 years in the past, handling Feb 29 cleanly.
+        try:
+            return date(target.year - 30, target.month, target.day).isoformat()
+        except ValueError:
+            return date(target.year - 30, 2, 28).isoformat()
+
+    # Future birthday is rejected
+    bad = owner_client.post(
+        "/api/v1/orders/customers/",
+        {
+            "branch_id": str(order_env["bole"].id),
+            "name": "Future Birth",
+            "is_loyal": True,
+            "birthday": (today + timedelta(days=1)).isoformat(),
+        },
+        format="json",
+    )
+    assert bad.status_code == 400
+
+    # 5-day reminder triggers immediately when birthday is in 5 days
+    due_5 = owner_client.post(
+        "/api/v1/orders/customers/",
+        {
+            "branch_id": str(order_env["bole"].id),
+            "name": "Tigist Bekele",
+            "phone": "+251911000111",
+            "is_loyal": True,
+            "birthday": _past_birth_date(5),
+            "birthday_reminder_days": 5,
+        },
+        format="json",
+    )
+    assert due_5.status_code == 201
+    assert due_5.json()["days_until_birthday"] == 5
+    assert due_5.json()["is_birthday_reminder_due"] is True
+    assert Notification.objects.filter(
+        target_type="customer_birthday",
+        target_id=due_5.json()["id"],
+        target_route="/bms/customers?tab=birthdays",
+    ).count() == 1
+
+    # 8 days away with 5-day reminder is NOT due yet; switching to 10-day reminder triggers alert
+    due_8 = owner_client.post(
+        "/api/v1/orders/customers/",
+        {
+            "branch_id": str(order_env["bole"].id),
+            "name": "Dawit Girma",
+            "is_loyal": True,
+            "birthday": _past_birth_date(8),
+            "birthday_reminder_days": 5,
+        },
+        format="json",
+    )
+    assert due_8.status_code == 201
+    assert due_8.json()["is_birthday_reminder_due"] is False
+    assert not Notification.objects.filter(
+        target_type="customer_birthday", target_id=due_8.json()["id"]
+    ).exists()
+
+    widened = owner_client.patch(
+        f"/api/v1/orders/customers/{due_8.json()['id']}/",
+        {"birthday_reminder_days": 10},
+        format="json",
+    )
+    assert widened.status_code == 200
+    assert widened.json()["is_birthday_reminder_due"] is True
+    assert Notification.objects.filter(
+        target_type="customer_birthday", target_id=due_8.json()["id"]
+    ).count() == 1
+
+    # Non-loyal customer with birthday today does NOT emit a birthday alert
+    non_loyal = owner_client.post(
+        "/api/v1/orders/customers/",
+        {
+            "branch_id": str(order_env["bole"].id),
+            "name": "Walk In",
+            "is_loyal": False,
+            "birthday": _past_birth_date(0),
+            "birthday_reminder_days": 5,
+        },
+        format="json",
+    )
+    assert non_loyal.status_code == 201
+    assert non_loyal.json()["is_birthday_reminder_due"] is False
+    assert not Notification.objects.filter(
+        target_type="customer_birthday", target_id=non_loyal.json()["id"]
+    ).exists()
+
+    # Operational alert scan deduplicates same-day birthday reminders
+    scan = owner_client.post("/api/v1/core/notifications/scan-alerts/")
+    assert scan.status_code == 200
+    assert scan.json()["birthday_alerts_created"] == 0
+
+    # Leap-day birthday works without crashing on non-leap years
+    leap = Customer(name="Leap Member", birthday=date(1996, 2, 29), is_loyal=True)
+    assert leap.days_until_birthday(date(2026, 2, 25)) == 3
+    assert leap.days_until_birthday(date(2026, 3, 1)) == 364

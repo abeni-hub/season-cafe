@@ -16,7 +16,7 @@ from apps.core.audit import record_audit_log
 from apps.core.decimal_utils import quantize_etb, quantize_qty
 from apps.core.exceptions import DomainError
 from apps.core.sequences import next_reference
-from apps.core.services import notify_low_stock_if_needed
+from apps.core.services import notify_low_stock_if_needed, notify_upcoming_birthday_if_needed
 from apps.finance.models import PaymentMethod, PaymentTransaction
 from apps.finance.services import (
     record_sale_payment,
@@ -253,6 +253,7 @@ def create_customer(
             request=request,
             metadata={"name": customer.name, "customer_type": customer.customer_type},
         )
+        notify_upcoming_birthday_if_needed(customer=customer, actor=actor)
         return customer
 
 
@@ -283,6 +284,7 @@ def update_customer(
             request=request,
             metadata={"updated_fields": sorted(validated_data.keys())},
         )
+        notify_upcoming_birthday_if_needed(customer=locked, actor=actor)
         return locked
 
 
