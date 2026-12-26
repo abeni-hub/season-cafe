@@ -482,7 +482,47 @@ export function ReportsPage() {
 
           <Card className="mb-6 overflow-hidden">
             <CardHeader title="Branch comparison" subtitle="Backend financial, inventory, and production totals for branches in your authorized scope." />
-            <div className="overflow-x-auto">
+            <div className="divide-y divide-beige-100 md:hidden">
+              {(branchReport?.branches ?? []).map((branch) => {
+                const branchCogsMissing = Number(branch.total_revenue_etb) > 0 && Number(branch.total_cogs_etb) === 0;
+                return (
+                  <div key={branch.branch_id} className="p-4 space-y-2.5">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <p className="font-semibold text-sm text-charcoal">
+                        {branch.branch_name} <span className="text-xs font-normal text-charcoal-muted">{branch.branch_code}</span>
+                      </p>
+                      <span className="font-semibold text-sm text-green-800 tabular-nums">
+                        {formatEtb(Number(branch.net_profit_etb))}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      <div className="rounded-lg bg-cream-50 px-2.5 py-1.5 flex justify-between">
+                        <span className="text-charcoal-muted">Revenue</span>
+                        <span className="font-medium tabular-nums">{formatEtb(Number(branch.total_revenue_etb))}</span>
+                      </div>
+                      <div className="rounded-lg bg-cream-50 px-2.5 py-1.5 flex justify-between">
+                        <span className="text-charcoal-muted">COGS</span>
+                        <span className={branchCogsMissing ? 'text-amber-700 font-medium' : 'font-medium tabular-nums'}>
+                          {branchCogsMissing ? 'Not set' : formatEtb(Number(branch.total_cogs_etb))}
+                        </span>
+                      </div>
+                      <div className="rounded-lg bg-cream-50 px-2.5 py-1.5 flex justify-between">
+                        <span className="text-charcoal-muted">Expenses</span>
+                        <span className="font-medium tabular-nums">{formatEtb(Number(branch.total_expenses_etb))}</span>
+                      </div>
+                      <div className="rounded-lg bg-cream-50 px-2.5 py-1.5 flex justify-between">
+                        <span className="text-charcoal-muted">Receivables</span>
+                        <span className="font-medium tabular-nums">{formatEtb(Number(branch.receivables_etb))}</span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+              {!branchReport?.branches.length && (
+                <p className="px-4 py-6 text-center text-sm text-charcoal-muted">No branch data for this scope and period.</p>
+              )}
+            </div>
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-sm min-w-[900px]">
                 <thead>
                   <tr className="border-b bg-beige-100/60">

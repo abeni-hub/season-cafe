@@ -549,8 +549,75 @@ export function StaffPage() {
                   }
                 />
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm min-w-[780px]">
+                <>
+                  <div className="divide-y divide-beige-200 md:hidden">
+                    {staffAttendance.map((member) => {
+                      const branch = branches.find((b) => b.id === member.branchId);
+                      const isScheduledRestToday = member.restDay === todayKey;
+                      const rowBusy = busyMemberId === member.id;
+                      return (
+                        <div key={member.id} className="p-4 space-y-3">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="font-semibold text-sm text-charcoal truncate">{member.fullName}</p>
+                              <p className="text-xs text-charcoal-muted truncate">
+                                {member.roleTitle} · {branch?.name ?? 'Unassigned'}
+                              </p>
+                              {isScheduledRestToday && (
+                                <p className="text-[11px] font-semibold text-amber-700 mt-0.5">{t('staff.restingToday')}</p>
+                              )}
+                            </div>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={rowBusy}
+                              icon={<Edit3 className="w-3.5 h-3.5" />}
+                              onClick={() => openEditMember(member)}
+                            >
+                              {t('action.edit')}
+                            </Button>
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            {([
+                              { id: 'working', label: t('staff.working') },
+                              { id: 'rest_day', label: t('staff.rest') },
+                              { id: 'absent', label: t('staff.absent') },
+                            ] as const).map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                disabled={rowBusy}
+                                onClick={async () => {
+                                  setBusyMemberId(member.id);
+                                  try {
+                                    await setStaffTodayStatus(member.id, opt.id);
+                                    toast.push(`${member.fullName}: ${opt.label}`, 'info');
+                                  } catch (err) {
+                                    toast.push(extractErrorMessage(err, 'Failed to update attendance.'), 'error');
+                                  } finally {
+                                    setBusyMemberId(null);
+                                  }
+                                }}
+                                className={`min-h-[44px] flex-1 px-3 rounded-lg text-xs font-semibold border transition-colors disabled:opacity-50 ${
+                                  member.todayStatus === opt.id
+                                    ? opt.id === 'working'
+                                      ? 'bg-green-900 text-cream-100 border-green-900'
+                                      : opt.id === 'rest_day'
+                                        ? 'bg-gold-500 text-charcoal border-gold-500'
+                                        : 'bg-terra-600 text-white border-terra-600'
+                                    : 'bg-white text-charcoal-soft border-beige-300'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="hidden md:block overflow-x-auto">
+                    <table className="w-full text-sm min-w-[780px]">
                     <thead>
                       <tr className="border-b border-beige-200 bg-beige-100/60 text-left">
                         {[
@@ -712,6 +779,7 @@ export function StaffPage() {
                     </tbody>
                   </table>
                 </div>
+                </>
               )}
             </Card>
           </div>
@@ -752,8 +820,58 @@ export function StaffPage() {
                 }
               />
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm min-w-[920px]">
+              <>
+                <div className="divide-y divide-beige-200 md:hidden">
+                  {users.map((u) => {
+                    const overrideCount = u.grantedPermissions.length + u.revokedPermissions.length;
+                    const bRole = u.backendRole ?? 'cashier';
+                    const branchSummary = u.hasGlobalBranchAccess
+                      ? 'All branches'
+                      : u.authorizedBranches && u.authorizedBranches.length > 0
+                        ? u.authorizedBranches.map((b) => b.code).join(', ')
+                        : branches.find((b) => b.id === u.branchId)?.code ?? 'Unassigned';
+                    const isRowBusy = busyUserId === u.id;
+                    return (
+                      <div key={u.id} className="p-4 space-y-2.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="font-semibold text-sm text-charcoal truncate">
+                              {u.fullName}{u.id === currentUser?.id ? ' (you)' : ''}
+                            </p>
+                            <p className="text-xs text-charcoal-muted truncate">{u.email}</p>
+                            <p className="text-xs text-charcoal-soft mt-0.5">{branchSummary}</p>
+                          </div>
+                          <div className="flex flex-col items-end gap-1 shrink-0">
+                            <Badge tone={badgeToneForRole(bRole)}>{t(`role.${bRole}`)}</Badge>
+                            <Badge tone={u.active ? 'success' : 'neutral'} dot>
+                              {u.active ? t('employees.active') : 'Inactive'}
+                            </Badge>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          <Button size="sm" variant="ghost" icon={<KeyRound className="w-3.5 h-3.5" />} onClick={() => setPermTargetId(u.id)}>
+                            {overrideCount > 0 ? `${overrideCount} custom` : 'Permissions'}
+                          </Button>
+                          <Button size="sm" variant="outline" disabled={isRowBusy} icon={<Edit3 className="w-3.5 h-3.5" />} onClick={() => openEditAccount(u)}>
+                            {t('action.edit')}
+                          </Button>
+                          {u.id !== currentUser?.id && (
+                            <>
+                              <Button size="sm" variant="ghost" disabled={isRowBusy} icon={<Power className="w-3.5 h-3.5" />} onClick={() => void handleToggleUserActive(u)}>
+                                {u.active ? 'Deactivate' : 'Activate'}
+                              </Button>
+                              <Button size="sm" variant="danger" disabled={isRowBusy} icon={<Trash2 className="w-3.5 h-3.5" />} onClick={() => void handleDeleteAccount(u)}>
+                                {t('action.delete')}
+                              </Button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-sm min-w-[920px]">
                   <thead>
                     <tr className="border-b border-beige-200 bg-beige-100/60 text-left">
                       {['NAME', 'EMAIL', 'ROLE', 'BRANCHES', 'STATUS', 'OVERRIDES', ''].map((h) => (
@@ -848,6 +966,7 @@ export function StaffPage() {
                   </tbody>
                 </table>
               </div>
+              </>
             )}
           </Card>
 
